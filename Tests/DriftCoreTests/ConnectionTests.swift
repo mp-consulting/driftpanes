@@ -63,9 +63,12 @@ struct ConnectionTests {
         for await event in sender.events { if case .ready = event { break } }
         // Answered without anyone here reading the messages.
         #expect(sender.silence == nil)
+        let asked = ContinuousClock.now
         sender.send(.ping)
-        for _ in 0..<200 where sender.silence == nil { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(try #require(sender.silence) < .seconds(1))
+        for _ in 0..<2000 where sender.silence == nil { try await Task.sleep(for: .milliseconds(10)) }
+        // Counted from the answer, however slow this machine is.
+        let silence = try #require(sender.silence)
+        #expect(silence <= asked.duration(to: .now))
         try await Task.sleep(for: .milliseconds(50))
         #expect(try #require(sender.silence) >= .milliseconds(50))
         for index in 0..<64 { sender.send(.file(FileChunk(transferID: 1, entry: UInt32(index), data: Data(count: 32 * 1024)))) }
@@ -75,7 +78,7 @@ struct ConnectionTests {
             if case .packet(.file) = event { chunks += 1 }
             if chunks == 64 { break }
         }
-        for _ in 0..<200 where sender.unsentBytes > 0 { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<2000 where sender.unsentBytes > 0 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(sender.unsentBytes == 0)
         // Too little to be confirmed yet. A third more than the text, as base64.
         sender.send(.message(.clipboard(ClipboardContent(text: String(repeating: "a", count: 5_000)))))

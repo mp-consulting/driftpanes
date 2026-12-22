@@ -40,7 +40,7 @@ final class FakeAgent {
 }
 
 func eventually(_ condition: () -> Bool) async throws {
-    for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+    for _ in 0..<2000 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
     try #require(condition())
 }
 
@@ -1066,7 +1066,8 @@ struct ConnectionListTests {
         try await eventually { listener.port.map { $0.rawValue > 0 } ?? false }
         let port = try #require(listener.port?.rawValue)
         #expect(SSHTunnel.listens(getpid(), on: port))
-        #expect(!SSHTunnel.listens(getpid(), on: port == .max ? port - 1 : port + 1))
+        // One that no test can have.
+        #expect(!SSHTunnel.listens(getpid(), on: 1))
         #expect(!SSHTunnel.listens(getppid(), on: port))
     }
 

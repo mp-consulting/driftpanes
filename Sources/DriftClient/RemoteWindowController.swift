@@ -88,6 +88,8 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
     private var pendingSize: Task<Void, Never>?
     private var isMatchingRemote = false
     private var pendingLiveSize: Task<Void, Never>?
+    private(set) var halo: WindowHalo?
+    private var cornerRadius: CGFloat
     private(set) var popups: [UInt32: (popup: Popup, window: NSWindow, view: RemoteView)] = [:]
 
     init(_ remote: RemoteWindow, files: FileTransfers, send: @escaping (Message) -> Void, onFocus: @escaping () -> Void, onClose: @escaping () -> Void) {
@@ -112,6 +114,7 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         } else {
             window = FloatingWindow(size: remote.frame.size.scaled(by: scale), isPopup: false)
         }
+        cornerRadius = remote.isScreen ? 14 : 0
         super.init()
         if remote.isScreen {
             view.isResizing = true
@@ -144,6 +147,7 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
     func show() {
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)
+        showHalo()
     }
 
     func showInBackground(position: Int) {
@@ -154,6 +158,7 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         if !remote.isOnScreen { return window.miniaturize(nil) }
         if let front = NSApp.keyWindow { window.order(.below, relativeTo: front.windowNumber) } else { window.orderFront(nil) }
         window.makeFirstResponder(view)
+        showHalo()
     }
 
     /// Back in front, from the Dock if need be. The remote window follows once this one is key.
@@ -205,7 +210,51 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
     /// The view showing `windowID`: this window's own, or one of its pop-ups'.
     func view(for windowID: UInt32) -> RemoteView? { windowID == id ? view : popups[windowID]?.view }
 
-    func setCornerRadius(_ radius: Double, for windowID: UInt32) { view(for: windowID)?.setCornerRadius(radius * scale) }
+    func setCornerRadius(_ radius: Double, for windowID: UInt32) {
+        view(for: windowID)?.setCornerRadius(radius * scale)
+        if windowID == id, !remote.isScreen {
+            cornerRadius = radius * scale
+            halo?.radius = cornerRadius
+        }
+    }
+
+    /// `nil` for no halo.
+    func setHalo(_ style: HaloStyle?) {
+        guard let style else {
+            halo.map(window.removeChildWindow)
+            halo?.close()
+            return halo = nil
+        }
+        if halo == nil {
+            // Real title bars don't say how round their corners are, so there it lies behind.
+            let halo = WindowHalo(isBehind: remote.isScreen)
+            halo.radius = cornerRadius
+            halo.isFocused = window.isKeyWindow
+            halo.style = style
+            self.halo = halo
+            showHalo()
+        }
+        halo?.style = style
+        halo?.surround(window.frame)
+    }
+
+    /// Attaching it would bring a hidden window's halo on screen without the window.
+    private func showHalo() {
+        guard let halo, halo.parent == nil, window.isVisible, !window.isMiniaturized, !window.styleMask.contains(.fullScreen) else { return }
+        halo.surround(window.frame)
+        // Under the pop-ups, which are attached later.
+        window.addChildWindow(halo, ordered: remote.isScreen ? .below : .above)
+        for popup in popups.values {
+            window.removeChildWindow(popup.window)
+            window.addChildWindow(popup.window, ordered: .above)
+        }
+    }
+
+    private func hideHalo() {
+        guard let halo, halo.parent != nil else { return }
+        window.removeChildWindow(halo)
+        halo.orderOut(nil)
+    }
 
     func updatePopups(_ current: [Popup]) {
         // "Save changes?" The window is needed after all.
@@ -287,6 +336,7 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
 
     /// Window managers resize without a drag. They may do it in steps, so wait for the last one.
     func windowDidResize(_ notification: Notification) {
+        halo?.surround(window.frame)
         // The remote screen keeps its size. Only the picture changes.
         guard !isMatchingRemote, !remote.isScreen else { return }
         guard !window.inLiveResize else { return followLiveResize() }
@@ -324,7 +374,15 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
 
     private func sendSize() { send(.resize(windowID: id, size: window.frame.size.scaled(by: 1 / scale))) }
 
-    func windowDidDeminiaturize(_ notification: Notification) { (window as? FloatingWindow)?.takesKeyboard = true }
+    func windowDidDeminiaturize(_ notification: Notification) {
+        (window as? FloatingWindow)?.takesKeyboard = true
+        showHalo()
+    }
+
+    // It would stay behind while the window shrinks into the Dock.
+    func windowWillMiniaturize(_ notification: Notification) { hideHalo() }
+    func windowWillEnterFullScreen(_ notification: Notification) { hideHalo() }
+    func windowDidExitFullScreen(_ notification: Notification) { showHalo() }
 
     func windowDidMiniaturize(_ notification: Notification) {
         guard let click = minimizeClick else { return }
@@ -338,6 +396,7 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
     }
 
     private func closeRemote(_ click: [Message]) {
+        hideHalo()
         window.orderOut(nil)
         press(click)
         closing = Task { [weak self] in
@@ -368,11 +427,13 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        halo?.isFocused = true
         onFocus()
         send(.focus(windowID: id))
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        halo?.isFocused = false
         // An open menu closes when you click elsewhere. The remote app can't see that click, so press Escape.
         if popups.values.contains(where: \.popup.isMenu) {
             for isDown in [true, false] { send(.key(KeyInput(windowID: id, keyCode: 53, isDown: isDown, modifiers: 0))) }
@@ -388,6 +449,7 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
             refocusFront()
         }
         updatePopups([])
+        setHalo(nil)
         onClose()
     }
 }

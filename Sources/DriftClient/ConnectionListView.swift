@@ -81,7 +81,7 @@ struct ConnectionListView: View {
             .background(.bar)
         }
         .sheet(item: $draft) { draft in
-            ConnectionEditor(draft: draft) { connection in
+            ConnectionEditor(draft: draft, onHalo: { store.haloPreview = $0.map { (draft.id, $0) } }) { connection in
                 store.save(connection)
                 selection = connection.id
             }
@@ -106,6 +106,8 @@ struct ConnectionDraft: Identifiable {
     /// What the editor doesn't show stays as it is.
     private var original: SavedConnection?
     var color = ConnectionColor.blue
+    var haloSize = HaloSize.medium
+    var halo: HaloStyle? { haloSize == .off ? nil : HaloStyle(color: color, size: haloSize) }
 
     init(color: ConnectionColor = .blue) { self.color = color }
 
@@ -124,6 +126,7 @@ struct ConnectionDraft: Identifiable {
         hidesScreen = connection.hidesScreen ?? true
         original = connection
         color = connection.color ?? .blue
+        haloSize = connection.haloSize ?? .medium
         switch connection.route {
         case .network(let service):
             kind = .network
@@ -157,7 +160,7 @@ struct ConnectionDraft: Identifiable {
         let shownName = name.isEmpty ? host : name
         var connection = original ?? SavedConnection(id: id, name: shownName, route: route, code: code.value)
         (connection.name, connection.route, connection.code) = (shownName, route, code.value)
-        (connection.quality, connection.hidesScreen, connection.color) = (quality, hidesScreen, color)
+        (connection.quality, connection.hidesScreen, connection.color, connection.haloSize) = (quality, hidesScreen, color, haloSize)
         return connection
     }
 }
@@ -165,6 +168,8 @@ struct ConnectionDraft: Identifiable {
 struct ConnectionEditor: View {
     @State var draft: ConnectionDraft
     var agent = AgentInstaller.bundledAgent
+    /// Called with every change, and with `nil` at the end. The inner one is for no halo.
+    var onHalo: (HaloStyle??) -> Void = { _ in }
     let onSave: (SavedConnection) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var isAskingToInstall = false
@@ -177,7 +182,11 @@ struct ConnectionEditor: View {
             Section {
                 TextField("Name", text: $draft.name, prompt: Text("Optional"))
                 LabeledContent("Color") { ConnectionColorPicker(selection: $draft.color) }
-                    .help("Marks this Mac's apps in the Dock")
+                    .help("Marks this Mac's apps in the Dock, and its windows")
+                Slider(value: Binding { Double(draft.haloSize.rawValue) } set: { draft.haloSize = HaloSize(rawValue: Int($0.rounded())) ?? .medium },
+                       in: 0...Double(HaloSize.allCases.count - 1), step: 1) { Text("Halo") } minimumValueLabel: { Text("Off") } maximumValueLabel: { Text("Large") }
+                    .accessibilityValue(draft.haloSize.title)
+                    .help("Around its windows, in this color: a thin border at the first tick, then a soft glow. Open windows show it as you drag")
                 Picker("Connect by", selection: $draft.kind) {
                     ForEach(ConnectionDraft.Kind.allCases, id: \.self) { Text($0.rawValue) }
                 }
@@ -241,7 +250,11 @@ struct ConnectionEditor: View {
                 .disabled(draft.connection == nil || installation != nil)
             }
         }
-        .onDisappear { installation?.cancel() }
+        .onChange(of: draft.halo) { onHalo(.some(draft.halo)) }
+        .onDisappear {
+            installation?.cancel()
+            onHalo(nil)
+        }
     }
 
     @ViewBuilder private func installRow(_ agent: URL) -> some View {

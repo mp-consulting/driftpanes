@@ -90,6 +90,12 @@ final class ClientModel {
     var isConnected: Bool { if case .connected = phase { true } else { false } }
     /// Follows the editor, also while connected.
     var color: ConnectionColor { store.connections.first { $0.id == id }?.color ?? current?.color ?? .blue }
+    /// Around its windows here, `nil` for none. Follows the editor, too.
+    private var halo: HaloStyle? {
+        if let preview = store.haloPreview, preview.id == id { return preview.style }
+        return (store.connections.first { $0.id == id } ?? current)?.halo
+    }
+    func updateHalos() { controllers.values.forEach { $0.setHalo(halo) } }
 
     /// For this connection and for the next time.
     private func change(_ change: (inout SavedConnection) -> Void) {
@@ -497,6 +503,7 @@ final class ClientModel {
                 self?.peer?.send(.stopStream(windowID: id))
             })
         controllers[id] = controller
+        controller.setHalo(halo)
         if let status, let view = controller.view(for: id) { apply(status, to: view) }
         if let preview = thumbnails[id] { controller.view(for: id)?.showPreview(preview) }
         floating.insert(id)

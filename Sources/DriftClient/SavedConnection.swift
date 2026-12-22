@@ -27,6 +27,10 @@ struct SavedConnection: Codable, Identifiable, Equatable {
     var isCollapsed: Bool?
     /// `nil` only in lists saved before there were colors.
     var color: ConnectionColor?
+    /// Around its windows, in that color. `nil` until the user chooses.
+    var haloSize: HaloSize?
+
+    var halo: HaloStyle? { haloSize == .off ? nil : HaloStyle(color: color ?? .blue, size: haloSize ?? .medium) }
 
     var summary: String {
         switch route {

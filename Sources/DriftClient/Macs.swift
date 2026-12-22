@@ -26,7 +26,11 @@ final class Macs {
         self.store = store
         self.sshExecutable = sshExecutable
         self.makeClipboard = makeClipboard
-        store.onChange = { [weak self] in self?.updateDock() }
+        store.onChange = { [weak self] in
+            self?.updateDock()
+            self?.sessions.forEach { $0.updateHalos() }
+        }
+        store.onHaloPreview = { [weak self] in self?.sessions.forEach { $0.updateHalos() } }
     }
 
     /// Connected, or about to be.

@@ -106,7 +106,42 @@ struct ClientTests {
         #expect(!popup.canBecomeKey)
         agent.peer?.send(.popups([]))
         try await eventually { controller.popups.isEmpty }
-        #expect(controller.window.childWindows?.isEmpty ?? true)
+        #expect(controller.window.childWindows ?? [] == [controller.halo])
+    }
+
+    @Test func aHaloInTheColorOfTheConnectionFollowsTheWindow() async throws {
+        defer { finish() }
+        let macs = Macs(store: model.store)
+        macs.add(model)
+        let controller = try await connectAndFloat()
+        let window = controller.window, reach: CGFloat = 60
+        let halo = try #require(controller.halo)
+        #expect(halo.isVisible && halo.ignoresMouseEvents && !halo.canBecomeKey && halo.style == HaloStyle(color: model.color))
+        #expect(halo.frame == window.frame.insetBy(dx: -reach, dy: -reach))
+        window.setFrame(window.frame.insetBy(dx: 20, dy: 10).offsetBy(dx: 15, dy: 5), display: true)
+        #expect(halo.frame == window.frame.insetBy(dx: -reach, dy: -reach))
+        window.setFrameOrigin(CGPoint(x: window.frame.minX + 30, y: window.frame.minY))
+        #expect(halo.frame == window.frame.insetBy(dx: -reach, dy: -reach))
+        // The editor's changes show at once.
+        var connection = SavedConnection(id: try #require(model.id), name: "Fake", route: .address(host: "127.0.0.1", port: 1), code: agent.code.value, color: .purple)
+        model.store.save(connection)
+        #expect(controller.halo === halo && halo.style.color == .purple)
+        // Also while its slider moves, and back if that is canceled.
+        model.store.haloPreview = (connection.id, HaloStyle(color: .purple, size: .border))
+        #expect(halo.frame == window.frame.insetBy(dx: -2, dy: -2))
+        model.store.haloPreview = (connection.id, nil)
+        #expect(controller.halo == nil)
+        model.store.haloPreview = nil
+        #expect(controller.halo?.frame == window.frame.insetBy(dx: -reach, dy: -reach))
+        connection.haloSize = .off
+        model.store.save(connection)
+        #expect(controller.halo == nil && !halo.isVisible)
+        connection.haloSize = .small
+        model.store.save(connection)
+        let last = try #require(controller.halo)
+        #expect(last.isVisible && last.frame == window.frame.insetBy(dx: -30, dy: -30))
+        controller.close()
+        #expect(!last.isVisible)
     }
 
     @Test func titleBarDragMovesTheLocalWindow() async throws {

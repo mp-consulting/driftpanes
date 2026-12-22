@@ -10,6 +10,9 @@ final class ConnectionStore {
     /// Names of the agents on this network. Settable for screenshots.
     var agents: [String] = []
     var errorMessage: String?
+    /// What the open editor would do to the halo of a connection. Windows show it at once.
+    @ObservationIgnored var haloPreview: (id: UUID, style: HaloStyle?)? { didSet { onHaloPreview?() } }
+    @ObservationIgnored var onHaloPreview: (() -> Void)?
     @ObservationIgnored var onChange: (() -> Void)?
     @ObservationIgnored private let file: SecretFile<[SavedConnection]>
     @ObservationIgnored private var browser: NWBrowser?

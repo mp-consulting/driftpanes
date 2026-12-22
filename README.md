@@ -62,6 +62,7 @@ its own window on your desktop, with its menus in your menu bar.
 - **Connection list** with Macs on the local network, by address, or over SSH.
 - **Several Macs at once.** The window list shows each connected Mac with its apps, which you can fold away. Every connection has a color, which marks its
   apps' icons in the Dock. Copy on one Mac and paste on another, or drag files from one to the other.
+  Its windows have a soft halo in that color. A slider in the connection's settings makes it a thin border, a smaller or larger glow, or turns it off.
 - **Encrypted.** A pairing code secures every connection. Without it, nobody gets past the handshake.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/launcher-dark.png"><img src="docs/screenshots/launcher.png" width="320" alt="The launcher: a search field above the apps of the other Mac"></picture>

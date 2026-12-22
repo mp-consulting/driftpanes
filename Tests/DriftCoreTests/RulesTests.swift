@@ -188,6 +188,11 @@ struct LockScreenTests {
         #expect(step("Ben Núñez", [label("Ana", 0.87), label("Enter Password", 0.9)]) == .goBack)
         #expect(step("Ben Núñez", [label("Ana", 0.76), label("BEN NUNEZ", 0.82)]) == .choose(CGPoint(x: 0.5, y: 0.82)))
         #expect(LockScreen.step(toUnlock: "Cleo Roy 🏠", among: ["Ana", "Cleo Roy 🏠"], seeing: [label("Cleo Roy", 0.87)]) == .type)
+        // The emoji read as a letter, unless that is someone else's name.
+        #expect(LockScreen.step(toUnlock: "Cleo Roy 🏠", among: ["Ana", "Cleo Roy 🏠"], seeing: [label("Ana", 0.76), label("Cleo Roy m", 0.87)]) == .choose(CGPoint(x: 0.5, y: 0.87)))
+        #expect(LockScreen.step(toUnlock: "Cleo Roy 🏠", among: ["Cleo Roy M", "Cleo Roy 🏠"], seeing: [label("Cleo Roy m", 0.87)]) == .goBack)
+        #expect(LockScreen.step(toUnlock: "Cleo Roy 🏠", among: ["Cleo Roy 🚗", "Cleo Roy 🏠"], seeing: [label("Cleo Roy m", 0.87)]) == .wake)
+        #expect(LockScreen.step(toUnlock: "Cleo Roy 🏠", among: ["Cleo Roy 🏠"], seeing: [label("Cleo Royston", 0.87)]) == .wake)
         #expect(LockScreen.step(toUnlock: "Eve", among: users + ["Eve"], seeing: [label("Ana", 0.76), label("Ben Nunez", 0.82)]) == .noSuchUser)
     }
 }

@@ -48,6 +48,9 @@ bundle() { # executable, app name, bundle ID, icon, menu bar only, extra resourc
   <key>LSUIElement</key><$5/>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>Driftpanes connects your Macs over the local network.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>For files you drag between your Macs.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>For files you drag between your Macs.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>For files you drag between your Macs.</string>
   <key>NSBonjourServices</key><array><string>_driftpane._tcp</string></array>
 </dict></plist>
 PLIST

@@ -29,6 +29,24 @@ enum Permissions {
         }
     }
 
+    private static let foldersKey = "foldersAllowed"
+    /// What the last try gave: macOS can't be asked about these folders without a prompt.
+    static var canReadFolders: Bool { UserDefaults.standard.bool(forKey: foldersKey) }
+
+    /// Files dragged out of these folders are read by the agent. Opening each one brings up macOS's question, which waits for the answer.
+    static func requestFolders() async {
+        let isAllowed = await openFolders()
+        UserDefaults.standard.set(isAllowed, forKey: foldersKey)
+        if !isAllowed { openSettings("Privacy_FilesAndFolders") }
+    }
+
+    @concurrent private nonisolated static func openFolders() async -> Bool {
+        // Every one gets its question, also after a no.
+        [URL.desktopDirectory, .documentsDirectory, .downloadsDirectory].map { folder in
+            (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) != nil
+        }.allSatisfy { $0 }
+    }
+
     private static func openSettings(_ pane: String) {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
     }

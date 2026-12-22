@@ -76,6 +76,7 @@ Both Macs need macOS 14 or later.
    opens it and fills in the pairing code. Otherwise download `Driftpanes-Agent-<version>.zip` there, unzip it and open the app.
 3. On the other Mac, from the agent's menu bar icon, allow **Screen Recording** and **Accessibility**, then quit and reopen it. Give it
    full Accessibility access: access to selected apps only isn't enough for clicks and typing.
+   To drag files, also choose **Allow Desktop, Documents and Downloads…**, so macOS doesn't ask in the middle of a drag.
    If other MP Consulting menu bar apps are running, look under their shared MP icon.
    Turn on **Open at Login** there, so it's back after a restart, once its user has logged in.
 4. Save the connection, with the pairing code from the agent's menu if it isn't filled in, and connect.

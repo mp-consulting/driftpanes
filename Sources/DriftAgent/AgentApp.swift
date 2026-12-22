@@ -83,6 +83,11 @@ final class AgentDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             add(Permissions.isControlLimited ? "Accessibility Is Limited: Allow Full Access…" : "Allow Accessibility…", #selector(allowControl))
         }
+        if Permissions.canReadFolders {
+            add("Desktop, Documents and Downloads: allowed")
+        } else {
+            add("Allow Desktop, Documents and Downloads…", #selector(allowFolders))
+        }
         menu.addItem(.separator())
         add(LoginItem.title, #selector(toggleLogin)).state = LoginItem.state
         add("Share One Icon with MP Consulting Apps", #selector(toggleGroup)).state = group.isEnabled ? .on : .off
@@ -106,6 +111,7 @@ final class AgentDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func resetCode() { server.resetCode() }
     @objc private func allowCapture() { Permissions.requestCapture() }
     @objc private func allowControl() { Permissions.requestControl() }
+    @objc private func allowFolders() { Task { await Permissions.requestFolders() } }
     @objc private func toggleLogin() { LoginItem.toggle() }
     @objc private func toggleGroup() { group.isEnabled.toggle() }
     @objc private func quit() { NSApp.terminate(nil) }

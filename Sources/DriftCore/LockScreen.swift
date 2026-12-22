@@ -27,15 +27,29 @@ public enum LockScreen {
     public static func step(toUnlock user: String, among users: [String], seeing labels: [Label]) -> Step {
         // The time and the menu bar are at the top.
         let labels = labels.filter { $0.center.y > 0.35 }
-        let found = Set(users + [user]).compactMap { name in labels.first { matches($0.text, name) }.map { (name, $0.center) } }
+        let names = Set(users + [user])
+        let found = names.compactMap { name in
+            let label = labels.first { plain($0.text) == plain(name) && !plain(name).isEmpty }
+                // Never if it could be someone else: the password follows.
+                ?? labels.first { label in resembles(label.text, name) && !names.contains { $0 != name && (plain($0) == plain(label.text) || resembles(label.text, $0)) } }
+            return label.map { (name, $0.center) }
+        }
         guard !found.isEmpty else { return .wake }
         guard let target = found.first(where: { $0.0 == user }) else { return found.count > 1 ? .noSuchUser : .goBack }
         return found.count > 1 ? .choose(target.1) : .type
     }
 
-    private static func matches(_ text: String, _ name: String) -> Bool {
-        func plain(_ text: String) -> String { text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).filter(\.isLetter) }
-        return !plain(name).isEmpty && plain(text) == plain(name)
+    private static func plain(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).filter(\.isLetter)
+    }
+
+    /// An emoji in a name is read as a letter or two, or not at all.
+    private static func resembles(_ text: String, _ name: String) -> Bool {
+        let parts = name.split(omittingEmptySubsequences: false) { character in
+            character.unicodeScalars.contains { !$0.isASCII && $0.properties.isEmoji }
+        }.map { plain(String($0)) }
+        guard parts.count > 1, !plain(name).isEmpty else { return false }
+        return plain(text).range(of: "^" + parts.joined(separator: "\\p{L}{0,2}") + "$", options: .regularExpression) != nil
     }
 
     /// Where the names are, from 0 to 1.

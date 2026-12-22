@@ -119,14 +119,16 @@ struct ClientTests {
         agent.peer?.send(.windowDragStarted(windowID: 1))
         try await eventually { controller.window.frame.origin != start }
         #expect(controller.window.frame.origin == CGPoint(x: start.x + 10, y: start.y + 5))
-        // The rest of the drag stays local.
-        let sent = agent.received.count
+        // The rest of the drag stays local. What came before may still be on its way.
+        func mouseInputs() -> Int { agent.received.count { if case .mouse = $0 { true } else { false } } }
+        try await eventually { mouseInputs() >= 2 }
+        let sent = mouseInputs()
         view.mouseDragged(with: try mouse(.leftMouseDragged, 205, 290, in: controller.window))
         view.mouseUp(with: try mouse(.leftMouseUp, 200, 290, in: controller.window))
         #expect(controller.window.frame.origin == CGPoint(x: start.x + 15, y: start.y + 5))
         #expect(!view.isMouseDown)
         try await Task.sleep(for: .milliseconds(50))
-        #expect(!agent.received.dropFirst(sent).contains { if case .mouse = $0 { true } else { false } })
+        #expect(mouseInputs() == sent)
     }
 
     @Test func shortcutsCarryTheirLetterAndRelease() async throws {

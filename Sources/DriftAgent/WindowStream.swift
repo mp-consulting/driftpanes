@@ -7,9 +7,6 @@ import ScreenCaptureKit
 ///
 /// Unchecked Sendable: all mutable state is only touched on `queue`.
 nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
-    /// Above this much unsent data the link is behind, so new frames wait.
-    private static let backlogLimit = 512 * 1024
-
     /// What to capture. Any capture that names a window makes macOS replace its red, yellow and green buttons with a sharing
     /// control. Capturing the display without the other apps doesn't, but needs the window to be entirely on it.
     ///
@@ -29,6 +26,9 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
     }
 
     let windowID: CGWindowID
+    /// Captures that are ending. macOS goes on with them when the app is gone before it hears about it, which slows down
+    /// every later capture on that Mac.
+    private static let ending = DispatchGroup()
     private let peer: PeerConnection
     private let onStop: @Sendable (String) -> Void
     private let queue: DispatchQueue
@@ -37,11 +37,15 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
     /// A whole Retina screen is more than a window here can show, and too much for most networks.
     private static let widestScreen: CGFloat = 2880
 
+    private var quality: StreamQuality
     private var stream: SCStream?
     private var encoder: HEVCEncoder?
     private var latest: CVPixelBuffer?
     private var isLatestSent = true
     private var isRetryScheduled = false
+    /// Sends the latest picture again while nothing changes: each time the encoder makes it sharper, for a few KB.
+    private var sharpening: DispatchWorkItem?
+    private var sharpeningsLeft = 0
     private var needsKeyframe = true
     private var pixelsPerPoint = 1.0
     /// The size in pixels of pictures with room around the window.
@@ -49,12 +53,16 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
     /// The window's latest sizes. A picture is a little older than the size it is asked for with.
     private var recentSizes: [CGSize] = []
     private var latestContent: VideoFrame.Content?
+    private var hold = PictureHold()
+    /// The latest picture left out. It's sent after all if the window stays like that.
+    private var held: CVPixelBuffer?
 
-    init(id: CGWindowID, window: SCWindow?, peer: PeerConnection, onStop: @escaping @Sendable (String) -> Void) {
+    init(id: CGWindowID, window: SCWindow?, quality: StreamQuality, peer: PeerConnection, onStop: @escaping @Sendable (String) -> Void) {
         windowID = id
         self.peer = peer
         self.onStop = onStop
         self.window = window
+        self.quality = quality
         queue = DispatchQueue(label: "driftpane.window.\(id)", qos: .userInteractive)
     }
 
@@ -77,6 +85,14 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
         try await stream.updateConfiguration(configuration)
     }
 
+    func use(_ quality: StreamQuality, for aim: Aim) async throws {
+        queue.sync {
+            self.quality = quality
+            encoder?.quality = quality
+        }
+        try await update(aim, changesFilter: false)
+    }
+
     private func filter(for aim: Aim) -> SCContentFilter {
         guard let window else { return SCContentFilter(display: aim.display!, excludingWindows: []) }
         guard let display = aim.display else { return SCContentFilter(desktopIndependentWindow: window) }
@@ -85,11 +101,15 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
 
     func stop() {
         let stream = queue.sync {
-            defer { self.stream = nil; encoder = nil; latest = nil }
+            defer { self.stream = nil; encoder = nil; latest = nil; held = nil }
             return self.stream
         }
-        stream?.stopCapture { _ in }
+        guard let stream else { return }
+        Self.ending.enter()
+        stream.stopCapture { _ in Self.ending.leave() }
     }
+
+    static func waitUntilEnded(seconds: Int) { _ = ending.wait(timeout: .now() + .seconds(seconds)) }
 
     func requestKeyframe() {
         queue.async { [self] in
@@ -112,7 +132,7 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
         if let display = aim.display {
             configuration.sourceRect = aim.area.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
         }
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(queue.sync { quality.framesPerSecond }))
         configuration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         configuration.showsCursor = false
         configuration.ignoreShadowsSingleWindow = true
@@ -151,9 +171,26 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
         let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]]
         guard let status = attachments?.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue,
               let buffer = sample.imageBuffer else { return }
+        take(buffer)
+    }
+
+    private func take(_ buffer: CVPixelBuffer) {
+        guard !isLeaving(buffer) else {
+            if held == nil {
+                queue.asyncAfter(deadline: .now() + PictureHold.limit) { [weak self] in
+                    guard let self, let held else { return }
+                    self.held = nil
+                    if stream != nil { take(held) }
+                }
+            }
+            held = buffer
+            return
+        }
+        held = nil
         latest = buffer
         latestContent = content(of: buffer)
         isLatestSent = false
+        sharpeningsLeft = 8
         sendLatest()
     }
 
@@ -161,16 +198,39 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
         onStop(error.localizedDescription)
     }
 
+    /// Whether the picture shows the window on its way into the Dock.
+    private func isLeaving(_ buffer: CVPixelBuffer) -> Bool {
+        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+        let inset = min(8, width / 4, height / 4)
+        guard window != nil, !isRoomy(buffer), let drawn = withLuma(of: buffer, { luma, rowBytes in
+            PictureHold.probes.map { probe in
+                let x = inset + Int(probe.x * Double(width - 1 - 2 * inset)), y = inset + Int(probe.y * Double(height - 1 - 2 * inset))
+                return luma[y * rowBytes + x] > 17
+            }
+        }) else { return false }
+        return hold.holds(drawn: drawn, isOnScreen: WindowInfo.isOnScreen(windowID), at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    /// With room around the window there is black in every picture.
+    private func isRoomy(_ buffer: CVPixelBuffer) -> Bool {
+        guard let roomyPicture else { return false }
+        return roomyPicture == (CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer))
+    }
+
+    /// The picture's brightness, row by row.
+    private func withLuma<T>(of buffer: CVPixelBuffer, _ body: (_ luma: UnsafePointer<UInt8>, _ rowBytes: Int) -> T) -> T? {
+        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return nil }
+        return body(base.assumingMemoryBound(to: UInt8.self), CVPixelBufferGetBytesPerRowOfPlane(buffer, 0))
+    }
+
     /// Around the window the picture is black, so the client has to know where to cut it, to the pixel.
     /// The window server only tells the size right now, so look in the picture itself.
     private func content(of buffer: CVPixelBuffer) -> VideoFrame.Content? {
         if let size = WindowInfo.frame(of: windowID)?.size { recentSizes = recentSizes.suffix(9) + [size] }
+        guard isRoomy(buffer), !recentSizes.isEmpty else { return nil }
         let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
-        guard let roomyPicture, roomyPicture == (width, height), !recentSizes.isEmpty,
-              CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
-        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return nil }
-        let luma = base.assumingMemoryBound(to: UInt8.self), rowBytes = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
         func range(_ sizes: [CGFloat], limit: Int) -> (low: Int, high: Int) {
             func pixels(_ points: CGFloat) -> Int { min(max(Int((points * pixelsPerPoint).rounded()), 1), limit) }
             return (pixels(sizes.min() ?? 0), pixels(sizes.max() ?? 0))
@@ -178,16 +238,18 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
         let x = range(recentSizes.map(\.width), limit: width), y = range(recentSizes.map(\.height), limit: height)
         // Black is 16 in video. Away from the rounded corners.
         let parts = stride(from: 2, through: 8, by: 1)
-        let right = WindowRules.edge(from: x.low, to: x.high) { column in parts.contains { luma[y.low * $0 / 10 * rowBytes + column] > 20 } }
-        let bottom = WindowRules.edge(from: y.low, to: y.high) { row in parts.contains { luma[row * rowBytes + x.low * $0 / 10] > 20 } }
-        return VideoFrame.Content(width: UInt32(right), height: UInt32(bottom))
+        return withLuma(of: buffer) { luma, rowBytes in
+            let right = WindowRules.edge(from: x.low, to: x.high) { column in parts.contains { luma[y.low * $0 / 10 * rowBytes + column] > 20 } }
+            let bottom = WindowRules.edge(from: y.low, to: y.high) { row in parts.contains { luma[row * rowBytes + x.low * $0 / 10] > 20 } }
+            return VideoFrame.Content(width: UInt32(right), height: UInt32(bottom))
+        }
     }
 
     /// Skips before encoding, never after: dropping an encoded frame would corrupt the ones that follow.
     /// The newest frame is kept and retried, because a window that stops moving sends no more frames.
     private func sendLatest() {
         guard let latest, !isLatestSent else { return }
-        guard peer.unsentBytes < Self.backlogLimit else {
+        guard peer.unsentBytes < quality.backlogLimit else {
             guard !isRetryScheduled else { return }
             isRetryScheduled = true
             queue.asyncAfter(deadline: .now() + .milliseconds(15)) { [weak self] in
@@ -200,7 +262,7 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
             let width = CVPixelBufferGetWidth(latest), height = CVPixelBufferGetHeight(latest)
             if encoder?.width != width || encoder?.height != height {
                 encoder?.finish()
-                encoder = try HEVCEncoder(width: width, height: height) { [peer, windowID, pixelsPerPoint] parameterSets, content, data in
+                encoder = try HEVCEncoder(width: width, height: height, quality: quality) { [peer, windowID, pixelsPerPoint] parameterSets, content, data in
                     if let parameterSets {
                         peer.send(.videoFormat(windowID: windowID, parameterSets: parameterSets, pixelsPerPoint: pixelsPerPoint))
                     }
@@ -213,8 +275,22 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
             try encoder?.encode(latest, content: latestContent, at: time, forceKeyframe: needsKeyframe)
             needsKeyframe = false
             isLatestSent = true
+            sharpenLater()
         } catch {
             onStop("\(error)")
         }
+    }
+
+    private func sharpenLater() {
+        sharpening?.cancel()
+        guard sharpeningsLeft > 0 else { return }
+        let next = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            sharpeningsLeft -= 1
+            isLatestSent = false
+            sendLatest()
+        }
+        sharpening = next
+        queue.asyncAfter(deadline: .now() + .milliseconds(150), execute: next)
     }
 }

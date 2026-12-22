@@ -31,7 +31,7 @@ final class SSHTunnel {
         let options = [
             "BatchMode=yes",  // There is no terminal to ask for a password in.
             // The host's own config may forward ports that are already taken, which mustn't stop this tunnel.
-            "ExitOnForwardFailure=no", "ConnectTimeout=10", "ServerAliveInterval=5", "ServerAliveCountMax=3",
+            "ExitOnForwardFailure=no", "ConnectTimeout=40", "ServerAliveInterval=5", "ServerAliveCountMax=6",
             // A shared master connection would own the tunnel, and outlive it.
             "ControlMaster=no", "ControlPath=none", "RemoteCommand=none",
         ]
@@ -43,7 +43,8 @@ final class SSHTunnel {
     /// Returns the local port that leads to the agent once `ssh` has signed in.
     func open() async throws -> UInt16 {
         try process.run()
-        for _ in 0..<150 {
+        // Over a phone's hotspot it can take half a minute.
+        for _ in 0..<450 {
             guard process.isRunning else { throw failure() }
             if Self.accepts(localPort) { return localPort }
             do { try await Task.sleep(for: .milliseconds(100)) } catch {
@@ -68,7 +69,7 @@ final class SSHTunnel {
             return Failure(errorDescription: "This Mac doesn't know the host yet, or its key changed. Connect once with ssh in Terminal to check it.")
         }
         if output.contains("Permission denied") {
-            return Failure(errorDescription: "SSH sign-in was refused. Driftpane needs a key that works without typing a password.")
+            return Failure(errorDescription: "SSH sign-in was refused. Driftpanes needs a key that works without typing a password.")
         }
         return Failure(errorDescription: output.isEmpty ? "SSH stopped." : "SSH: \(output)")
     }

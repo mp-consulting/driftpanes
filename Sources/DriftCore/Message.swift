@@ -48,10 +48,19 @@ public struct Popup: Codable, Sendable, Hashable, Identifiable {
 public struct InstalledApp: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
+    /// How many days it was used on that Mac, and how often it was started. `nil` for never.
+    public var daysUsed: Int?
+    public var launches: Int?
+    public var lastUsed: Date?
+    public var isRunning: Bool
 
-    public init(id: String, name: String) {
+    public init(id: String, name: String, daysUsed: Int? = nil, launches: Int? = nil, lastUsed: Date? = nil, isRunning: Bool = false) {
         self.id = id
         self.name = name
+        self.daysUsed = daysUsed
+        self.launches = launches
+        self.lastUsed = lastUsed
+        self.isRunning = isRunning
     }
 }
 
@@ -85,7 +94,7 @@ public struct AgentStatus: Codable, Sendable, Equatable {
     public var version: Int?
 
     /// Raise it whenever a message changes: client and agent only understand their own version.
-    public static let currentVersion = 5
+    public static let currentVersion = 8
 
     public init(name: String, canCapture: Bool, canControl: Bool, version: Int? = currentVersion) {
         self.name = name
@@ -183,14 +192,17 @@ public enum Message: Codable, Sendable, Equatable {
     /// True while the window list is visible.
     /// How wide the window pictures should be, in pixels. `nil` stops them.
     case watchThumbnails(width: Int?, app: String? = nil)
+    /// For all windows, from now on. Standard until asked for.
+    case quality(StreamQuality)
     case startStream(windowID: UInt32)
     case stopStream(windowID: UInt32)
     case requestKeyframe(windowID: UInt32)
     case focus(windowID: UInt32)
     case resize(windowID: UInt32, size: CGSize)
     case requestApps
-    /// Whether to send what the floating windows' apps play. Off until asked for.
-    case hearApps(Bool)
+    /// Whether to send what the floating windows' apps play. Off until asked for. Clients up to version 5 ask with another
+    /// message, and couldn't read this sound.
+    case streamSound(Bool)
     /// Answered with `windowOpened` once the app has a window.
     case openApp(id: String)
     /// Quits the app the window belongs to, the polite way: it may ask to save first.
@@ -215,6 +227,11 @@ public enum Message: Codable, Sendable, Equatable {
     case dropDraggedFiles(dragID: UInt32, windowID: UInt32, position: CGPoint)
 
     // Both ways
+    /// How many bytes have arrived so far. Only `PeerConnection` sees these.
+    case received(bytes: UInt64)
+    /// Asks for a `pong`, to notice when nothing gets through any more. `PeerConnection` answers by itself.
+    case ping
+    case pong
     /// Followed by file packets, entry by entry. The client chooses all transfer IDs.
     case transferStarted(id: UInt32, entries: [FileEntry])
     case transferFinished(id: UInt32, problem: String?)

@@ -63,14 +63,25 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         }
     }
     private let fullScale: CGFloat
-    /// The space a window manager gave this window, until the remote one had time to take that size.
-    private var space: (size: CGSize, until: ContinuousClock.Instant)?
+    /// How long the remote window may take to get the size asked for. Generous: on a phone's hotspot everything can stop
+    /// for five seconds. Tests shorten it.
+    var answerTime = Duration.seconds(15)
+    /// The space a window manager gave this window. The remote one has time `until` then to take that size, and `remote` is
+    /// what it took. Coming back from the Dock, an app may be a few points off, which is no reason for another scale.
+    private var space: (size: CGSize, scale: CGFloat, until: ContinuousClock.Instant, remote: CGSize?)?
+    /// The most the remote window could grow to, as far as it turned out.
+    private var limit = CGSize(width: CGFloat.infinity, height: .infinity)
     private var matchedSize: CGSize?
     /// The frame to go back to, and the one it was zoomed to.
     private var zoomed: (from: CGRect, to: CGRect)?
     private var remote: RemoteWindow
+    /// Minimizes the remote window. Sent once this one is in the Dock.
+    private var minimizeClick: [Message]?
+    /// Set from a click on the red button until the remote window is gone, or turns out to stay. This one is hidden meanwhile.
+    private var closing: Task<Void, Never>?
     /// A size set by something other than this class or the mouse, such as a window manager's shortcut.
     private var pendingSize: Task<Void, Never>?
+    private var pendingFill: Task<Void, Never>?
     private var isMatchingRemote = false
     private var pendingLiveSize: Task<Void, Never>?
     private(set) var popups: [UInt32: (popup: Popup, window: NSWindow, view: RemoteView)] = [:]
@@ -106,6 +117,17 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
             window.contentView = view
         }
         window.delegate = self
+        if !remote.isScreen {
+            view.onButton = { [weak self] button, click in
+                guard let self else { return }
+                switch button {
+                case .minimize:
+                    minimizeClick = click
+                    window.miniaturize(nil)
+                case .close: closeRemote(click)
+                }
+            }
+        }
         window.center()
         updateTitle()
     }
@@ -141,7 +163,12 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         updateTitle()
         matchRemoteSize()
         // Only on a change: the list can lag behind what the user just did here.
-        if wasOnScreen, !remote.isOnScreen, !window.isMiniaturized { window.miniaturize(nil) }
+        if wasOnScreen, !remote.isOnScreen {
+            // Some apps only hide a window that is closed.
+            if closing != nil { return close() }
+            if !window.isMiniaturized { window.miniaturize(nil) }
+            refocusFront()
+        }
         if !wasOnScreen, remote.isOnScreen, window.isMiniaturized { window.deminiaturize(nil) }
     }
 
@@ -166,6 +193,8 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
     func setCornerRadius(_ radius: Double, for windowID: UInt32) { view(for: windowID)?.setCornerRadius(radius * scale) }
 
     func updatePopups(_ current: [Popup]) {
+        // "Save changes?" The window is needed after all.
+        if closing != nil, !current.isEmpty { reappear() }
         for (id, entry) in popups where !current.contains(where: { $0.id == id }) {
             window.removeChildWindow(entry.window)
             entry.window.close()
@@ -203,8 +232,10 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
             return window.contentAspectRatio = remote.frame.size
         }
         guard !window.inLiveResize, !view.isMouseDown, pendingSize == nil else { return }
-        if let given = space, ContinuousClock.now < given.until {
-            scale = WindowRules.scale(for: remote.frame.size, in: given.size, full: fullScale)
+        let isAnswering = space.map { ContinuousClock.now < $0.until } ?? false
+        if let space, isAnswering || space.remote.map({ WindowRules.isAbout(remote.frame.size, $0) }) == true {
+            scale = WindowRules.scale(for: remote.frame.size, in: space.size, full: space.scale)
+            if isAnswering { self.space?.remote = remote.frame.size }
         } else if remote.frame.size != matchedSize {
             scale = fullScale
         }
@@ -245,9 +276,7 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
             guard !Task.isCancelled else { return }
             guard let self else { return }
             pendingSize = nil
-            scale = fullScale
-            space = (window.frame.size, .now + .seconds(5))
-            sendSize()
+            fill(window.frame.size)
         }
     }
 
@@ -262,7 +291,69 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func fill(_ size: CGSize) {
+        scale = WindowRules.scale(filling: size, limit: limit, full: fullScale)
+        space = (size, scale, .now + answerTime, nil)
+        send(.resize(windowID: id, size: size.scaled(by: 1 / scale)))
+        // Usually done by now. If the remote window stopped short, showing it bigger fills the space after all.
+        pendingFill?.cancel()
+        guard fullScale < 1 else { return }
+        let before = remote.frame.size
+        pendingFill = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            // Still the old size? The answer may only be late.
+            if self?.remote.frame.size == before { try? await Task.sleep(for: .seconds(2.5)) }
+            guard !Task.isCancelled, let self, let space, !window.inLiveResize else { return }
+            let wanted = size.scaled(by: 1 / space.scale), got = remote.frame.size
+            // Much less than that is a window that didn't react, not one that ran out of screen.
+            if got.width < wanted.width - 4, got.width > wanted.width * 0.7 { limit.width = got.width }
+            if got.height < wanted.height - 4, got.height > wanted.height * 0.7 { limit.height = got.height }
+            if WindowRules.scale(filling: size, limit: limit, full: fullScale) > space.scale + 0.001 { fill(size) }
+        }
+    }
+
     private func sendSize() { send(.resize(windowID: id, size: window.frame.size.scaled(by: 1 / scale))) }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        guard let click = minimizeClick else { return }
+        minimizeClick = nil
+        press(click)
+        Task { [weak self] in
+            // A busy Mac sometimes misses a click.
+            try? await Task.sleep(for: .seconds(3))
+            if let self, remote.isOnScreen, window.isMiniaturized { press(click) }
+        }
+    }
+
+    private func closeRemote(_ click: [Message]) {
+        window.orderOut(nil)
+        press(click)
+        closing = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.press(click)
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.reappear()
+        }
+    }
+
+    private func reappear() {
+        closing?.cancel()
+        closing = nil
+        show()
+    }
+
+    /// The remote window had to be in front for its click. Now it's the turn of the one in front here.
+    private func refocusFront() {
+        if let front = NSApp.keyWindow?.delegate as? RemoteWindowController, front !== self { front.send(.focus(windowID: front.id)) }
+    }
+
+    private func press(_ click: [Message]) {
+        // Another window became key here meanwhile, and may cover the button there.
+        send(.focus(windowID: id))
+        click.forEach(send)
+    }
 
     func windowDidBecomeKey(_ notification: Notification) {
         onFocus()
@@ -279,6 +370,12 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         pendingSize?.cancel()
+        pendingFill?.cancel()
+        if closing != nil {
+            closing?.cancel()
+            closing = nil
+            refocusFront()
+        }
         updatePopups([])
         onClose()
     }

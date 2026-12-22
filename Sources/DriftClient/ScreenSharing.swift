@@ -4,7 +4,7 @@ import Network
 /// Opens macOS's own Screen Sharing on the Mac behind a connection, for the whole screen.
 final class ScreenSharing {
     private static let port: UInt16 = 5900
-    /// Kept when Driftpane disconnects, because Screen Sharing may still be using it.
+    /// Kept when Driftpanes disconnects, because Screen Sharing may still be using it.
     private var tunnel: (destination: String, port: UInt16?, ssh: SSHTunnel, localPort: UInt16)?
     private let sshExecutable: URL
     private let open: (URL) async throws -> Void

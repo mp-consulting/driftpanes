@@ -92,7 +92,7 @@ if output.pathExtension == "png" {
     try render(512).write(to: output)
     exit(0)
 }
-let iconset = FileManager.default.temporaryDirectory.appending(path: "Driftpane-\(UUID().uuidString).iconset")
+let iconset = FileManager.default.temporaryDirectory.appending(path: "Driftpanes-\(UUID().uuidString).iconset")
 try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
 for size in [16, 32, 128, 256, 512] {
     try render(size).write(to: iconset.appending(path: "icon_\(size)x\(size).png"))

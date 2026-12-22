@@ -90,6 +90,7 @@ struct ConnectionDraft: Identifiable {
     /// Only for SSH, where `port` is the SSH server's.
     var agentPort = ""
     var code = ""
+    var quality = StreamQuality.standard
 
     init() {}
 
@@ -103,6 +104,7 @@ struct ConnectionDraft: Identifiable {
         id = connection.id
         name = connection.name
         code = PairingCode(connection.code)?.formatted ?? connection.code
+        quality = connection.quality ?? .standard
         switch connection.route {
         case .network(let service):
             kind = .network
@@ -133,7 +135,7 @@ struct ConnectionDraft: Identifiable {
         case .ssh: .ssh(destination: host, port: number,
                           agentPort: Service.listeningPort(from: agentPort).flatMap { $0 == Service.defaultPort ? nil : $0 })
         }
-        return SavedConnection(id: id, name: name.isEmpty ? host : name, route: route, code: code.value)
+        return SavedConnection(id: id, name: name.isEmpty ? host : name, route: route, code: code.value, quality: quality)
     }
 }
 
@@ -172,6 +174,17 @@ struct ConnectionEditor: View {
                 }
             } footer: {
                 Text("From the agent's menu bar icon on the other Mac.").foregroundStyle(.secondary)
+            }
+            Section {
+                Picker("Performance", selection: $draft.quality) {
+                    ForEach(StreamQuality.allCases, id: \.self) { quality in
+                        VStack(alignment: .leading) {
+                            Text(quality.title)
+                            Text(quality.explanation).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .pickerStyle(.radioGroup)
             }
         }
         .formStyle(.grouped)

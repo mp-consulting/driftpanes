@@ -8,11 +8,11 @@ public enum Wire {
     private static let videoHeaderSize = 13
     public static let maximumBodySize = 32 * 1024 * 1024
 
-    public enum Kind: UInt8, Sendable { case message = 0, video = 1, file = 2, sound = 3 }
+    /// 3 was sound without compression, up to version 5.
+    public enum Kind: UInt8, Sendable { case message = 0, video = 1, file = 2, sound = 4 }
 
     public enum WireError: Error, Equatable {
         case malformedHeader
-        case unknownKind(UInt8)
         case bodyTooLarge(Int)
         case malformedVideo
         case malformedFile
@@ -44,9 +44,10 @@ public enum Wire {
             body = data
         case .sound(let sound):
             kind = .sound
-            var data = Data(capacity: 4 + sound.samples.count)
+            var data = Data(capacity: 5 + sound.packet.count)
             data.append(bigEndian: sound.sampleRate)
-            data.append(sound.samples)
+            data.append(sound.isStart ? 1 : 0)
+            data.append(sound.packet)
             body = data
         }
         guard body.count <= maximumBodySize else { throw WireError.bodyTooLarge(body.count) }
@@ -57,14 +58,13 @@ public enum Wire {
         return out
     }
 
-    public static func decodeHeader(_ data: Data) throws -> (kind: Kind, length: Int) {
+    /// `kind` is `nil` when only a newer version knows it.
+    public static func decodeHeader(_ data: Data) throws -> (kind: Kind?, length: Int) {
         guard data.count == headerSize else { throw WireError.malformedHeader }
         let length = Int(data.readUInt32())
         guard length > 0 else { throw WireError.malformedHeader }
         guard length <= maximumBodySize else { throw WireError.bodyTooLarge(length) }
-        let raw = data[data.startIndex + 4]
-        guard let kind = Kind(rawValue: raw) else { throw WireError.unknownKind(raw) }
-        return (kind, length)
+        return (Kind(rawValue: data[data.startIndex + 4]), length)
     }
 
     public static func decodeBody(_ body: Data, kind: Kind) throws -> Packet {
@@ -84,9 +84,8 @@ public enum Wire {
             guard body.count > 8 else { throw WireError.malformedFile }
             return .file(FileChunk(transferID: body.readUInt32(), entry: body.dropFirst(4).readUInt32(), data: Data(body.dropFirst(8))))
         case .sound:
-            guard body.count > 4, (body.count - 4).isMultiple(of: Sound.bytesPerFrame),
-                  Sound.sampleRates.contains(body.readUInt32()) else { throw WireError.malformedSound }
-            return .sound(Sound(sampleRate: body.readUInt32(), samples: Data(body.dropFirst(4))))
+            guard body.count > 5, Sound.sampleRates.contains(body.readUInt32()) else { throw WireError.malformedSound }
+            return .sound(Sound(sampleRate: body.readUInt32(), isStart: body[body.startIndex + 4] == 1, packet: Data(body.dropFirst(5))))
         }
     }
 }

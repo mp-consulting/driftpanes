@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import DriftCore
 
 /// The apps installed on this Mac, for the client's launcher.
@@ -18,18 +19,20 @@ nonisolated struct AppLibrary: Sendable {
     static func load() async -> AppLibrary {
         var library = AppLibrary()
         for folder in folders { library.add(from: URL(filePath: folder), depth: 1) }
-        library.apps.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        for index in library.apps.indices { library.apps[index].isRunning = running.contains(library.apps[index].id) }
         return library
     }
 
     private mutating func add(from url: URL, depth: Int) {
         if url.pathExtension == "app" { return add(url) }
-        guard depth >= 0, let contents = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) else { return }
-        // Some makers put their apps in a folder of their own.
-        for item in contents where item.pathExtension == "app" || item.hasDirectoryPath { add(from: item, depth: depth - 1) }
+        guard depth >= 0, let contents = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) else { return }
+        // Some makers put their apps in a folder of their own. Safari is a hidden link to another volume.
+        for item in contents where !item.lastPathComponent.hasPrefix(".") && (item.pathExtension == "app" || item.hasDirectoryPath) { add(from: item, depth: depth - 1) }
     }
 
-    private mutating func add(_ url: URL) {
+    private mutating func add(_ link: URL) {
+        let url = link.resolvingSymlinksInPath()
         guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, locations[id] == nil, id != Bundle.main.bundleIdentifier else { return }
         // Menu bar and background apps have no window to show.
         let isHidden = ["LSUIElement", "LSBackgroundOnly"].contains { key in
@@ -39,6 +42,12 @@ nonisolated struct AppLibrary: Sendable {
         guard !isHidden else { return }
         locations[id] = url
         let name = FileManager.default.displayName(atPath: url.path)
-        apps.append(InstalledApp(id: id, name: name.hasSuffix(".app") ? String(name.dropLast(4)) : name))
+        // Spotlight keeps count, unless it's off.
+        let usage = MDItemCreateWithURL(nil, url as CFURL)
+        func value(_ key: String) -> CFTypeRef? { usage.flatMap { MDItemCopyAttribute($0, key as CFString) } }
+        apps.append(InstalledApp(
+            id: id, name: name.hasSuffix(".app") ? String(name.dropLast(4)) : name,
+            daysUsed: (value("kMDItemUsedDates") as? [Date])?.count, launches: value("kMDItemUseCount") as? Int,
+            lastUsed: value("kMDItemLastUsedDate") as? Date))
     }
 }

@@ -3,7 +3,7 @@ import DriftCore
 import SwiftUI
 
 /// App Exposé for a remote app: all its windows side by side, to pick one. macOS's own can't tell the remote apps apart,
-/// because their windows all belong to Driftpane here.
+/// because their windows all belong to Driftpanes here.
 final class WindowOverview: NSObject, NSWindowDelegate {
     private final class Panel: NSPanel {
         override var canBecomeKey: Bool { true }

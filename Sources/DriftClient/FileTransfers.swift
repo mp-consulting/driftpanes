@@ -49,7 +49,7 @@ final class FileTransfers {
         let id = newID()
         // On the destination's volume, so the finished item can simply be moved.
         let folder = (try? FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true))
-            ?? URL.temporaryDirectory.appending(path: "Driftpane-\(UUID().uuidString)")
+            ?? URL.temporaryDirectory.appending(path: "Driftpanes-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let items = try await withCheckedThrowingContinuation { done in
             downloads[id] = Download(folder: folder.appending(path: "files"), receiver: nil, done: done)

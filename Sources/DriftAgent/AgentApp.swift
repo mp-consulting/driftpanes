@@ -18,10 +18,11 @@ enum Main {
 final class AgentDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let server = AgentServer()
     private let menu = NSMenu()
+    private let quitSignal = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
     private lazy var statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private lazy var group = MenuBarGroup(
-        member: MenuBarMember(id: Bundle.main.bundleIdentifier ?? "com.mpconsulting.DriftpaneAgent", name: "Driftpane Agent",
-                              symbol: "macwindow", order: 60, actions: [MenuBarAction(id: "quit", title: "Quit Driftpane Agent")]),
+        member: MenuBarMember(id: Bundle.main.bundleIdentifier ?? "com.mpconsulting.DriftpaneAgent", name: "Driftpanes Agent",
+                              symbol: "macwindow", order: 60, actions: [MenuBarAction(id: "quit", title: "Quit Driftpanes Agent")]),
         onOpen: { [weak self] anchor in
             // Not from inside the shared menu's own tracking.
             Task { @MainActor in self?.showMenu(below: anchor) }
@@ -29,6 +30,10 @@ final class AgentDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         onAction: { action in if action == "quit" { NSApp.terminate(nil) } })
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Otherwise it would be gone at once, without ending its captures.
+        signal(SIGTERM, SIG_IGN)
+        quitSignal.setEventHandler { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+        quitSignal.resume()
         menu.delegate = self
         menu.autoenablesItems = false
         statusItem.menu = menu
@@ -36,10 +41,15 @@ final class AgentDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         syncIcon()
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        server.endSession()
+        WindowStream.waitUntilEnded(seconds: 2)
+    }
+
     private func syncIcon() {
         withObservationTracking { [self] in
             statusItem.button?.image = NSImage(systemSymbolName: server.isConnected ? "macwindow.on.rectangle" : "macwindow",
-                                               accessibilityDescription: "Driftpane Agent")
+                                               accessibilityDescription: "Driftpanes Agent")
             statusItem.isVisible = !group.hidesOwnIcon
         } onChange: { [weak self] in
             Task { @MainActor in self?.syncIcon() }
@@ -75,7 +85,7 @@ final class AgentDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         add("Share One Icon with MP Consulting Apps", #selector(toggleGroup)).state = group.isEnabled ? .on : .off
-        add("Quit Driftpane Agent", #selector(quit))
+        add("Quit Driftpanes Agent", #selector(quit))
     }
 
     /// Without an action it's a line of text.

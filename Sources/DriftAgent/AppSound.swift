@@ -1,6 +1,7 @@
 import CoreAudio
 import DriftCore
 import Foundation
+import os
 
 /// Takes over what certain apps play: it's sent to the client and silent on this Mac. Other apps are never heard.
 ///
@@ -8,8 +9,10 @@ import Foundation
 /// choosing apps makes macOS replace their windows' red, yellow and green buttons. Screen Recording covers Core Audio taps too.
 @available(macOS 14.2, *)
 final class AppSound {
-    /// Above this much unsent data the link is behind. Sound that arrives late is worse than a gap.
-    private nonisolated static let backlogLimit = 256 * 1024
+    /// How many pieces of sound came in, and what became of them. Says in the log where missing sound got lost.
+    struct Counts: Sendable, Equatable { var sent = 0, silent = 0, late = 0 }
+    private let counts = OSAllocatedUnfairLock(initialState: Counts())
+    private var seen = Counts()
 
     struct Failure: Error { var step: String, status: OSStatus }
 
@@ -28,7 +31,7 @@ final class AppSound {
         var tap = AudioObjectID(kAudioObjectUnknown), device = AudioObjectID(kAudioObjectUnknown)
         try Self.check("tap", AudioHardwareCreateProcessTap(description, &tap))
         let settings: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "Driftpane", kAudioAggregateDeviceUIDKey: UUID().uuidString,
+            kAudioAggregateDeviceNameKey: "Driftpanes", kAudioAggregateDeviceUIDKey: UUID().uuidString,
             kAudioAggregateDeviceIsPrivateKey: true, kAudioAggregateDeviceTapAutoStartKey: true,
             kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString, kAudioSubTapDriftCompensationKey: true]],
         ]
@@ -38,10 +41,9 @@ final class AppSound {
         sampleRate = AudioObject.value(device, kAudioDevicePropertyNominalSampleRate, 0.0)
         do {
             try Self.check("device", status)
-            let rate = UInt32(sampleRate)
-            guard rate > 0 else { throw Failure(step: "sample rate", status: 0) }
+            guard sampleRate > 0, let encoder = SoundEncoder(sampleRate: sampleRate) else { throw Failure(step: "encoder", status: 0) }
             try Self.check("callback", AudioDeviceCreateIOProcIDWithBlock(&callback, device, DispatchQueue(label: "driftpane.sound", qos: .userInteractive),
-                                                                         Self.sender(to: peer, sampleRate: rate)))
+                                                                         Self.sender(to: peer, encoder: encoder, counts: counts)))
             try Self.check("start", AudioDeviceStart(device, callback))
         } catch {
             stop()
@@ -50,18 +52,31 @@ final class AppSound {
     }
 
     /// Made outside the main actor, because Core Audio calls it on its own queue.
-    private nonisolated static func sender(to peer: PeerConnection, sampleRate: UInt32) -> AudioDeviceIOBlock {
+    private nonisolated static func sender(to peer: PeerConnection, encoder: SoundEncoder, counts: OSAllocatedUnfairLock<Counts>) -> AudioDeviceIOBlock {
         { _, input, _, _, _ in
-            guard peer.unsentBytes < backlogLimit, input.pointee.mNumberBuffers > 0 else { return }
+            guard input.pointee.mNumberBuffers > 0 else { return }
+            guard peer.unsentBytes < Backlog.sound else { return counts.withLock { $0.late += 1 } }
             // One buffer with both channels: what a stereo mixdown is.
-            if let samples = Sound.packed(UnsafeBufferPointer<Float>(input.pointee.mBuffers)) {
-                peer.send(.sound(Sound(sampleRate: sampleRate, samples: samples)))
+            if let sounds = encoder.encode(UnsafeBufferPointer<Float>(input.pointee.mBuffers)) {
+                for sound in sounds { peer.send(.sound(sound)) }
+                counts.withLock { $0.sent += 1 }
+            } else {
+                counts.withLock { $0.silent += 1 }
             }
         }
     }
 
     /// Whether the speakers changed to another rate. Then it takes a new one of these.
     var isOutdated: Bool { AudioObject.value(device, kAudioDevicePropertyNominalSampleRate, 0.0) != sampleRate }
+
+    /// What came in since the last time, or `nil` while more keeps coming. Silence may go on for hours.
+    func finishedCounts() -> Counts? {
+        let now = counts.withLock { $0 }
+        defer { seen = now }
+        guard now.sent == seen.sent, now.late == seen.late, now.sent + now.late > 0 else { return nil }
+        counts.withLock { $0 = Counts() }
+        return now
+    }
 
     func update(_ processes: Set<AudioObjectID>) throws {
         description.processes = Array(processes)

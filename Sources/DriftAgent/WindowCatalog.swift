@@ -23,10 +23,14 @@ nonisolated struct WindowInfo {
     var frame: CGRect
     /// Empty without Screen Recording.
     var title = ""
+    /// `false` while minimized, hidden or on another Space.
+    var isOnScreen = false
 
     static func onScreen() -> [WindowInfo] { list(.optionOnScreenOnly, relativeTo: kCGNullWindowID) }
 
     static func frame(of id: CGWindowID) -> CGRect? { list(.optionIncludingWindow, relativeTo: id).first?.frame }
+
+    static func isOnScreen(_ id: CGWindowID) -> Bool { list(.optionIncludingWindow, relativeTo: id).first?.isOnScreen ?? false }
 
     private static func list(_ options: CGWindowListOption, relativeTo id: CGWindowID) -> [WindowInfo] {
         let entries = CGWindowListCopyWindowInfo(options, id) as? [[CFString: Any]] ?? []
@@ -37,7 +41,7 @@ nonisolated struct WindowInfo {
                   let bounds = entry[kCGWindowBounds] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
             return WindowInfo(id: id, pid: pid, layer: layer, alpha: entry[kCGWindowAlpha] as? Double ?? 1, frame: frame,
-                              title: entry[kCGWindowName] as? String ?? "")
+                              title: entry[kCGWindowName] as? String ?? "", isOnScreen: entry[kCGWindowIsOnscreen] as? Bool ?? false)
         }
     }
 }

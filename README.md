@@ -1,15 +1,15 @@
 <p align="center">
-  <img src="docs/icon-client.png" width="128" alt="Driftpane icon">
+  <img src="docs/icon-client.png" width="128" alt="Driftpanes icon">
 </p>
 
-<h1 align="center">Driftpane</h1>
+<h1 align="center">Driftpanes</h1>
 
 <p align="center">Windows from another Mac, floating among your own.<br>
 One window per app window, instead of a whole remote desktop in a box.</p>
 
 ---
 
-Screen Sharing shows the other Mac's entire screen in one window. Driftpane shows only the windows you pick, each as
+Screen Sharing shows the other Mac's entire screen in one window. Driftpanes shows only the windows you pick, each as
 its own window on your desktop, with its menus in your menu bar.
 
 > **Status: early.** It works between two Macs, but few apps have been tried. See [Development](#development) for what
@@ -18,7 +18,7 @@ its own window on your desktop, with its menus in your menu bar.
 <table>
   <tr>
     <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/connections-dark.png"><img src="docs/screenshots/connections.png" width="400" alt="The connection list: Studio Mac on the local network, Build Server over SSH, Lab Mac mini by address, and one Mac found on the network"></picture></td>
-    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/windows-dark.png"><img src="docs/screenshots/windows.png" width="400" alt="The window grid of a connected Mac with live pictures grouped by app, the whole screen on top, and a size slider, with two windows selected to float"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/windows-dark.png"><img src="docs/screenshots/windows.png" width="400" alt="The window list of a connected Mac: its apps in a sidebar, and next to it live pictures of their windows, with two selected to float"></picture></td>
   </tr>
 </table>
 
@@ -29,14 +29,20 @@ its own window on your desktop, with its menus in your menu bar.
   bar: you drag the window by its own, and it isn't confined to the remote screen.
 - **Sound.** You hear the apps whose windows you have open, and the other Mac stays quiet meanwhile. The speaker button
   under the window grid turns it off.
-- **Pick by sight.** A grid shows a live picture of every window, grouped by app; a slider sets the size. Click them one
-  by one, or tick an app or "All windows".
+- **Pick by sight.** The sidebar lists the remote apps with open windows. Pick one to see a live picture of each of its
+  windows, or "All Windows" for everything; a slider sets the size. Click windows one by one, or tick an app or "All windows".
 - **Fill the screen.** Double-click an empty part of a remote title bar, and again to go back.
 - **All windows of an app at once.** ⌃⌥↓ spreads out the windows of the remote app you're in, like App Exposé, including
   the ones you haven't opened here.
 - **The whole screen.** It's in the list too, and opens in a window of its own. The display button, or ⇧⌘S in the window list,
-  opens macOS's Screen Sharing instead, through an SSH tunnel if that's how you connect. Quitting Driftpane closes that tunnel.
-- **Launcher.** Click Driftpane's Dock icon, or "Open App…". It lists the apps on the other Mac and opens one
+  opens macOS's Screen Sharing instead, through an SSH tunnel if that's how you connect. Quitting Driftpanes closes that tunnel.
+- **You see what is live.** A window that is still loading is blurred and says so. When the network stalls for a few seconds,
+  every window says that too, until it catches up.
+- **Windows at the Dock.** The popup at Driftpanes' Dock icon has a second tab with the windows open on the other Mac.
+  Pick one to bring it here.
+- **Sort and filter.** The app list starts with the apps used most on the other Mac. Its menu sorts by last use or name, and shows
+  only open apps.
+- **Launcher.** Click Driftpanes' Dock icon, or "Open App…". It lists the apps on the other Mac and opens one
   there, with its window here. Quit in a remote app's Dock menu quits it on the other Mac; "Stop Mirroring" only closes its windows here.
 - **Drag files both ways.** Drop files or folders on a remote window, or drag them out of one to the Finder or an app.
 - **Menus, dropdowns, sheets and alerts** open attached to their window. New windows of an app that is already floating
@@ -56,11 +62,11 @@ its own window on your desktop, with its menus in your menu bar.
 Both Macs need macOS 14 or later.
 
 1. Run `scripts/bundle.sh`. The apps land in `~/Library/Caches/Driftpane/dist/`.
-2. Copy `Driftpane Agent.zip` to the Mac you want to see windows from, unzip it and open the app.
+2. Copy `Driftpanes Agent.zip` to the Mac you want to see windows from, unzip it and open the app.
 3. From its menu bar icon, allow **Screen Recording** and **Accessibility**, then quit and reopen it. Give it
    full Accessibility access: access to selected apps only isn't enough for clicks and typing.
    If other MP Consulting menu bar apps are running, look under their shared MP icon.
-4. Open `Driftpane.app` on your own Mac, add the other Mac with the pairing code from the agent's menu, and connect.
+4. Open `Driftpanes.app` on your own Mac, add the other Mac with the pairing code from the agent's menu, and connect.
 5. Click a window. If other MP Consulting menu bar apps are running, their shared MP icon also brings up the window list.
 
 ## Connections
@@ -72,6 +78,10 @@ Both Macs need macOS 14 or later.
 | SSH | A Mac you can already reach with `ssh` | `user@host` or an alias from `~/.ssh/config`, agent port if not 47800 |
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/editor-dark.png"><img src="docs/screenshots/editor.png" width="440" alt="Editing an SSH connection"></picture>
+
+**Performance** is per connection, as in Screen Sharing. Standard works on most networks: 30 pictures a second and at most
+8 Mbit/s per window. High Performance is smoother and sharper with 60 pictures a second, and needs a fast network. The gauge
+button below the window list switches while you're connected.
 
 SSH connections run `/usr/bin/ssh`, so your keys, config and known hosts apply. The key must work without typing a
 password, and you need to have connected to the host once in Terminal to accept its host key.
@@ -97,8 +107,9 @@ password, and you need to have connected to the host once in Terminal to accept 
   app may keep using them there. They are removed a week after they were last changed.
 - While a window hangs off the edge of the remote screen, macOS shows a sharing symbol instead of its red, yellow and green
   buttons.
-- Both Macs need the same version of Driftpane.
-- Sound needs macOS 14.2 on the other Mac. It is sent uncompressed, about 1.5 Mbit/s while something plays.
+- Both Macs need the same version of Driftpanes.
+- Sound needs macOS 14.2 on the other Mac. It is sent as AAC, up to 160 kbit/s. On an uneven network it lags a little more, up to
+  1.5 s, instead of breaking up.
 - Password prompts may show up blank, because macOS can keep them out of recordings. Answer them on the other Mac, or through
   the Screen Sharing button. Screen Sharing has to be turned on there, in System Settings → General → Sharing.
 - A double-click only fills the screen when the remote app treats it as one on its title bar. On the title text it may not.

@@ -1,4 +1,4 @@
-# Driftpane
+# Driftpanes
 
 Shows windows of a remote Mac as separate local windows. Two Swift apps, macOS 14+, one dependency (menubar-kit, the menu bar icon shared with the other MP Consulting apps):
 an agent on the remote Mac and a client on the user's. `README.md` covers features, setup and limits.
@@ -18,13 +18,13 @@ an agent on the remote Mac and a client on the user's. `README.md` covers featur
 # Files in iCloud folders carry Finder metadata that codesign rejects: build outside the repo.
 swift build --scratch-path ~/Library/Caches/Driftpane/build
 swift test  --scratch-path ~/Library/Caches/Driftpane/build
-DRIFTPANE_LIVE=1 swift test --scratch-path ~/Library/Caches/Driftpane/build --filter LiveTests   # read-only, needs Accessibility
+DRIFTPANES_LIVE=1 swift test --scratch-path ~/Library/Caches/Driftpane/build --filter LiveTests   # read-only, needs Accessibility
 
 scripts/bundle.sh                          # signed universal apps and zips in ~/Library/Caches/Driftpane/dist
-DRIFTPANE_CONNECT="<name>" swift test --scratch-path ~/Library/Caches/Driftpane/build --filter connectsToARealAgent   # a saved connection; replaces the client using it
+DRIFTPANES_CONNECT="<name>" swift test --scratch-path ~/Library/Caches/Driftpane/build --filter connectsToARealAgent   # a saved connection; replaces the client using it
 NOTARY_PROFILE=<profile> scripts/bundle.sh # also notarized
 swift scripts/make-icon.swift client Resources/client.icns   # and agent; a .png path gives docs/icon-*.png
-DRIFTPANE_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library/Caches/Driftpane/build --filter Screenshots
+DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library/Caches/Driftpane/build --filter Screenshots
 ```
 
 ## Rules
@@ -44,9 +44,16 @@ DRIFTPANE_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library/
   `AgentStatus.currentVersion` whenever a message changes: the client warns when the agent's differs.
 - **Files from the other side are untrusted.** `FileReceiver` refuses paths and links that leave its folder. The client asks
   for dragged files by drag ID and index, and opens apps by an ID from the agent's list, never by path.
+- The app was called Driftpane. Its bundle IDs, its folders in Application Support and Caches, the pairing salt and the Bonjour type
+  keep that name: changing them loses permissions, saved connections or the connection to the other Mac.
 - Build trial versions with `DIST=~/Library/Caches/Driftpane/trial scripts/bundle.sh`: people run the apps in `dist`.
 - The app targets are main-actor by default. Code called on capture or network queues is marked `nonisolated`.
 - Anything decidable without the system goes in `DriftCore`, with a test.
+- **Nothing big may pile up on the way.** Sound and answers to clicks arrive after the video already sent. An SSH tunnel
+  buffers megabytes, so `PeerConnection` has the other side confirm what arrived, and `unsentBytes` counts the rest.
+  The limits are in `StreamQuality.swift`.
+- **Say when a picture is old.** A still window sends nothing, so `PeerConnection` pings, and `WaitingOverlay` covers windows
+  that have no live picture yet or whose Mac has gone silent.
 - Capture, replayed input and Accessibility changes can't be tested automatically. Check them on two Macs, and say so
   when you couldn't.
 
@@ -59,7 +66,7 @@ DRIFTPANE_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library/
   `kTCCServiceAccessibility` denied). `AXIsProcessTrusted()` is true then, `CGPreflightPostEventAccess()` false, and
   replayed input vanishes without an error, so `Permissions.canControl` checks both.
 - In a login session that isn't on the physical screen (fast user switching, Screen Sharing as another user), events
-  posted to `.cghidEventTap` don't even move the pointer; `.cgSessionEventTap` does. `Driftpane Agent.app --args -inputTest <file>`
+  posted to `.cghidEventTap` don't even move the pointer; `.cgSessionEventTap` does. `Driftpanes Agent.app --args -inputTest <file>`
   tries every route on a window of its own and writes what arrived.
 - In such a session Accessibility shows no windows: each app lists itself as its only window. Menu bars and the Dock still
   work, so `WindowServer` raises windows by activating the app and pressing the title in its Window menu, restores them from
@@ -82,9 +89,17 @@ DRIFTPANE_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library/
   with `responsibility_get_pid_responsible_for_pid`.
 - Whole screens are listed as windows with IDs from `RemoteWindow.screenID`, which the window server never gives out. They
   have no menus, sizes or pop-ups of their own, and get a real title bar on the client.
+- A capture includes the window's own minimize and close animations, with black where the window was. `PictureHold` keeps the
+  last whole picture. For the red and yellow buttons, found by color (`WindowButtons`), the client hides its window first
+  and passes the click on after that; it comes back if the app asks something.
+- Starting a capture takes up to 9 s on a busy Mac. The client shows the last thumbnail until then, and the agent doesn't wait
+  for it before handling other messages.
+- Captures of an app that was killed go on in `replayd`, and may slow down later ones. The agent ends its own on quit and SIGTERM.
+- macOS cuts off a size set through Accessibility at the screen's right and bottom edges, so `RemoteControl.resize` moves the
+  window first.
 - Only the app knows if a double-click hit its title bar or a button in it. So the agent watches whether the window changes
   size, and `windowZoomed` tells the client to fill its own screen. A drag during the app's zoom animation has no effect.
-- macOS's App Exposé shows all of Driftpane's windows together, and ⌃↓ never reaches an app. `Shortcut.overview` is the only
+- macOS's App Exposé shows all of Driftpanes' windows together, and ⌃↓ never reaches an app. `Shortcut.overview` is the only
   shortcut `RemoteView` keeps from the remote app.
 - A file drag shows up as a new `changeCount` on `NSPasteboard(name: .drag)`, sometimes after the last mouse movement.
   Dropping needs a real drag session, so `FileDrop` starts one from an invisible panel under the pointer.

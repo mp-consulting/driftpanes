@@ -99,6 +99,12 @@ public enum WindowRules {
         }
     }
 
+    /// Where a window has to be for `size` to fit on the screen. macOS cuts off what would go past the right or bottom edge.
+    /// Stays where it is if it can.
+    public static func origin(of frame: CGRect, for size: CGSize, screen: CGRect) -> CGPoint {
+        CGPoint(x: min(frame.minX, max(screen.minX, screen.maxX - size.width)), y: min(frame.minY, max(screen.minY, screen.maxY - size.height)))
+    }
+
     /// The drags that give a window a new size. Right and bottom edges first, then left and top for what doesn't fit the screen.
     /// Edges off the screen can't be grabbed, so the result may fall short.
     public static func edgeDrags(from frame: CGRect, to size: CGSize, screen: CGRect) -> [EdgeDrag] {
@@ -149,6 +155,19 @@ public enum WindowRules {
     public static func placement(of picture: CGSize, showing content: CGSize, in view: CGSize) -> CGRect {
         guard content.width >= 1, content.height >= 1 else { return CGRect(origin: .zero, size: view) }
         return CGRect(x: 0, y: 0, width: picture.width * view.width / content.width, height: picture.height * view.height / content.height)
+    }
+
+    /// How big to show a remote window so that it can fill `space` here. A window from a bigger screen is shown smaller than
+    /// it is, by `full`. Filling a screen of another shape could then take more height or width than the remote screen has,
+    /// which `limit` tells from an earlier try.
+    public static func scale(filling space: CGSize, limit: CGSize, full: CGFloat) -> CGFloat {
+        guard limit.width >= 1, limit.height >= 1 else { return full }
+        return min(1, max(full, space.width / limit.width, space.height / limit.height))
+    }
+
+    /// Whether a window kept its size, give or take what an app or a changed Dock makes of it.
+    public static func isAbout(_ size: CGSize, _ other: CGSize) -> Bool {
+        abs(size.width - other.width) <= other.width * 0.05 && abs(size.height - other.height) <= other.height * 0.05
     }
 
     /// How big to show a remote window that was given `space` here but came out as `size`: smaller when it wouldn't shrink

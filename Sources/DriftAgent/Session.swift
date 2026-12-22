@@ -17,7 +17,7 @@ final class Session {
     private var sentIcons: Set<String> = []
     /// Keeps the remote Mac awake, so it doesn't lock halfway through.
     private let activity = ProcessInfo.processInfo.beginActivity(
-        options: [.userInitiated, .idleDisplaySleepDisabled], reason: "Driftpane client connected")
+        options: [.userInitiated, .idleDisplaySleepDisabled], reason: "Driftpanes client connected")
 
     private var streams: [CGWindowID: WindowStream] = [:]
     private var catalog = WindowCatalog()
@@ -35,6 +35,7 @@ final class Session {
     /// Zoomed by a double-click, until the client has said how big it should be.
     private var zooming: CGWindowID?
     private var library = AppLibrary()
+    private var quality = StreamQuality.standard
     private var hearsApps = false
     /// An `AppSound`, which older systems don't have.
     private var sound: AnyObject?
@@ -85,6 +86,15 @@ final class Session {
     func handle(_ message: Message) async {
         switch message {
         case .watchThumbnails(let width, let app): watchThumbnails(width: width.map(ThumbnailSize.limited), app: app)
+        case .quality(let quality):
+            guard quality != self.quality else { return }
+            self.quality = quality
+            for (id, stream) in streams {
+                Task {
+                    guard let aim = aims[id] else { return }
+                    do { try await stream.use(quality, for: aim) } catch { log.error("Changing the quality failed: \(error)") }
+                }
+            }
         case .startStream(let id): await startStream(id, isPopup: false)
         case .stopStream(let id): streams.removeValue(forKey: id)?.stop()
         case .requestKeyframe(let id): streams[id]?.requestKeyframe()
@@ -121,7 +131,7 @@ final class Session {
                 Task { await aimStream(id, at: frame, withRoom: true) }
             }
             await control.followResize(window, to: size)
-        case .hearApps(let isOn):
+        case .streamSound(let isOn):
             hearsApps = isOn
             nextSoundCheck = .now
         case .requestApps: sendApps()
@@ -133,7 +143,7 @@ final class Session {
         case .dropDraggedFiles(let id, let windowID, let position): await files.dropDragged(id, on: target(windowID), at: position)
         case .takeFileDrag(let id): files.take(id)
         case .requestFile(let dragID, let index, let transferID): files.send(dragID: dragID, index: index, transferID: transferID)
-        case .apps, .launcherIcon, .appFailed, .fileDragStarted, .filesDropped, .status, .windows, .appIcon, .thumbnail, .streamFailed, .videoFormat, .cornerRadius, .popups, .windowOpened, .windowDragStarted, .windowZoomed, .menu:
+        case .received, .ping, .pong, .apps, .launcherIcon, .appFailed, .fileDragStarted, .filesDropped, .status, .windows, .appIcon, .thumbnail, .streamFailed, .videoFormat, .cornerRadius, .popups, .windowOpened, .windowDragStarted, .windowZoomed, .menu:
             break
         }
     }
@@ -278,6 +288,9 @@ final class Session {
         guard #available(macOS 14.2, *), ContinuousClock.now >= nextSoundCheck else { return }
         nextSoundCheck = .now + .milliseconds(500)
         var sound = self.sound as? AppSound
+        if let counts = sound?.finishedCounts() {
+            log.notice("Sound ended: \(counts.sent) sent, \(counts.silent) silent, \(counts.late) dropped")
+        }
         // A whole screen comes with the sound of everything on it.
         let shown = floating.contains(where: RemoteWindow.isScreen)
             ? catalog.apps.map(\.processID).filter { $0 != ProcessInfo.processInfo.processIdentifier }
@@ -311,7 +324,7 @@ final class Session {
             for app in library.apps {
                 guard let url = library.locations[app.id] else { continue }
                 // Windows come first.
-                while peer.unsentBytes > 64 * 1024, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
+                while peer.unsentBytes > Backlog.background, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
                 guard !Task.isCancelled else { return }
                 if let png = Thumbnail.icon(NSWorkspace.shared.icon(forFile: url.path), pixels: 64) { peer.send(.launcherIcon(appID: app.id, png: png)) }
                 await Task.yield()
@@ -370,7 +383,7 @@ final class Session {
         let listed = catalog.listed.filter { $0.isOnScreen && (app == nil || $0.app == app) }
         for window in listed.filter({ sentThumbnails[$0.id] == nil }) + listed.filter({ sentThumbnails[$0.id] != nil }) {
             // The floating windows' video matters more.
-            guard !Task.isCancelled, peer.unsentBytes < 64 * 1024 else { return }
+            guard !Task.isCancelled, peer.unsentBytes < Backlog.background else { return }
             let taken = if let display = catalog.display(window.id) { await Thumbnail.capture(display, width: width) }
                 else if let source = catalog.all[window.id] { await Thumbnail.capture(source, width: width) }
                 else { Data?.none }
@@ -482,21 +495,22 @@ final class Session {
            !floating.contains(where: { catalog.all[$0]?.owningApplication?.processID == pid }) {
             oldWindows.formUnion(catalog.all.values.filter { $0.owningApplication?.processID == pid }.map(\.windowID))
         }
-        let stream = WindowStream(id: id, window: window, peer: peer) { [weak self] reason in
+        let stream = WindowStream(id: id, window: window, quality: quality, peer: peer) { [weak self] reason in
             Task { @MainActor in self?.streamStopped(id, reason: reason, isPopup: isPopup) }
         }
         streams[id] = stream
         let aim = aim(id, at: WindowInfo.frame(of: id) ?? frame)
         aims[id] = aim
-        do {
-            try await stream.start(aim)
-        } catch {
-            if streams[id] === stream { streamStopped(id, reason: error.localizedDescription, isPopup: isPopup) }
-            return
-        }
-        // It may have been closed while capture was starting.
-        guard streams[id] === stream else { return stream.stop() }
+        // On its own: on a busy Mac this takes seconds, and input to other windows must not wait for it.
         Task {
+            do {
+                try await stream.start(aim)
+            } catch {
+                if streams[id] === stream { streamStopped(id, reason: error.localizedDescription, isPopup: isPopup) }
+                return
+            }
+            // It may have been closed while capture was starting.
+            guard streams[id] === stream else { return stream.stop() }
             if let radius = await stream.cornerRadius(size: frame.size) {
                 peer.send(.cornerRadius(windowID: id, points: radius))
             }

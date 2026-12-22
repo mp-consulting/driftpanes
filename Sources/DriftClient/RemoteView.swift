@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import CoreVideo
 import DriftCore
 
@@ -9,6 +10,10 @@ final class RemoteView: NSView {
     private let files: FileTransfers
     private let send: (Message) -> Void
     private let progressLabel = CATextLayer()
+    private let waiting = WaitingOverlay()
+    /// Whether the other Mac has gone silent.
+    var isStalled = false { didSet { if isStalled != oldValue { updateWaiting() } } }
+    var waitingReason: WaitingOverlay.Reason? { waiting.reason }
     /// Files being dragged inside the remote window. They become a drag of this Mac once the pointer leaves it.
     private var remoteDrag: (id: UInt32, files: [DraggedFile])?
     private var takenDragID: UInt32?
@@ -27,6 +32,8 @@ final class RemoteView: NSView {
     /// Kept, or the decoder would draw the next picture into it.
     private var shownPicture: DecodedPicture?
     private var isWaitingForKeyframe = true
+    /// Whether there is nothing to see yet, not even a preview. For tests.
+    var isEmpty: Bool { videoLayer.contents == nil }
     private var modifiers = ModifierTracker()
     private var pressedButtons: Set<Int> = []
     /// Set once the agent reports a title bar drag; the pointer then moves the local window.
@@ -36,6 +43,11 @@ final class RemoteView: NSView {
     /// The key press being interpreted by the input method, until it produces something to send.
     private var pendingKey: NSEvent?
     private var markedText = ""
+
+    /// Gets a click on the remote window's red or yellow button, to pass on once this window is out of the way.
+    var onButton: ((WindowButton, [Message]) -> Void)?
+    /// The press on one of them, until it's released.
+    private var buttonPress: (button: WindowButton, input: Message)?
 
     var isMouseDown: Bool { !pressedButtons.isEmpty }
 
@@ -54,6 +66,11 @@ final class RemoteView: NSView {
         host.backgroundColor = NSColor.windowBackgroundColor.cgColor
         layer = host
         wantsLayer = true
+        // Menus come and go too fast for it.
+        if !isPopup {
+            host.addSublayer(waiting.layer)
+            updateWaiting()
+        }
         progressLabel.isHidden = true
         progressLabel.fontSize = 13
         progressLabel.alignmentMode = .center
@@ -100,7 +117,9 @@ final class RemoteView: NSView {
 
     private func show(_ picture: DecodedPicture, content: VideoFrame.Content?, pixelsPerPoint: Double) {
         func points(_ width: Int, _ height: Int) -> CGSize { CGSize(width: Double(width) / pixelsPerPoint, height: Double(height) / pixelsPerPoint) }
+        let isFirst = shownPicture == nil
         shownPicture = picture
+        if isFirst { updateWaiting() }
         pictureSize = points(CVPixelBufferGetWidth(picture.buffer), CVPixelBufferGetHeight(picture.buffer))
         contentSize = content.map { points(Int($0.width), Int($0.height)) }
         // The picture and its place change together, or edges would flicker while resizing.
@@ -110,6 +129,22 @@ final class RemoteView: NSView {
         placeVideo()
         CATransaction.commit()
     }
+
+    /// Stands in until the video starts, which takes seconds when the remote Mac is busy.
+    func showPreview(_ image: NSImage) {
+        guard shownPicture == nil, let picture = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        // Blurred, so nobody takes it for the window itself.
+        let sharp = CIImage(cgImage: picture)
+        let blurred = sharp.clampedToExtent().applyingGaussianBlur(sigma: Double(picture.width) / 120)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        videoLayer.contents = Self.imageContext.createCGImage(blurred, from: sharp.extent) ?? picture
+        CATransaction.commit()
+    }
+
+    private static let imageContext = CIContext()
+
+    private func updateWaiting() { if !isPopup { waiting.show(isStalled ? .stalled : shownPicture == nil ? .loading : nil) } }
 
     private func recover() {
         guard !isWaitingForKeyframe else { return }
@@ -146,6 +181,7 @@ final class RemoteView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         placeVideo()
+        waiting.place(in: bounds, contentsScale: window?.backingScaleFactor ?? 2)
         progressLabel.contentsScale = window?.backingScaleFactor ?? 2
         progressLabel.frame = CGRect(x: bounds.midX - 80, y: bounds.maxY - 40, width: 160, height: 22)
         cornerMask.frame = bounds
@@ -213,14 +249,54 @@ final class RemoteView: NSView {
         let position = normalized(event)
         // Moves outside the picture would steer the remote cursor onto other windows.
         if phase == .move, !(0...1).contains(position.x) || !(0...1).contains(position.y) { return }
+        let input = Message.mouse(MouseInput(
+            windowID: windowID, phase: phase, button: phase == .move ? 0 : event.buttonNumber, position: position,
+            clickCount: phase == .down || phase == .up ? event.clickCount : 1, modifiers: flags(event)))
+        if trackButton(phase, event, input, at: position) { return }
         switch phase {
         case .down: pressedButtons.insert(event.buttonNumber)
         case .up: pressedButtons.remove(event.buttonNumber)
         case .move, .drag: break
         }
-        send(.mouse(MouseInput(
-            windowID: windowID, phase: phase, button: phase == .move ? 0 : event.buttonNumber, position: position,
-            clickCount: phase == .down || phase == .up ? event.clickCount : 1, modifiers: flags(event))))
+        send(input)
+    }
+
+    /// Returns true for a click on the red or yellow button. Sent right away, this window would show the remote one shrinking
+    /// and only then follow it.
+    private func trackButton(_ phase: MouseInput.Phase, _ event: NSEvent, _ input: Message, at position: CGPoint) -> Bool {
+        guard let onButton, event.buttonNumber == 0 else { return false }
+        switch phase {
+        case .down:
+            buttonPress = nil
+            // Option-click is for all of the app's windows, which only the app can do.
+            guard event.modifierFlags.isDisjoint(with: [.option, .command, .control, .shift]), let button = button(at: position) else { return false }
+            buttonPress = (button, input)
+            return true
+        case .drag, .move:
+            return buttonPress != nil
+        case .up:
+            guard let press = buttonPress else { return false }
+            buttonPress = nil
+            // Like any button, it does nothing when the pointer leaves it first.
+            if button(at: position) == press.button { onButton(press.button, [press.input, input]) }
+            return true
+        }
+    }
+
+    private func button(at position: CGPoint) -> WindowButton? {
+        guard let shownPicture, let size = contentSize ?? pictureSize else { return nil }
+        let buffer = shownPicture.buffer
+        guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
+              CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer), rowBytes = CVPixelBufferGetBytesPerRow(buffer)
+        return WindowButtons.button(at: CGPoint(x: position.x * size.width, y: position.y * size.height)) { point in
+            let x = Int(point.x * pixelsPerPoint), y = Int(point.y * pixelsPerPoint)
+            guard point.x >= 0, point.y >= 0, x < width, y < height else { return nil }
+            let pixel = base + y * rowBytes + x * 4
+            return WindowButtons.Color(red: pixel[2], green: pixel[1], blue: pixel[0])
+        }
     }
 
     override func scrollWheel(with event: NSEvent) {

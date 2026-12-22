@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "driftpane",
+    name: "driftpanes",
     platforms: [.macOS(.v14)],
     dependencies: [
         // One shared menu bar icon with the other MP Consulting menu bar apps.

@@ -3,7 +3,7 @@ import Testing
 @testable import DriftCore
 
 struct FileTransferTests {
-    private let root = URL.temporaryDirectory.appending(path: "driftpane-test-\(UUID().uuidString)")
+    private let root = URL.temporaryDirectory.appending(path: "driftpanes-test-\(UUID().uuidString)")
 
     private func make(_ path: String, _ text: String) throws -> URL {
         let url = root.appending(path: path)
@@ -69,6 +69,6 @@ struct FileTransferTests {
         let packet = Packet.file(FileChunk(transferID: 7, entry: 300, data: Data([1, 2, 3])))
         let data = try Wire.encode(packet)
         let header = try Wire.decodeHeader(data.prefix(Wire.headerSize))
-        #expect(try Wire.decodeBody(Data(data.dropFirst(Wire.headerSize)), kind: header.kind) == packet)
+        #expect(try Wire.decodeBody(Data(data.dropFirst(Wire.headerSize)), kind: #require(header.kind)) == packet)
     }
 }

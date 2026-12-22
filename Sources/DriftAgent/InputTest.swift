@@ -44,7 +44,7 @@ final class InputTest: NSObject, NSApplicationDelegate {
 
         let view = Target()
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 320, height: 160), styleMask: [.titled], backing: .buffered, defer: false)
-        window.title = "Driftpane input test"
+        window.title = "Driftpanes input test"
         window.contentView = view
         window.level = .floating
         window.center()
@@ -170,7 +170,7 @@ final class InputTest: NSObject, NSApplicationDelegate {
     }
 
     private func fileDrags() async {
-        let file = URL.temporaryDirectory.appending(path: "Driftpane input test.txt")
+        let file = URL.temporaryDirectory.appending(path: "Driftpanes input test.txt")
         try? Data("test".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         NSApp.windows.forEach { $0.orderOut(nil) }

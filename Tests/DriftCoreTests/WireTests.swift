@@ -7,7 +7,7 @@ struct WireTests {
         let data = try Wire.encode(packet)
         let header = try Wire.decodeHeader(data.prefix(Wire.headerSize))
         #expect(header.length == data.count - Wire.headerSize)
-        return try Wire.decodeBody(data.dropFirst(Wire.headerSize), kind: header.kind)
+        return try Wire.decodeBody(data.dropFirst(Wire.headerSize), kind: #require(header.kind))
     }
 
     @Test(arguments: [
@@ -30,9 +30,16 @@ struct WireTests {
         #expect(try roundTrip(roomy) == roomy)
     }
 
+    /// Or windows would stand still while files are copied, and sound would stop while they move.
+    @Test func soundComesBeforeVideoBeforeFiles() {
+        for quality in StreamQuality.allCases {
+            #expect(Backlog.background + FileSender.chunkSize < quality.backlogLimit)
+            #expect(quality.backlogLimit < Backlog.sound)
+        }
+    }
+
     @Test func rejectsHostileHeaders() {
         #expect(throws: Wire.WireError.bodyTooLarge(0xFFFF_FFFF)) { try Wire.decodeHeader(Data([255, 255, 255, 255, 0])) }
-        #expect(throws: Wire.WireError.unknownKind(9)) { try Wire.decodeHeader(Data([0, 0, 0, 1, 9])) }
         #expect(throws: Wire.WireError.malformedVideo) { try Wire.decodeBody(Data([1, 2]), kind: .video) }
     }
 }

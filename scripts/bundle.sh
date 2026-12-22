@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds "Driftpane.app" and "Driftpane Agent.app" (universal, release) into ~/Library/Caches/Driftpane/dist/.
+# Builds "Driftpanes.app" and "Driftpanes Agent.app" (universal, release) into ~/Library/Caches/Driftpane/dist/.
 # Build output lives outside the repo: iCloud Drive tags files with Finder metadata, which codesign refuses.
 #   SIGN_IDENTITY   signing identity; default: Developer ID Application, else Apple Development, else ad-hoc.
 #                   Screen Recording and Accessibility grants follow it, so keep to one.
@@ -46,7 +46,7 @@ bundle() { # executable, app name, bundle ID, icon, menu bar only
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><$5/>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSLocalNetworkUsageDescription</key><string>Driftpane connects your Macs over the local network.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Driftpanes connects your Macs over the local network.</string>
   <key>NSBonjourServices</key><array><string>_driftpane._tcp</string></array>
 </dict></plist>
 PLIST
@@ -62,5 +62,5 @@ PLIST
   echo "Built $app"
 }
 
-bundle DriftAgent "Driftpane Agent" com.mpconsulting.DriftpaneAgent agent true
-bundle DriftClient "Driftpane" com.mpconsulting.Driftpane client false
+bundle DriftAgent "Driftpanes Agent" com.mpconsulting.DriftpaneAgent agent true
+bundle DriftClient "Driftpanes" com.mpconsulting.Driftpane client false

@@ -220,17 +220,26 @@ final class RemoteControl {
     }
 
     /// Without the menu bar and the Dock: an edge below the Dock can't be grabbed, the Dock would get the click.
-    private static var screen: CGRect {
-        guard let main = NSScreen.screens.first else { return CGDisplayBounds(CGMainDisplayID()) }
-        return CGRect(x: main.visibleFrame.minX, y: main.frame.maxY - main.visibleFrame.maxY,
-                      width: main.visibleFrame.width, height: main.visibleFrame.height)
+    private static var screen: CGRect { screens.first ?? CGDisplayBounds(CGMainDisplayID()) }
+
+    /// The usable part of every display, the main one first. Global points from the top left.
+    private static var screens: [CGRect] {
+        let all = NSScreen.screens
+        guard let main = all.first else { return [] }
+        return all.map { CGRect(x: $0.visibleFrame.minX, y: main.frame.maxY - $0.visibleFrame.maxY, width: $0.visibleFrame.width, height: $0.visibleFrame.height) }
     }
 
     func resize(_ window: WindowTarget, to size: CGSize) async {
         guard size.width >= 1, size.height >= 1 else { return }
         if live?.id == window.id, live?.grip != nil { await followResize(window, to: size) }
         await endLiveResize()
-        if let element = element(for: window) { return Accessibility.set(size: size, of: element) }
+        if let element = element(for: window) {
+            if let frame = WindowInfo.frame(of: window.id), let screen = Self.screens.first(where: { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) }) {
+                let origin = WindowRules.origin(of: frame, for: size, screen: screen)
+                if origin != frame.origin { Accessibility.set(position: origin, of: element) }
+            }
+            return Accessibility.set(size: size, of: element)
+        }
         // Following along may already have done it.
         if let frame = WindowInfo.frame(of: window.id), WindowRules.edgeDrags(from: frame, to: size, screen: Self.screen).isEmpty { return }
         await focus(window)

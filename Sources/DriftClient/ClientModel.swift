@@ -14,6 +14,11 @@ final class ClientModel {
     private(set) var status: AgentStatus?
     private(set) var windows: [RemoteWindow] = []
     private(set) var floating: Set<UInt32> = []
+    /// Nothing has arrived from the other Mac for a while, so what the windows show may be old.
+    private(set) var isStalled = false
+    /// Tests shorten it.
+    @ObservationIgnored var stallTime = Duration.seconds(3)
+    @ObservationIgnored private var pulse: Task<Void, Never>?
     /// By app name.
     private(set) var icons: [String: NSImage] = [:]
     private(set) var thumbnails: [UInt32: NSImage] = [:]
@@ -30,6 +35,11 @@ final class ClientModel {
         didSet { if isListVisible, thumbnailWidth != oldValue { watchThumbnails() } }
     }
 
+    /// The app picked in the window list, or `nil` for all of them. Only its windows need new pictures.
+    var listedApp: String? {
+        didSet { if isListVisible, listedApp != oldValue { watchThumbnails() } }
+    }
+
     /// Its pictures are big, whatever the slider says.
     @ObservationIgnored var overviewApp: String?
     @ObservationIgnored var isOverviewShown = false {
@@ -38,7 +48,7 @@ final class ClientModel {
 
     private func watchThumbnails() {
         let width = isOverviewShown ? ThumbnailSize.pixels(forPoints: .infinity) : isListVisible ? thumbnailWidth : nil
-        peer?.send(.watchThumbnails(width: width, app: isOverviewShown ? overviewApp : nil))
+        peer?.send(.watchThumbnails(width: width, app: isOverviewShown ? overviewApp : listedApp))
     }
 
     private static let hearsAppsKey = "hearsApps"
@@ -46,7 +56,7 @@ final class ClientModel {
     var hearsApps = UserDefaults.standard.object(forKey: hearsAppsKey) as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(hearsApps, forKey: Self.hearsAppsKey)
-            peer?.send(.hearApps(hearsApps))
+            peer?.send(.streamSound(hearsApps))
             if !hearsApps { sound.stop() }
         }
     }
@@ -63,7 +73,20 @@ final class ClientModel {
     @ObservationIgnored private let sshExecutable: URL
     @ObservationIgnored private var tunnel: SSHTunnel?
     @ObservationIgnored lazy var screenSharing = ScreenSharing(sshExecutable: sshExecutable)
-    @ObservationIgnored private var current: SavedConnection?
+    private var current: SavedConnection?
+    /// Of the connected Mac. Takes effect at once and is kept for the next time.
+    var quality: StreamQuality {
+        get { current?.quality ?? .standard }
+        set {
+            guard newValue != quality, let id = current?.id else { return }
+            current?.quality = newValue
+            peer?.send(.quality(newValue))
+            if var saved = connections.first(where: { $0.id == id }) {
+                saved.quality = newValue
+                save(saved)
+            }
+        }
+    }
     @ObservationIgnored private let clipboard: Clipboard
     @ObservationIgnored private(set) var focusedID: UInt32?
     @ObservationIgnored private var browser: NWBrowser?
@@ -112,7 +135,7 @@ final class ClientModel {
     // MARK: Connecting
 
     func connect(to connection: SavedConnection) {
-        defer { current = connection }
+        current = connection
         switch connection.route {
         case .network(let service):
             connect(name: connection.name, code: connection.code,
@@ -179,7 +202,7 @@ final class ClientModel {
         peer.start()
         Task { await receive(from: peer, name: name) }
         Task {
-            try? await Task.sleep(for: .seconds(10))
+            try? await Task.sleep(for: .seconds(30))
             if peer === self.peer, phase == .connecting(name) { peer.close(reason: "No answer.") }
         }
     }
@@ -189,7 +212,11 @@ final class ClientModel {
         // Cleared first, so closing the floating windows below sends nothing.
         peer = nil
         files.use(nil)
-        if old != nil { sound.stop() }
+        if old != nil {
+            sound.stop()
+            // The next network may need less in reserve.
+            sound = SoundPlayer()
+        }
         old?.close()
         tunnel?.close()
         tunnel = nil
@@ -199,6 +226,9 @@ final class ClientModel {
         menus?.restoreLocalMenus()
         floating = []
         windows = []
+        listedApp = nil
+        pulse?.cancel()
+        isStalled = false
         updateDock()
         icons = [:]
         thumbnails = [:]
@@ -230,7 +260,9 @@ final class ClientModel {
             case .ready:
                 phase = .connected(name)
                 files.use(peer)
-                peer.send(.hearApps(hearsApps))
+                peer.send(.quality(quality))
+                peer.send(.streamSound(hearsApps))
+                watchForStalls(peer)
                 if isListVisible { watchThumbnails() }
             case .packet(.video(let frame)):
                 view(for: frame.windowID)?.show(frame)
@@ -256,6 +288,8 @@ final class ClientModel {
             self.status = status
         case .windows(let windows):
             self.windows = windows
+            // Its last window is gone.
+            if let listedApp, !windows.contains(where: { $0.app == listedApp }) { self.listedApp = nil }
             thumbnails = thumbnails.filter { id, _ in windows.contains { $0.id == id } }
             let byID = Dictionary(windows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             for (id, controller) in controllers {
@@ -271,7 +305,9 @@ final class ClientModel {
         case .appFailed(let name, let reason):
             errorMessage = "\(name) didn't open. \(reason)"
         case .thumbnail(let id, let jpeg):
-            if windows.contains(where: { $0.id == id }) { thumbnails[id] = NSImage(data: jpeg) }
+            guard windows.contains(where: { $0.id == id }), let picture = NSImage(data: jpeg) else { return }
+            thumbnails[id] = picture
+            controllers[id]?.view(for: id)?.showPreview(picture)
         case .videoFormat(let id, let sets, let pixelsPerPoint):
             view(for: id)?.setParameterSets(sets, pixelsPerPoint: pixelsPerPoint)
         case .cornerRadius(let id, let radius):
@@ -299,9 +335,24 @@ final class ClientModel {
             files.started(id, entries: entries)
         case .transferFinished(let id, let problem):
             files.finished(id, problem: problem)
-        case .takeFileDrag, .requestFile, .dropFiles, .dropDraggedFiles, .watchThumbnails, .startStream, .stopStream, .requestKeyframe, .focus, .resize, .resizing, .hearApps, .requestApps, .openApp, .quitApp, .mouse, .scroll, .key, .releaseAllInput,
+        case .takeFileDrag, .requestFile, .dropFiles, .dropDraggedFiles, .watchThumbnails, .quality, .startStream, .stopStream, .requestKeyframe, .focus, .resize, .resizing, .streamSound, .received, .ping, .pong, .requestApps, .openApp, .quitApp, .mouse, .scroll, .key, .releaseAllInput,
              .requestMenu, .performMenuItem:
             break
+        }
+    }
+
+    /// A window that doesn't change sends nothing, so its silence says nothing about the network.
+    private func watchForStalls(_ peer: PeerConnection) {
+        pulse?.cancel()
+        pulse = Task { [weak self] in
+            while !Task.isCancelled {
+                peer.send(.ping)
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { return }
+                let isStalled = peer.silence.map { $0 > stallTime } ?? false
+                if isStalled != self.isStalled { self.isStalled = isStalled }
+                for (id, controller) in controllers { controller.view(for: id)?.isStalled = isStalled }
+            }
         }
     }
 
@@ -364,6 +415,7 @@ final class ClientModel {
                 self?.peer?.send(.stopStream(windowID: id))
             })
         controllers[id] = controller
+        if let preview = thumbnails[id] { controller.view(for: id)?.showPreview(preview) }
         floating.insert(id)
         updateDock()
         peer?.send(.startStream(windowID: id))

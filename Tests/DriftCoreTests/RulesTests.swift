@@ -46,6 +46,15 @@ struct RulesTests {
             == [.init(edge: .right, offset: CGVector(dx: -300, dy: 0))])
     }
 
+    @Test func makesRoomBeforeGrowing() {
+        let screen = CGRect(x: 0, y: 30, width: 1920, height: 969), frame = CGRect(x: 500, y: 164, width: 920, height: 436)
+        #expect(WindowRules.origin(of: frame, for: CGSize(width: 1000, height: 500), screen: screen) == frame.origin)
+        #expect(WindowRules.origin(of: frame, for: CGSize(width: 1440, height: 811), screen: screen) == CGPoint(x: 480, y: 164))
+        #expect(WindowRules.origin(of: frame, for: CGSize(width: 2500, height: 1200), screen: screen) == CGPoint(x: 0, y: 30))
+        // Partly off the screen on the left: that's where the user put it.
+        #expect(WindowRules.origin(of: frame.offsetBy(dx: -700, dy: 0), for: frame.size, screen: screen) == CGPoint(x: -200, y: 164))
+    }
+
     @Test func seesHowFarAnEdgeStillHasToGo() {
         let start = CGRect(x: 100, y: 100, width: 800, height: 600)
         let right = WindowRules.EdgeDrag(edge: .right, offset: CGVector(dx: 50, dy: 0))
@@ -92,6 +101,16 @@ struct RulesTests {
         #expect(WindowRules.scale(for: CGSize(width: 1434, height: 834), in: space, full: 1) == CGFloat(806) / 834)
         #expect(WindowRules.scale(for: CGSize(width: 1920, height: 969), in: space, full: 0.75) == 0.75)
         #expect(WindowRules.scale(for: .zero, in: space, full: 1) == 1)
+    }
+
+    @Test func growsWhenTheRemoteScreenIsTooLow() {
+        // A 1440 x 811 screen showing a window of a 1920 x 1080 one, which has 969 points of height to give.
+        let space = CGSize(width: 1440, height: 811), full = CGFloat(1440) / 1900
+        let unlimited = CGSize(width: CGFloat.infinity, height: .infinity)
+        #expect(WindowRules.scale(filling: space, limit: unlimited, full: full) == full)
+        #expect(WindowRules.scale(filling: space, limit: CGSize(width: CGFloat.infinity, height: 969), full: full) == CGFloat(811) / 969)
+        // Never bigger than it is there.
+        #expect(WindowRules.scale(filling: space, limit: CGSize(width: CGFloat.infinity, height: 700), full: full) == 1)
     }
 
     @Test func movingIsNotResizing() {

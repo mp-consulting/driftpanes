@@ -4,8 +4,8 @@ import DriftCore
 import Testing
 @testable import DriftAgent
 
-/// Read-only checks against the real system. Need Accessibility for the terminal: `DRIFTPANE_LIVE=1 swift test`.
-@Suite(.enabled(if: ProcessInfo.processInfo.environment["DRIFTPANE_LIVE"] == "1" && AXIsProcessTrusted()))
+/// Read-only checks against the real system. Need Accessibility for the terminal: `DRIFTPANES_LIVE=1 swift test`.
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["DRIFTPANES_LIVE"] == "1" && AXIsProcessTrusted()))
 struct LiveTests {
     private var finder: pid_t {
         get throws { try #require(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first).processIdentifier }
@@ -30,5 +30,20 @@ struct LiveTests {
         let windows = WindowInfo.onScreen()
         let normal = try #require(windows.first { $0.layer == 0 && $0.frame.width > 100 })
         #expect(WindowInfo.frame(of: normal.id)?.size == normal.frame.size)
+    }
+}
+
+struct AppLibraryTests {
+    /// Every Mac has these. Safari is a hidden link in /Applications.
+    @Test(arguments: ["com.apple.Safari", "com.apple.finder", "com.apple.TextEdit"])
+    func finds(id: String) async throws {
+        let library = await AppLibrary.load()
+        #expect(library.apps.count { $0.id == id } == 1)
+        #expect(FileManager.default.fileExists(atPath: try #require(library.locations[id]).path))
+    }
+
+    @Test func leavesOutWhatHasNoWindows() async {
+        let library = await AppLibrary.load()
+        #expect(library.apps.allSatisfy { !$0.name.isEmpty && !$0.name.hasPrefix(".") })
     }
 }

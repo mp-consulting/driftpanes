@@ -27,12 +27,21 @@ enum Shortcut {
     }
 }
 
+extension NSWindow {
+    convenience init(main view: some View) {
+        self.init(contentViewController: NSHostingController(rootView: view))
+        title = "Driftpanes"
+        // The app sidebar goes up to the window's buttons.
+        styleMask.insert(.fullSizeContentView)
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, NSMenuItemValidation {
     private let model: ClientModel
     /// An entry under the icon the other MP Consulting apps share. Without them there's no icon: this app is in the Dock.
     private lazy var group = MenuBarGroup(
-        member: MenuBarMember(id: Bundle.main.bundleIdentifier ?? DockIconApp.parentID, name: "Driftpane",
-                              symbol: "macwindow.on.rectangle", order: 50, actions: [MenuBarAction(id: "quit", title: "Quit Driftpane")]),
+        member: MenuBarMember(id: Bundle.main.bundleIdentifier ?? DockIconApp.parentID, name: "Driftpanes",
+                              symbol: "macwindow.on.rectangle", order: 50, actions: [MenuBarAction(id: "quit", title: "Quit Driftpanes")]),
         onOpen: { [weak self] _ in
             // Not from inside the shared menu's own tracking.
             Task { @MainActor in
@@ -46,8 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     private var launcherClosedAt = ContinuousClock.now - .seconds(1)
     private var launcherAnchor: NSWindow?
     private lazy var window: NSWindow = {
-        let window = NSWindow(contentViewController: NSHostingController(rootView: MainView(model: model)))
-        window.title = "Driftpane"
+        let window = NSWindow(main: MainView(model: model))
         window.isReleasedWhenClosed = false
         window.setContentSize(NSSize(width: 420, height: 520))
         window.center()
@@ -101,10 +109,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         anchor.backgroundColor = .clear
         anchor.level = .popUpMenu
         anchor.orderFrontRegardless()
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.contentViewController = NSHostingController(rootView: LauncherView(
-            model: model, close: { [weak popover] in popover?.close() }, showWindows: { [weak self] in self?.showWindowList() }))
+        let popover = NSPopover(launcher: LauncherView(
+            model: model, close: { [weak self] in self?.launcher?.close() }, showWindows: { [weak self] in self?.showWindowList() }))
         popover.delegate = self
         launcher = popover
         launcherAnchor = anchor
@@ -128,7 +134,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     func windowDidBecomeKey(_ notification: Notification) { model.unfocus() }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
         model.isListVisible = window.occlusionState.contains(.visible)
+    }
+
+    /// The window list needs more width than the connections, and the window grows to the right, off the screen if need be.
+    func windowDidResize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, !window.inLiveResize, window.frame.width <= window.minSize.width + 1,
+              let usable = window.screen?.visibleFrame, window.frame.maxX > usable.maxX else { return }
+        window.setFrameOrigin(CGPoint(x: max(usable.minX, usable.maxX - window.frame.width), y: window.frame.minY))
     }
 
     @objc private func showWindowList() { window.makeKeyAndOrderFront(nil) }
@@ -147,7 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     /// The first menu stays while a remote app's menus are shown. It has the only ways back, since shortcuts go to the remote app.
     private func makeMainMenu() -> NSMenu {
         let app = NSMenu()
-        app.addItem(withTitle: "About Driftpane", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(withTitle: "About Driftpanes", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(withTitle: "Show Window List", action: #selector(showWindowList), keyEquivalent: "").target = self
         let overview = app.addItem(withTitle: "Show All Windows of the App", action: #selector(showOverview), keyEquivalent: String(Shortcut.overview.key))
@@ -161,8 +175,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         app.addItem(.separator())
         app.addItem(withTitle: "Show in the MP Menu Bar Icon", action: #selector(toggleGroup), keyEquivalent: "").target = self
         app.addItem(.separator())
-        app.addItem(withTitle: "Hide Driftpane", action: #selector(NSApplication.hide), keyEquivalent: "h")
-        app.addItem(withTitle: "Quit Driftpane", action: #selector(NSApplication.terminate), keyEquivalent: "q")
+        app.addItem(withTitle: "Hide Driftpanes", action: #selector(NSApplication.hide), keyEquivalent: "h")
+        app.addItem(withTitle: "Quit Driftpanes", action: #selector(NSApplication.terminate), keyEquivalent: "q")
 
         let edit = NSMenu(title: "Edit")
         edit.addItem(withTitle: "Cut", action: #selector(NSText.cut), keyEquivalent: "x")

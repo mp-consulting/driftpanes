@@ -57,9 +57,7 @@ public enum FileTransferError: LocalizedError, Equatable {
 }
 
 public enum FileSender {
-    private static let chunkSize = 128 * 1024
-    /// Below the video's own limit, so windows keep updating while files are copied.
-    private static let backlogLimit = 256 * 1024
+    static let chunkSize = 32 * 1024
     private static let maximumEntries = 50_000
 
     /// Lists the items with everything inside them. Links are kept as links.
@@ -100,13 +98,13 @@ public enum FileSender {
             let files = try entries(of: items)
             peer.send(.transferStarted(id: transferID, entries: files.map(\.entry)))
             let total = max(1, files.reduce(0) { $0 + $1.entry.size })
-            var sent: Int64 = 0
+            var sent: Int64 = 0, percent = -1
             for (index, file) in files.enumerated() where file.entry.size > 0 {
                 let handle = try FileHandle(forReadingFrom: file.source)
                 defer { try? handle.close() }
                 var rest = file.entry.size
                 while rest > 0 {
-                    while peer.unsentBytes > backlogLimit {
+                    while peer.unsentBytes > Backlog.background {
                         try Task.checkCancellation()
                         try await Task.sleep(for: .milliseconds(2))
                     }
@@ -118,7 +116,11 @@ public enum FileSender {
                     peer.send(.file(FileChunk(transferID: transferID, entry: UInt32(index), data: data)))
                     rest -= Int64(data.count)
                     sent += Int64(data.count)
-                    progress(Double(sent) / Double(total))
+                    let part = Double(sent) / Double(total)
+                    if Int(part * 100) != percent {
+                        percent = Int(part * 100)
+                        progress(part)
+                    }
                 }
             }
             peer.send(.transferFinished(id: transferID, problem: nil))

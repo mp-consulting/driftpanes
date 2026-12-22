@@ -14,10 +14,13 @@ public struct VideoError: Error, CustomStringConvertible {
 public final class HEVCEncoder {
     public let width: Int
     public let height: Int
+    public var quality: StreamQuality {
+        didSet { if quality != oldValue { applyQuality() } }
+    }
     private let session: VTCompressionSession
     private let output: @Sendable (_ parameterSets: [Data]?, _ content: VideoFrame.Content?, _ frame: Data) -> Void
 
-    public init(width: Int, height: Int,
+    public init(width: Int, height: Int, quality: StreamQuality = .standard,
                 output: @escaping @Sendable (_ parameterSets: [Data]?, _ content: VideoFrame.Content?, _ frame: Data) -> Void) throws {
         var session: VTCompressionSession?
         let status = VTCompressionSessionCreate(
@@ -26,14 +29,10 @@ public final class HEVCEncoder {
             compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &session)
         guard status == noErr, let session else { throw VideoError(operation: "Creating encoder", status: status) }
 
-        // About 0.1 bit per pixel at 60 fps keeps text sharp; the encoder uses far less when little moves.
-        let bitrate = max(4_000_000, width * height * 6)
         let properties: [CFString: Any] = [
             kVTCompressionPropertyKey_RealTime: true,
             kVTCompressionPropertyKey_AllowFrameReordering: false,
             kVTCompressionPropertyKey_ProfileLevel: kVTProfileLevel_HEVC_Main_AutoLevel,
-            kVTCompressionPropertyKey_ExpectedFrameRate: 60,
-            kVTCompressionPropertyKey_AverageBitRate: bitrate,
             // TCP loses nothing, so keyframes are only needed at the start or on request.
             kVTCompressionPropertyKey_MaxKeyFrameInterval: 3600,
         ]
@@ -42,10 +41,19 @@ public final class HEVCEncoder {
         self.session = session
         self.width = width
         self.height = height
+        self.quality = quality
         self.output = output
+        applyQuality()
     }
 
     deinit { VTCompressionSessionInvalidate(session) }
+
+    private func applyQuality() {
+        VTSessionSetProperties(session, propertyDictionary: [
+            kVTCompressionPropertyKey_ExpectedFrameRate: quality.framesPerSecond,
+            kVTCompressionPropertyKey_AverageBitRate: quality.bitrate(width: width, height: height),
+        ] as CFDictionary)
+    }
 
     public func encode(_ buffer: CVPixelBuffer, content: VideoFrame.Content? = nil, at time: CMTime, forceKeyframe: Bool) throws {
         let options = forceKeyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil

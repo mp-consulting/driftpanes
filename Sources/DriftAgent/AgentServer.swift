@@ -86,7 +86,6 @@ final class AgentServer {
             case .ready:
                 // Only reached by a client that knows the code. The newest one wins,
                 // so a client that lost its network can come straight back.
-                session?.peer.close()
                 endSession()
                 beginSession(peer)
             case .packet(.message(let message)):
@@ -109,8 +108,9 @@ final class AgentServer {
         state = "Connected"
     }
 
-    private func endSession() {
+    func endSession() {
         session?.end()
+        session?.peer.close()
         session = nil
         isConnected = false
         state = "Waiting for a connection"

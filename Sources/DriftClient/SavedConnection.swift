@@ -18,6 +18,8 @@ struct SavedConnection: Codable, Identifiable, Equatable {
     var name: String
     var route: Route
     var code: String
+    /// `nil` in lists saved before there was a choice.
+    var quality: StreamQuality?
 
     var summary: String {
         switch route {
@@ -35,4 +37,9 @@ struct SavedConnection: Codable, Identifiable, Equatable {
         case .ssh: "lock.shield"
         }
     }
+}
+
+extension StreamQuality {
+    var title: String { self == .standard ? "Standard" : "High Performance" }
+    var explanation: String { self == .standard ? "Works with most network conditions" : "Smoother and sharper, for fast networks only" }
 }

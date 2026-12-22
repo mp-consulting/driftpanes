@@ -26,12 +26,13 @@ BUILD=(swift build -c release --arch arm64 --arch x86_64 --scratch-path "$CACHE/
 "${BUILD[@]}"
 BIN="$("${BUILD[@]}" --show-bin-path)"
 
-bundle() { # executable, app name, bundle ID, icon, menu bar only
+bundle() { # executable, app name, bundle ID, icon, menu bar only, extra resource
   local app="$DIST/$2.app"
   rm -rf "${app:?}"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   ditto --norsrc --noextattr "$BIN/$1" "$app/Contents/MacOS/$1"
   ditto --norsrc --noextattr "Resources/$4.icns" "$app/Contents/Resources/AppIcon.icns"
+  if [ -n "${6:-}" ]; then ditto --norsrc --noextattr "$6" "$app/Contents/Resources/$(basename "$6")"; fi
   cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -63,4 +64,5 @@ PLIST
 }
 
 bundle DriftAgent "Driftpanes Agent" com.mpconsulting.DriftpaneAgent agent true
-bundle DriftClient "Driftpanes" com.mpconsulting.Driftpane client false
+# The client can install the agent on other Macs.
+bundle DriftClient "Driftpanes" com.mpconsulting.Driftpane client false "$DIST/Driftpanes Agent.zip"

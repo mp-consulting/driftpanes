@@ -84,6 +84,7 @@ final class AgentDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add(Permissions.isControlLimited ? "Accessibility Is Limited: Allow Full Access…" : "Allow Accessibility…", #selector(allowControl))
         }
         menu.addItem(.separator())
+        add(LoginItem.title, #selector(toggleLogin)).state = LoginItem.state
         add("Share One Icon with MP Consulting Apps", #selector(toggleGroup)).state = group.isEnabled ? .on : .off
         add("Quit Driftpanes Agent", #selector(quit))
     }
@@ -105,6 +106,7 @@ final class AgentDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func resetCode() { server.resetCode() }
     @objc private func allowCapture() { Permissions.requestCapture() }
     @objc private func allowControl() { Permissions.requestControl() }
+    @objc private func toggleLogin() { LoginItem.toggle() }
     @objc private func toggleGroup() { group.isEnabled.toggle() }
     @objc private func quit() { NSApp.terminate(nil) }
 

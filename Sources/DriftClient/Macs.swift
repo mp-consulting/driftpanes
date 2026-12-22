@@ -1,0 +1,126 @@
+import AppKit
+import DriftCore
+import Observation
+
+/// All connected Macs. Each has a `ClientModel` of its own; this holds what they share: the window list, the menu bar,
+/// the Dock icons and the keyboard.
+@Observable
+final class Macs {
+    let store: ConnectionStore
+    /// Also those that have just ended, until their message was read.
+    private var sessions: [ClientModel] = []
+    private var picked: ClientModel?
+    /// The connection list is shown, although there are connected Macs.
+    var isChoosing = false { didSet { updateVisible() } }
+
+    @ObservationIgnored var isListVisible = false { didSet { updateVisible() } }
+    @ObservationIgnored var menus: MenuMirror? { didSet { connectMenus() } }
+    @ObservationIgnored var dock: DockIcons?
+    /// Outlive their connection, because Screen Sharing may still be using the tunnel.
+    @ObservationIgnored private var screenSharing: [UUID: ScreenSharing] = [:]
+    @ObservationIgnored private let sshExecutable: URL
+    @ObservationIgnored private let makeClipboard: () -> Clipboard
+
+    /// Every Mac gets a clipboard reader of its own, so what was copied reaches each of them, also from one to another.
+    init(store: ConnectionStore = ConnectionStore(), sshExecutable: URL = URL(filePath: "/usr/bin/ssh"), makeClipboard: @escaping () -> Clipboard = { Clipboard() }) {
+        self.store = store
+        self.sshExecutable = sshExecutable
+        self.makeClipboard = makeClipboard
+        store.onChange = { [weak self] in self?.updateDock() }
+    }
+
+    /// Connected, or about to be.
+    var active: [ClientModel] { sessions.filter { $0.phase != .disconnected } }
+    var connected: [ClientModel] { sessions.filter(\.isConnected) }
+    /// The one in the window list.
+    var shown: ClientModel? { active.first { $0 === picked } ?? active.first }
+    /// The one a command is for: whose window has the keyboard, or else the one in the window list.
+    var target: ClientModel? { connected.first(where: \.hasFocusedWindow) ?? connected.first { $0 === shown } ?? connected.first }
+
+    func session(for connection: SavedConnection) -> ClientModel? { active.first { $0.id == connection.id } }
+
+    /// Goes to the Mac if it's connected already.
+    func connect(to connection: SavedConnection) {
+        if let open = session(for: connection) { return show(open) }
+        sessions.removeAll { $0.phase == .disconnected }
+        let model = ClientModel(store: store, clipboard: makeClipboard(), sshExecutable: sshExecutable)
+        let sharing = screenSharing[connection.id] ?? ScreenSharing(sshExecutable: sshExecutable)
+        screenSharing[connection.id] = sharing
+        model.screenSharing = sharing
+        add(model)
+        model.connect(to: connection)
+        show(model)
+    }
+
+    func add(_ model: ClientModel) {
+        sessions.append(model)
+        model.menus = menus
+        model.onPhaseChange = { [weak self] in
+            self?.updateVisible()
+            self?.updateDock()
+        }
+        model.onDockChange = { [weak self] in self?.updateDock() }
+        model.onFocus = { [weak self, weak model] in
+            // Only one window has the keyboard. The menus are about to change anyway.
+            self?.sessions.forEach { if $0 !== model { $0.loseFocus() } }
+        }
+        updateVisible()
+    }
+
+    func show(_ model: ClientModel) {
+        picked = model
+        isChoosing = false
+    }
+
+    func disconnectAll() {
+        sessions.forEach { $0.disconnect() }
+        screenSharing.values.forEach { $0.stop() }
+    }
+
+    /// Several can fail at once, when the network goes.
+    var errorMessage: String? {
+        get {
+            let messages = ([store.errorMessage] + sessions.map(\.errorMessage)).compactMap(\.self)
+            return messages.isEmpty ? nil : messages.joined(separator: "\n\n")
+        }
+        set {
+            guard newValue == nil else { return }
+            store.errorMessage = nil
+            sessions.forEach { $0.errorMessage = nil }
+        }
+    }
+
+    /// Pictures are only sent for what can be seen.
+    private func updateVisible() {
+        for session in sessions { session.isListVisible = isListVisible && !isChoosing && session === shown }
+    }
+
+    // MARK: Dock
+
+    private func updateDock() {
+        var icons: [DockIcons.Key: DockIcons.Icon] = [:]
+        for session in connected {
+            guard let id = session.id else { continue }
+            let badge = DockIcons.Badge(color: session.color, isLocked: session.lock != nil)
+            for (app, picture) in session.dockIcons { icons[DockIcons.Key(mac: id, app: app)] = DockIcons.Icon(picture: picture, badge: badge, mac: session.name) }
+        }
+        dock?.show(icons)
+    }
+
+    func activate(_ key: DockIcons.Key) { session(for: key)?.activate(app: key.app) }
+    func quit(_ key: DockIcons.Key) { session(for: key)?.quit(app: key.app) }
+    func stopMirroring(_ key: DockIcons.Key) { session(for: key)?.stopMirroring(app: key.app) }
+    private func session(for key: DockIcons.Key) -> ClientModel? { connected.first { $0.id == key.mac } }
+
+    // MARK: Menus
+
+    var hasFocusedWindow: Bool { sessions.contains(where: \.hasFocusedWindow) }
+    func unfocus() { sessions.first(where: \.hasFocusedWindow)?.unfocus() }
+    func stopMirroringFocused() { sessions.first(where: \.hasFocusedWindow)?.stopMirroringFocused() }
+
+    private func connectMenus() {
+        sessions.forEach { $0.menus = menus }
+        menus?.onOpen = { [weak self] in self?.sessions.first(where: \.hasFocusedWindow)?.refreshMenu() }
+        menus?.onPick = { [weak self] path, title in self?.sessions.first(where: \.hasFocusedWindow)?.pickMenuItem(path, title: title) }
+    }
+}

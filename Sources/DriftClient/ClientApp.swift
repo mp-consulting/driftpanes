@@ -1,4 +1,5 @@
 import AppKit
+import DriftCore
 import MPMenuBarKit
 import SwiftUI
 
@@ -37,7 +38,8 @@ extension NSWindow {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, NSMenuItemValidation {
-    private let model: ClientModel
+    private let macs: Macs
+    private let updater = Updater()
     /// An entry under the icon the other MP Consulting apps share. Without them there's no icon: this app is in the Dock.
     private lazy var group = MenuBarGroup(
         member: MenuBarMember(id: Bundle.main.bundleIdentifier ?? DockIconApp.parentID, name: "Driftpanes",
@@ -50,12 +52,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             }
         },
         onAction: { action in if action == "quit" { NSApp.terminate(nil) } })
-    private lazy var overview = WindowOverview(model: model)
+    private lazy var overview = WindowOverview(macs: macs)
     private var launcher: NSPopover?
     private var launcherClosedAt = ContinuousClock.now - .seconds(1)
     private var launcherAnchor: NSWindow?
     private lazy var window: NSWindow = {
-        let window = NSWindow(main: MainView(model: model))
+        let window = NSWindow(main: MainView(macs: macs, updater: updater))
         window.isReleasedWhenClosed = false
         window.setContentSize(NSSize(width: 420, height: 520))
         window.center()
@@ -64,33 +66,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         return window
     }()
 
-    init(model: ClientModel = ClientModel()) { self.model = model }
+    init(macs: Macs = Macs()) { self.macs = macs }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = makeMainMenu()
         NSApp.mainMenu = menu
-        model.menus = MenuMirror(mainMenu: menu, keeping: 1)
-        model.dock = DockIcons { [weak model] app in
+        macs.menus = MenuMirror(mainMenu: menu, keeping: 1)
+        macs.dock = DockIcons { [weak macs] key in
             NSApp.activate()
-            model?.activate(app: app)
-        } onQuit: { [weak model] app in
-            model?.quit(app: app)
-        } onStop: { [weak model] app in
-            model?.stopMirroring(app: app)
+            macs?.activate(key)
+        } onQuit: { [weak macs] key in
+            macs?.quit(key)
+        } onStop: { [weak macs] key in
+            macs?.stopMirroring(key)
         }
         group.start()
+        updater.start()
         showWindowList()
         NSApp.activate()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if case .connected = model.phase { showLauncher() } else { showWindowList() }
+        if macs.target != nil { showLauncher() } else { showWindowList() }
         return false
     }
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu()
         menu.addItem(withTitle: "Show Window List", action: #selector(showWindowList), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Connections…", action: #selector(showConnections), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Show Whole Screen", action: #selector(showWholeScreen), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Open Screen Sharing", action: #selector(shareScreen), keyEquivalent: "").target = self
         return menu
@@ -109,8 +113,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         anchor.backgroundColor = .clear
         anchor.level = .popUpMenu
         anchor.orderFrontRegardless()
-        let popover = NSPopover(launcher: LauncherView(
-            model: model, close: { [weak self] in self?.launcher?.close() }, showWindows: { [weak self] in self?.showWindowList() }))
+        let popover = NSPopover(launcher: DockLauncherView(
+            macs: macs, close: { [weak self] in self?.launcher?.close() }, showWindows: { [weak self] in self?.showWindowList() }))
         popover.delegate = self
         launcher = popover
         launcherAnchor = anchor
@@ -127,15 +131,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 
     /// Also ends the SSH tunnels, which would otherwise outlive the app.
     func applicationWillTerminate(_ notification: Notification) {
-        model.disconnect()
-        model.screenSharing.stop()
+        macs.disconnectAll()
     }
 
-    func windowDidBecomeKey(_ notification: Notification) { model.unfocus() }
+    func windowDidBecomeKey(_ notification: Notification) { macs.unfocus() }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
-        model.isListVisible = window.occlusionState.contains(.visible)
+        macs.isListVisible = window.occlusionState.contains(.visible)
     }
 
     /// The window list needs more width than the connections, and the window grows to the right, off the screen if need be.
@@ -146,24 +149,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     }
 
     @objc private func showWindowList() { window.makeKeyAndOrderFront(nil) }
+    @objc private func showConnections() {
+        macs.isChoosing = true
+        showWindowList()
+    }
+    @objc private func toggleLogin() { LoginItem.toggle() }
+    @objc private func checkForUpdates() {
+        showWindowList()
+        Task { await updater.checkAndTell() }
+    }
+    @objc private func toggleDailyChecks() { updater.checksDaily.toggle() }
     @objc private func toggleGroup() { group.isEnabled.toggle() }
     @objc private func showOverview() { overview.toggle() }
-    @objc private func showWholeScreen() { model.showWholeScreen() }
-    @objc private func shareScreen() { model.shareScreen() }
-    @objc private func stopMirroring() { model.stopMirroringFocused() }
+    @objc private func showWholeScreen() { macs.target?.showWholeScreen() }
+    @objc private func shareScreen() { macs.target?.shareScreen() }
+    @objc private func stopMirroring() { macs.stopMirroringFocused() }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(toggleLogin) { item.state = LoginItem.state }
+        if item.action == #selector(toggleDailyChecks) { item.state = updater.checksDaily ? .on : .off }
+        // Builds without the team's signature can't be replaced safely.
+        if item.action == #selector(checkForUpdates) || item.action == #selector(toggleDailyChecks) { return updater.isEnabled }
         if item.action == #selector(toggleGroup) { item.state = group.isEnabled ? .on : .off }
-        if item.action == #selector(shareScreen) || item.action == #selector(showOverview) || item.action == #selector(showWholeScreen) { if case .connected = model.phase { return true } else { return false } }
-        return item.action != #selector(stopMirroring) || model.hasFocusedWindow
+        if item.action == #selector(shareScreen) || item.action == #selector(showOverview) || item.action == #selector(showWholeScreen) { return macs.target != nil }
+        return item.action != #selector(stopMirroring) || macs.hasFocusedWindow
     }
 
     /// The first menu stays while a remote app's menus are shown. It has the only ways back, since shortcuts go to the remote app.
     private func makeMainMenu() -> NSMenu {
         let app = NSMenu()
         app.addItem(withTitle: "About Driftpanes", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Show Window List", action: #selector(showWindowList), keyEquivalent: "").target = self
+        app.addItem(withTitle: "Connections…", action: #selector(showConnections), keyEquivalent: "").target = self
         let overview = app.addItem(withTitle: "Show All Windows of the App", action: #selector(showOverview), keyEquivalent: String(Shortcut.overview.key))
         overview.keyEquivalentModifierMask = Shortcut.overview.modifiers
         overview.target = self
@@ -173,6 +192,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         share.target = self
         app.addItem(withTitle: "Stop Mirroring This Window", action: #selector(stopMirroring), keyEquivalent: "").target = self
         app.addItem(.separator())
+        app.addItem(withTitle: LoginItem.title, action: #selector(toggleLogin), keyEquivalent: "").target = self
+        app.addItem(withTitle: "Check for Updates Every Day", action: #selector(toggleDailyChecks), keyEquivalent: "").target = self
         app.addItem(withTitle: "Show in the MP Menu Bar Icon", action: #selector(toggleGroup), keyEquivalent: "").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Driftpanes", action: #selector(NSApplication.hide), keyEquivalent: "h")

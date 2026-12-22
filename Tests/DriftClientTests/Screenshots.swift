@@ -74,14 +74,14 @@ struct Screenshots {
     }
 
     @Test func connections() async throws {
-        let model = ClientModel(file: temporaryFile())
+        let store = ConnectionStore(file: temporaryFile())
         for (name, route) in [
             ("Studio Mac", SavedConnection.Route.network(serviceName: "Studio Mac")),
             ("Build Server", .ssh(destination: "ci@build.example.com", port: nil)),
             ("Lab Mac mini", .address(host: "192.0.2.24", port: 47800)),
-        ] { model.save(SavedConnection(name: name, route: route, code: PairingCode.random().value)) }
-        model.agents = ["Living Room iMac"]
-        try await capture(MainView(model: model), title: "Driftpanes", size: NSSize(width: 420, height: 460), name: "connections")
+        ] { store.save(SavedConnection(name: name, route: route, code: PairingCode.random().value, color: store.unusedColor)) }
+        store.agents = ["Living Room iMac"]
+        try await capture(MainView(macs: Macs(store: store)), title: "Driftpanes", size: NSSize(width: 420, height: 460), name: "connections")
     }
 
     private func picture(_ width: Int, _ height: Int, _ draw: (NSRect) -> Void) throws -> Data {
@@ -133,7 +133,9 @@ struct Screenshots {
         let agent = FakeAgent()
         defer { agent.stop() }
         let port = try await agent.start()
-        let model = ClientModel(file: temporaryFile(), clipboard: Clipboard(pasteboard: .withUniqueName()))
+        let model = ClientModel(store: ConnectionStore(file: temporaryFile()), clipboard: Clipboard(pasteboard: .withUniqueName()))
+        let macs = Macs(store: model.store)
+        macs.add(model)
         model.connect(to: SavedConnection(name: "Studio Mac", route: .address(host: "127.0.0.1", port: port.rawValue), code: agent.code.value))
         try await eventually { agent.peer != nil && model.phase == .connected("Studio Mac") }
         let samples = [("Notes", "Trip to Lisbon"), ("Safari", "Apple Developer Documentation"), ("Safari", "Start Page"),
@@ -153,7 +155,22 @@ struct Screenshots {
         try await eventually { model.windows.count == windows.count && model.thumbnails.count == windows.count && model.icons.count == 4 }
         for window in [windows[2], windows[5]] { model.toggle(window) }
         for controller in model.controllers.values { controller.window.orderOut(nil) }
-        try await capture(MainView(model: model), title: "Driftpanes", size: NSSize(width: 860, height: 640), name: "windows", sidebar: AppSidebar(model: model))
+        let server = FakeAgent()
+        defer { server.stop() }
+        let serverPort = try await server.start()
+        macs.connect(to: SavedConnection(name: "Build Server", route: .address(host: "127.0.0.1", port: serverPort.rawValue), code: server.code.value, color: .orange))
+        let second = try #require(macs.shown)
+        try await eventually { server.peer != nil && second.isConnected }
+        server.peer?.send(.status(AgentStatus(name: "Build Server", canCapture: true, canControl: true)))
+        server.peer?.send(.windows([RemoteWindow(id: 1, app: "Terminal", title: "logs", frame: CGRect(x: 0, y: 0, width: 500, height: 320)),
+                                    RemoteWindow(id: 2, app: "Xcode", title: "Driftpanes", frame: CGRect(x: 0, y: 0, width: 500, height: 320))]))
+        for (app, path) in [("Terminal", "/System/Applications/Utilities/Terminal.app"), ("Xcode", "/Applications/Xcode.app")] {
+            let icon = NSWorkspace.shared.icon(forFile: URL(filePath: path).resolvingSymlinksInPath().path)
+            server.peer?.send(.appIcon(app: app, png: try picture(64, 64) { icon.draw(in: $0) }))
+        }
+        try await eventually { second.windows.count == 2 && second.icons.count == 2 }
+        macs.show(model)
+        try await capture(MainView(macs: macs), title: "Driftpanes", size: NSSize(width: 860, height: 640), name: "windows", sidebar: AppSidebar(macs: macs))
         let apps = ["Calculator", "Calendar", "Dictionary", "Mail", "Maps", "Notes", "Photos", "Preview", "Reminders", "TextEdit"]
         agent.peer?.send(.apps(apps.map { InstalledApp(id: $0, name: $0) }))
         for app in apps {
@@ -162,7 +179,7 @@ struct Screenshots {
         }
         try await eventually { model.appIcons.count == apps.count }
         try await capture(LauncherView(model: model), title: "Open App", size: nil, name: "launcher")
-        model.disconnect()
+        macs.disconnectAll()
     }
 
     @Test func editor() async throws {

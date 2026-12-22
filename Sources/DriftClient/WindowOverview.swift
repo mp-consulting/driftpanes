@@ -9,16 +9,18 @@ final class WindowOverview: NSObject, NSWindowDelegate {
         override var canBecomeKey: Bool { true }
     }
 
-    private let model: ClientModel
+    private let macs: Macs
+    /// Whose windows it shows.
+    private var model: ClientModel?
     private var panel: NSPanel?
     private var previous: NSWindow?
 
-    init(model: ClientModel) { self.model = model }
+    init(macs: Macs) { self.macs = macs }
 
-    /// Of the app whose window is in front, or of all apps when none is.
+    /// Of the app whose window is in front, or of all apps on the Mac in the window list when none is.
     func toggle() {
         if panel != nil { return close(goingBack: true) }
-        guard let screen = NSApp.keyWindow?.screen ?? .main, !model.overview(of: nil).isEmpty else { return NSSound.beep() }
+        guard let model = macs.target, let screen = NSApp.keyWindow?.screen ?? .main, !model.overview(of: nil).isEmpty else { return NSSound.beep() }
         previous = NSApp.keyWindow
         let app = model.focusedApp
         let panel = Panel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -31,10 +33,11 @@ final class WindowOverview: NSObject, NSWindowDelegate {
         panel.delegate = self
         panel.contentViewController = NSHostingController(rootView: OverviewView(model: model, app: app, area: screen.visibleFrame.size) { [weak self] window in
             self?.close(goingBack: window == nil)
-            if let window { self?.model.bringToFront(window) }
+            if let window { model.bringToFront(window) }
         })
         panel.setFrame(screen.frame, display: true)
         self.panel = panel
+        self.model = model
         model.overviewApp = app
         model.isOverviewShown = true
         panel.makeKeyAndOrderFront(nil)
@@ -43,7 +46,8 @@ final class WindowOverview: NSObject, NSWindowDelegate {
     private func close(goingBack: Bool) {
         guard let panel else { return }
         self.panel = nil
-        model.isOverviewShown = false
+        model?.isOverviewShown = false
+        model = nil
         panel.close()
         if goingBack { previous?.makeKeyAndOrderFront(nil) }
         previous = nil
@@ -116,6 +120,7 @@ struct OverviewView: View {
                     }
                 }
                 .clipShape(.rect(cornerRadius: 8))
+                .overlay(alignment: .bottomLeading) { if model.lock != nil, !window.isScreen { LockBadge() } }
                 .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.tint, lineWidth: isSelected ? 4 : 0) }
                 .compositingGroup()
                 .shadow(color: .black.opacity(0.3), radius: 10, y: 4)

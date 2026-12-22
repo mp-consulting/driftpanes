@@ -4,7 +4,7 @@ import Foundation
 
 /// Reaches the agent through `/usr/bin/ssh`, so the user's own keys, config and known hosts apply.
 final class SSHTunnel {
-    struct Failure: LocalizedError {
+    nonisolated struct Failure: LocalizedError {
         var errorDescription: String?
     }
 
@@ -23,21 +23,27 @@ final class SSHTunnel {
     }
 
     static func arguments(destination: String, port: UInt16?, agentPort: UInt16 = Service.defaultPort, localPort: UInt16) throws -> [String] {
+        // The host's own config may forward ports that are already taken, which mustn't stop this tunnel.
+        try ["-N"] + options(port: port, extra: ["ExitOnForwardFailure=no", "RemoteCommand=none"])
+            + ["-L", "127.0.0.1:\(localPort):127.0.0.1:\(agentPort)", "--", checked(destination)]
+    }
+
+    nonisolated static func checked(_ destination: String) throws -> String {
         // ssh would read a leading dash as an option, and some options run commands.
         guard !destination.isEmpty, !destination.hasPrefix("-"), !destination.contains(where: \.isWhitespace) else {
             throw Failure(errorDescription: "“\(destination)” isn't a valid SSH destination.")
         }
-        var arguments = ["-N", "-T"]
+        return destination
+    }
+
+    nonisolated static func options(port: UInt16?, extra: [String]) -> [String] {
         let options = [
             "BatchMode=yes",  // There is no terminal to ask for a password in.
-            // The host's own config may forward ports that are already taken, which mustn't stop this tunnel.
-            "ExitOnForwardFailure=no", "ConnectTimeout=40", "ServerAliveInterval=5", "ServerAliveCountMax=6",
+            "ConnectTimeout=40", "ServerAliveInterval=5", "ServerAliveCountMax=6",
             // A shared master connection would own the tunnel, and outlive it.
-            "ControlMaster=no", "ControlPath=none", "RemoteCommand=none",
-        ]
-        for option in options { arguments += ["-o", option] }
-        if let port { arguments += ["-p", String(port)] }
-        return arguments + ["-L", "127.0.0.1:\(localPort):127.0.0.1:\(agentPort)", "--", destination]
+            "ControlMaster=no", "ControlPath=none",
+        ] + extra
+        return ["-T"] + options.flatMap { ["-o", $0] } + (port.map { ["-p", String($0)] } ?? [])
     }
 
     /// Returns the local port that leads to the agent once `ssh` has signed in.
@@ -45,7 +51,7 @@ final class SSHTunnel {
         try process.run()
         // Over a phone's hotspot it can take half a minute.
         for _ in 0..<450 {
-            guard process.isRunning else { throw failure() }
+            guard process.isRunning else { throw Self.failure(String(decoding: errors.fileHandleForReading.availableData, as: UTF8.self)) }
             if Self.accepts(localPort) { return localPort }
             do { try await Task.sleep(for: .milliseconds(100)) } catch {
                 close()
@@ -62,9 +68,8 @@ final class SSHTunnel {
         if process.isRunning { process.terminate() }
     }
 
-    private func failure() -> Failure {
-        let output = String(decoding: errors.fileHandleForReading.availableData, as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    nonisolated static func failure(_ output: String) -> Failure {
+        let output = output.trimmingCharacters(in: .whitespacesAndNewlines)
         if output.contains("Host key verification failed") {
             return Failure(errorDescription: "This Mac doesn't know the host yet, or its key changed. Connect once with ssh in Terminal to check it.")
         }

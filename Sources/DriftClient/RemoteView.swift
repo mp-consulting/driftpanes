@@ -2,10 +2,11 @@ import AppKit
 import CoreImage
 import CoreVideo
 import DriftCore
+import SwiftUI
 
 /// Shows one remote window's video and reports input over it.
 final class RemoteView: NSView {
-    private let windowID: UInt32
+    let windowID: UInt32
     private let isPopup: Bool
     private let files: FileTransfers
     private let send: (Message) -> Void
@@ -14,9 +15,20 @@ final class RemoteView: NSView {
     /// Whether the other Mac has gone silent.
     var isStalled = false { didSet { if isStalled != oldValue { updateWaiting() } } }
     var waitingReason: WaitingOverlay.Reason? { waiting.reason }
+    /// Set while the other Mac shows its lock screen. Nothing is sent to it then.
+    var lock: RemoteLock? { didSet { if lock !== oldValue { updateWaiting() } } }
+    private var lockCard: NSHostingView<LockCard>?
+    /// Asks to unlock the other Mac, and to come back to this window after that.
+    var onUnlock: (() -> Void)?
+    /// The password field takes the keyboard while it's there.
+    private func focusAfterUnlocking() { if window?.firstResponder !== self { window?.makeFirstResponder(self) } }
+    /// Agents before version 9 don't answer clicks.
+    var expectsClickAnswers = false
+    private var clickState: WaitingOverlay.Reason?
+    private var clickTimer: Task<Void, Never>?
     /// Files being dragged inside the remote window. They become a drag of this Mac once the pointer leaves it.
     private var remoteDrag: (id: UInt32, files: [DraggedFile])?
-    private var takenDragID: UInt32?
+    private var takenDrag: (id: UInt32, files: [DraggedFile])?
     private let videoLayer = CALayer()
     private let cornerMask = CAShapeLayer()
     private var cornerRadius: CGFloat = 0
@@ -144,7 +156,64 @@ final class RemoteView: NSView {
 
     private static let imageContext = CIContext()
 
-    private func updateWaiting() { if !isPopup { waiting.show(isStalled ? .stalled : shownPicture == nil ? .loading : nil) } }
+    private func updateWaiting() {
+        guard !isPopup else { return }
+        waiting.show(isStalled ? .stalled : lock != nil ? .locked : shownPicture == nil ? .loading : clickState)
+        updateLockCard()
+    }
+
+    private func updateLockCard() {
+        guard let lock, waiting.reason == .locked else {
+            guard let lockCard else { return }
+            lockCard.removeFromSuperview()
+            self.lockCard = nil
+            return focusAfterUnlocking()
+        }
+        let card = LockCard(lock: lock, isCompact: bounds.width < 290 || bounds.height < 340, openScreen: { [weak self] in self?.onUnlock?() },
+                            minimize: { [weak self] in self?.window?.miniaturize(nil) }, close: { [weak self] in self?.window?.close() })
+        if let lockCard { lockCard.rootView = card } else {
+            let view = NSHostingView(rootView: card)
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+            NSLayoutConstraint.activate([view.centerXAnchor.constraint(equalTo: centerXAnchor), view.centerYAnchor.constraint(equalTo: centerYAnchor)])
+            // Above the dimming.
+            view.layer?.zPosition = 1
+            lockCard = view
+        }
+    }
+
+    /// The remote window's buttons and title bar don't work, but this window still has to get out of the way.
+    private func lockedShortcut(_ event: NSEvent) {
+        switch (event.modifierFlags.intersection([.command, .control, .option]), event.charactersIgnoringModifiers) {
+        case (.command, "w"): window?.close()
+        case (.command, "m"): window?.miniaturize(nil)
+        default: NSSound.beep()
+        }
+    }
+
+    /// Says so when a click takes longer than it should.
+    private func clickSent() {
+        guard expectsClickAnswers else { return }
+        show(nil, then: .clicking, after: .milliseconds(400))
+    }
+
+    /// The other Mac has passed on the click, or not.
+    func clickAnswered(_ problem: ClickProblem?) { show(problem.map { .failed($0) }, then: nil, after: .seconds(4)) }
+
+    func tellUncovered() { show(.uncovered, then: nil, after: .seconds(8)) }
+
+    private func show(_ state: WaitingOverlay.Reason?, then next: WaitingOverlay.Reason?, after time: Duration) {
+        clickTimer?.cancel()
+        clickState = state
+        updateWaiting()
+        guard state != next else { return clickTimer = nil }
+        clickTimer = Task { [weak self] in
+            try? await Task.sleep(for: time)
+            guard !Task.isCancelled, let self else { return }
+            clickState = next
+            updateWaiting()
+        }
+    }
 
     private func recover() {
         guard !isWaitingForKeyframe else { return }
@@ -178,6 +247,7 @@ final class RemoteView: NSView {
 
     override func layout() {
         super.layout()
+        if lock != nil { updateLockCard() }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         placeVideo()
@@ -243,6 +313,11 @@ final class RemoteView: NSView {
     }
 
     private func mouse(_ phase: MouseInput.Phase, _ event: NSEvent) {
+        if lock != nil {
+            if phase == .down, event.buttonNumber == 0 { window?.performDrag(with: event) }
+            // What was pressed before still has to be let go.
+            if phase != .up || !pressedButtons.contains(event.buttonNumber) { return }
+        }
         if trackWindowDrag(phase, event) { return }
         if phase == .drag, beginLocalDrag(event) { return }
         if phase == .down || phase == .up { remoteDrag = nil }
@@ -259,6 +334,7 @@ final class RemoteView: NSView {
         case .move, .drag: break
         }
         send(input)
+        if phase == .down { clickSent() }
     }
 
     /// Returns true for a click on the red or yellow button. Sent right away, this window would show the remote one shrinking
@@ -300,6 +376,7 @@ final class RemoteView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        guard lock == nil else { return }
         // Notched wheels report lines, trackpads report points.
         let unit = event.hasPreciseScrollingDeltas ? 1.0 : 10.0
         let x = event.scrollingDeltaX * unit, y = event.scrollingDeltaY * unit
@@ -317,6 +394,7 @@ final class RemoteView: NSView {
     /// Shortcuts go out as they are. Everything else passes through the input method first,
     /// so accents, dead keys and Asian input produce the text this Mac's keyboard would.
     override func keyDown(with event: NSEvent) {
+        guard lock == nil else { return lockedShortcut(event) }
         guard event.modifierFlags.isDisjoint(with: [.command, .control]) else { return sendShortcut(event) }
         pendingKey = event
         let wasComposing = hasMarkedText()
@@ -338,6 +416,17 @@ final class RemoteView: NSView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // Left to this app's own menu.
         if Shortcut.isOverview(event) { return false }
+        if lock != nil, event.type == .keyDown, event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock) == .command,
+           let edit = window?.firstResponder as? NSText {
+            // The menu bar belongs to the remote app, so nothing else would paste from a password manager.
+            switch event.charactersIgnoringModifiers {
+            case "v": edit.paste(nil)
+            case "a": edit.selectAll(nil)
+            case "w", "m": lockedShortcut(event)
+            default: return false
+            }
+            return true
+        }
         guard event.type == .keyDown, window?.firstResponder === self,
               !event.modifierFlags.isDisjoint(with: [.command, .control]) else { return false }
         sendShortcut(event)
@@ -345,6 +434,7 @@ final class RemoteView: NSView {
     }
 
     private func sendShortcut(_ event: NSEvent) {
+        guard lock == nil else { return lockedShortcut(event) }
         sendKey(event, isDown: true, characters: event.charactersIgnoringModifiers)
         // AppKit never delivers key-up while Command is held.
         if event.modifierFlags.contains(.command) { sendKey(event, isDown: false) }
@@ -379,7 +469,7 @@ extension RemoteView: NSDraggingSource {
         guard let drag = remoteDrag, event.buttonNumber == 0, !bounds.contains(point) else { return false }
         remoteDrag = nil
         pressedButtons.remove(0)
-        takenDragID = drag.id
+        takenDrag = drag
         send(.takeFileDrag(id: drag.id))
         let items = drag.files.enumerated().map { index, file in
             let promise = RemoteFilePromise(dragID: drag.id, index: index, file: file, transfers: files)
@@ -394,10 +484,10 @@ extension RemoteView: NSDraggingSource {
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
 
-    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) { takenDragID = nil }
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) { takenDrag = nil }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        (sender.draggingSource as? RemoteView)?.takenDragID != nil || !localFiles(sender).isEmpty ? .copy : []
+        (sender.draggingSource as? RemoteView)?.takenDrag != nil || !localFiles(sender).isEmpty ? .copy : []
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { .copy }
@@ -405,15 +495,46 @@ extension RemoteView: NSDraggingSource {
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         let point = convert(sender.draggingLocation, from: nil)
         let position = CGPoint(x: point.x / max(bounds.width, 1), y: point.y / max(bounds.height, 1))
-        // From one remote window to another: the files are already there.
-        if let dragID = (sender.draggingSource as? RemoteView)?.takenDragID {
-            send(.dropDraggedFiles(dragID: dragID, windowID: windowID, position: position))
+        if let source = sender.draggingSource as? RemoteView, let drag = source.takenDrag {
+            if source.files === files {
+                // From one window to another of the same Mac: the files are already there.
+                send(.dropDraggedFiles(dragID: drag.id, windowID: windowID, position: position))
+            } else {
+                copy(drag.id, drag.files, from: source.files, to: position)
+            }
             return true
         }
         let dropped = localFiles(sender)
         guard !dropped.isEmpty else { return false }
         files.upload(dropped, to: windowID, at: position) { [weak self] in self?.showProgress($0) }
         return true
+    }
+
+    /// From one remote Mac to another, by way of this one.
+    private func copy(_ dragID: UInt32, _ dragged: [DraggedFile], from other: FileTransfers, to position: CGPoint) {
+        showProgress(0)
+        Task {
+            let folder = URL.temporaryDirectory.appending(path: "Driftpanes-\(UUID().uuidString)")
+            do {
+                var copies: [URL] = []
+                for (index, file) in dragged.enumerated() {
+                    // A folder each, since two may have the same name.
+                    let place = folder.appending(path: "\(index)")
+                    try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+                    let copy = place.appending(path: file.safeName)
+                    try await other.download(dragID: dragID, index: index, to: copy)
+                    copies.append(copy)
+                }
+                files.upload(copies, to: windowID, at: position) { part in
+                    self.showProgress(part)
+                    if part == nil { try? FileManager.default.removeItem(at: folder) }
+                }
+            } catch {
+                showProgress(nil)
+                try? FileManager.default.removeItem(at: folder)
+                other.onProblem("The files couldn't be copied to the other Mac. \(error.localizedDescription)")
+            }
+        }
     }
 
     private func localFiles(_ sender: any NSDraggingInfo) -> [URL] {

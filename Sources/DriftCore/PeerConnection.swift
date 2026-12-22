@@ -2,7 +2,8 @@ import Foundation
 import Network
 import os
 
-/// Ordered packets over one encrypted connection.
+/// Ordered packets over one encrypted connection. Video and sound go another way where the network allows it: straight to the
+/// other Mac, in packets that don't wait for lost ones. Everything else needs every byte, and stays here.
 public final class PeerConnection: Sendable {
     public enum Event: Sendable {
         case ready
@@ -32,8 +33,32 @@ public final class PeerConnection: Sendable {
     private let traffic = OSAllocatedUnfairLock(initialState: Traffic())
     private let closed = OSAllocatedUnfairLock(initialState: false)
 
-    public init(_ connection: NWConnection) {
+    /// The direct way. Only touched on `queue`, except `link` itself.
+    private struct Direct {
+        /// Whether to answer offers. Only the agent does.
+        var answers = false
+        var usesInternet = false
+        /// The offer that is waiting for its answer.
+        var offered: DirectLink?
+        var offerID: UInt32 = 0
+        var attempts = 0
+        var order = VideoOrder()
+        /// Came over the main connection, for the keyframe behind it.
+        var formats: [UInt32: Packet] = [:]
+    }
+    nonisolated(unsafe) private var direct = Direct()
+    private struct Media {
+        var link: DirectLink?
+        /// Counts the changes from one way to the other.
+        var way = 0
+        var numbers: [UInt32: UInt32] = [:]
+    }
+    private let media = OSAllocatedUnfairLock(initialState: Media())
+
+    /// `answersDirectOffers`: lets the other side set up a direct way for video and sound.
+    public init(_ connection: NWConnection, answersDirectOffers: Bool = false) {
         self.connection = connection
+        direct.answers = answersDirectOffers
         (events, continuation) = AsyncStream.makeStream()
     }
 
@@ -76,6 +101,129 @@ public final class PeerConnection: Sendable {
     public func send(_ message: Message) { send(.message(message)) }
 
     public func send(_ packet: Packet) {
+        switch packet {
+        case .video, .sound: sendMedia([packet])
+        case .message, .file: sendInOrder(packet)
+        }
+    }
+
+    // MARK: Video and sound
+
+    /// Whether video and sound currently go straight to the other Mac.
+    public var isDirect: Bool { media.withLock { $0.link }?.isUsable == true }
+    /// How the direct way is doing, for people.
+    public var directSummary: String? { media.withLock { $0.link }.flatMap { $0.isUsable ? $0.summary : nil } }
+    /// Changes whenever video starts going another way. The first frame after that has to be a keyframe.
+    public var mediaWay: Int { media.withLock { $0.way } }
+
+    /// Whether a new frame would get there without much waiting. If not, it's better to leave it out.
+    public func takesVideo(_ quality: StreamQuality) -> Bool {
+        if let link = media.withLock({ $0.link }), link.isUsable { return link.delay < 0.03 }
+        return unsentBytes < quality.backlogLimit
+    }
+
+    public var takesSound: Bool { isDirect || unsentBytes < Backlog.sound }
+
+    /// What belongs together: a frame, with the format it needs before it.
+    public func sendMedia(_ packets: [Packet]) {
+        var lane = DirectChannel.soundLane, isKey = false
+        let packets = packets.map { packet in
+            guard case .video(var frame) = packet else { return packet }
+            (lane, isKey) = (frame.windowID, frame.isKeyframe)
+            frame.number = media.withLock { [id = frame.windowID] media in
+                media.numbers[id, default: 0] += 1
+                return media.numbers[id]!
+            }
+            return .video(frame)
+        }
+        if let link = media.withLock({ $0.link }), link.isUsable, let data = try? packets.map(Wire.encode).reduce(Data(), +), data.count <= DirectChannel.largestUnit {
+            link.send(data, lane: lane, isKey: isKey)
+        } else {
+            packets.forEach(sendInOrder)
+        }
+    }
+
+    /// Looks for a direct way for video and sound, now and again whenever there is none. `usesInternet` is for a Mac that isn't on
+    /// this network: both sides then ask a public server for their address.
+    public func lookForDirectWay(usesInternet: Bool) {
+        queue.async { [self] in
+            direct.usesInternet = usesInternet
+            offerDirectWay()
+        }
+    }
+
+    private func offerDirectWay() {
+        guard !isClosed else { return }
+        // Longer each time: a network that doesn't allow it rarely changes its mind.
+        queue.asyncAfter(deadline: .now() + .seconds(min(20 << min(direct.attempts, 4), 300))) { [weak self] in self?.offerDirectWay() }
+        guard !isDirect else { return direct.attempts = 0 }
+        direct.attempts += 1
+        direct.offerID += 1
+        openLink(id: direct.offerID, isAnswer: false, usesInternet: direct.usesInternet) { [weak self] link in
+            guard let self, !isClosed else { return link.close() }
+            direct.offered?.close()
+            direct.offered = link
+            send(.direct(link.offer))
+        }
+    }
+
+    private func take(_ offer: DirectOffer) {
+        if offer.isAnswer {
+            guard let link = direct.offered, link.offer.id == offer.id else { return }
+            direct.offered = nil
+            use(link)
+            link.connect(to: offer)
+        } else if direct.answers {
+            openLink(id: offer.id, isAnswer: true, usesInternet: offer.usesInternet) { [weak self] link in
+                guard let self, !isClosed else { return link.close() }
+                send(.direct(link.offer))
+                use(link)
+                link.connect(to: offer)
+            }
+        }
+    }
+
+    private func openLink(id: UInt32, isAnswer: Bool, usesInternet: Bool, then: @escaping (DirectLink) -> Void) {
+        DirectLink.open(id: id, isAnswer: isAnswer, usesInternet: usesInternet, queue: queue, onUnit: { [weak self] in self?.takeUnit($0) },
+                        onChange: { [weak self] _ in self?.media.withLock { $0.way += 1 } }, then: then)
+    }
+
+    private func use(_ link: DirectLink?) {
+        media.withLock { media in
+            defer { media.link = link }
+            return media.link
+        }?.close()
+    }
+
+    /// For tests.
+    func dropDirectWay() { queue.async { [self] in use(nil) } }
+
+    /// What `sendMedia` put together.
+    private func takeUnit(_ data: Data) {
+        var packets: [Packet] = [], rest = data[...]
+        while rest.count >= Wire.headerSize, let header = try? Wire.decodeHeader(rest.prefix(Wire.headerSize)), rest.count >= Wire.headerSize + header.length {
+            let body = Data(rest.dropFirst(Wire.headerSize).prefix(header.length))
+            rest = rest.dropFirst(Wire.headerSize + header.length)
+            if let kind = header.kind, let packet = try? Wire.decodeBody(body, kind: kind) { packets.append(packet) }
+        }
+        traffic.withLock { $0.lastArrival = .now }
+        takeMedia(packets)
+    }
+
+    private func takeMedia(_ packets: [Packet]) {
+        for case .video(let frame) in packets {
+            switch direct.order.arrived(frame, at: ProcessInfo.processInfo.systemUptime) {
+            case .show: break
+            case .skip: return
+            case .skipAndAsk: return send(.requestKeyframe(windowID: frame.windowID))
+            }
+        }
+        for packet in packets { continuation.yield(.packet(packet)) }
+    }
+
+    // MARK: Everything else
+
+    private func sendInOrder(_ packet: Packet) {
         let data: Data
         do { data = try Wire.encode(packet) } catch { return close(reason: "Encoding failed: \(error)") }
         traffic.withLock {
@@ -94,6 +242,11 @@ public final class PeerConnection: Sendable {
         continuation.yield(.closed(reason))
         continuation.finish()
         connection.cancel()
+        queue.async { [self] in
+            use(nil)
+            direct.offered?.close()
+            direct.offered = nil
+        }
     }
 
     /// Pending receives keep this object alive until the connection closes.
@@ -117,6 +270,10 @@ public final class PeerConnection: Sendable {
         // Not in line with the other messages: a slow click there is no slow network.
         case .message(.ping): send(.pong)
         case .message(.pong): traffic.withLock { $0.answersPings = true }
+        case .message(.direct(let offer)): take(offer)
+        // Kept for its keyframe: that may turn out to be older than what came directly.
+        case .message(.videoFormat(let id, _, _)): direct.formats[id] = packet
+        case .video(let frame): takeMedia([frame.isKeyframe ? direct.formats.removeValue(forKey: frame.windowID) : nil, packet].compactMap { $0 })
         default: continuation.yield(.packet(packet))
         }
     }

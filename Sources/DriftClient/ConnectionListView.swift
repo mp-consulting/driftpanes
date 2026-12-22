@@ -2,37 +2,42 @@ import DriftCore
 import SwiftUI
 
 struct ConnectionListView: View {
-    let model: ClientModel
+    let macs: Macs
     @State private var selection: UUID?
     @State private var draft: ConnectionDraft?
 
-    private var selected: SavedConnection? { model.connections.first { $0.id == selection } }
+    private var store: ConnectionStore { macs.store }
+    private var selected: SavedConnection? { store.connections.first { $0.id == selection } }
 
     var body: some View {
         List(selection: $selection) {
             Section {
-                if model.connections.isEmpty {
+                if store.connections.isEmpty {
                     Text("Add the Mac you want to see windows from.").foregroundStyle(.secondary)
                 }
-                ForEach(model.connections) { connection in
-                    Label {
+                ForEach(store.connections) { connection in
+                    HStack(spacing: 10) {
+                        ConnectionBadge(color: connection.color ?? .blue, symbol: connection.symbol)
                         VStack(alignment: .leading) {
                             Text(connection.name)
                             Text(connection.summary).font(.caption).foregroundStyle(.secondary)
                         }
-                    } icon: {
-                        Image(systemName: connection.symbol)
+                        Spacer(minLength: 8)
+                        if let session = macs.session(for: connection) {
+                            Text(session.isConnected ? "Connected" : "Connecting…").font(.callout).foregroundStyle(.secondary)
+                        }
                     }
+                    .accessibilityElement(children: .combine)
                     .listRowSeparator(.hidden)
                 }
             } header: {
                 Text("Connections").listRowSeparator(.hidden)
             }
-            if !model.newAgents.isEmpty {
+            if !store.newAgents.isEmpty {
                 Section {
-                    ForEach(model.newAgents, id: \.self) { name in
+                    ForEach(store.newAgents, id: \.self) { name in
                         LabeledContent {
-                            Button("Add…") { draft = ConnectionDraft(discovered: name) }
+                            Button("Add…") { draft = ConnectionDraft(discovered: name, color: store.unusedColor) }
                         } label: {
                             Label(name, systemImage: "desktopcomputer")
                         }
@@ -44,24 +49,30 @@ struct ConnectionListView: View {
             }
         }
         // So Return connects to the usual Mac straight away.
-        .onAppear { selection = selection ?? model.connections.first?.id }
+        .onAppear { selection = selection ?? store.connections.first?.id }
         .contextMenu(forSelectionType: UUID.self) { ids in
-            if let connection = model.connections.first(where: { ids.contains($0.id) }) {
-                Button("Connect") { model.connect(to: connection) }
+            if let connection = store.connections.first(where: { ids.contains($0.id) }) {
+                if let session = macs.session(for: connection) {
+                    Button("Show Windows") { macs.show(session) }
+                    Button("Disconnect") { session.disconnect() }
+                } else {
+                    Button("Connect") { macs.connect(to: connection) }
+                }
                 Button("Edit…") { draft = ConnectionDraft(connection) }
                 Divider()
-                Button("Delete", role: .destructive) { model.delete(connection) }
+                Button("Delete", role: .destructive) { store.delete(connection) }.disabled(macs.session(for: connection) != nil)
             }
         } primaryAction: { ids in
             // Double-click or Return.
-            if let connection = model.connections.first(where: { ids.contains($0.id) }) { model.connect(to: connection) }
+            if let connection = store.connections.first(where: { ids.contains($0.id) }) { macs.connect(to: connection) }
         }
         .safeAreaInset(edge: .bottom) {
             HStack {
-                Button("Add…", systemImage: "plus") { draft = ConnectionDraft() }
+                Button("Add…", systemImage: "plus") { draft = ConnectionDraft(color: store.unusedColor) }
                 Button("Edit…") { draft = selected.map(ConnectionDraft.init) }.disabled(selected == nil)
                 Spacer()
-                Button("Connect") { selected.map(model.connect) }
+                if !macs.active.isEmpty { Button("Back") { macs.isChoosing = false }.keyboardShortcut(.cancelAction) }
+                Button(selected.flatMap(macs.session) == nil ? "Connect" : "Show Windows") { selected.map(macs.connect) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(selected == nil)
@@ -71,7 +82,7 @@ struct ConnectionListView: View {
         }
         .sheet(item: $draft) { draft in
             ConnectionEditor(draft: draft) { connection in
-                model.save(connection)
+                store.save(connection)
                 selection = connection.id
             }
         }
@@ -91,10 +102,15 @@ struct ConnectionDraft: Identifiable {
     var agentPort = ""
     var code = ""
     var quality = StreamQuality.standard
+    var hidesScreen = false
+    /// What the editor doesn't show stays as it is.
+    private var original: SavedConnection?
+    var color = ConnectionColor.blue
 
-    init() {}
+    init(color: ConnectionColor = .blue) { self.color = color }
 
-    init(discovered service: String) {
+    init(discovered service: String, color: ConnectionColor = .blue) {
+        self.color = color
         name = service
         kind = .network
         host = service
@@ -105,6 +121,9 @@ struct ConnectionDraft: Identifiable {
         name = connection.name
         code = PairingCode(connection.code)?.formatted ?? connection.code
         quality = connection.quality ?? .standard
+        hidesScreen = connection.hidesScreen ?? false
+        original = connection
+        color = connection.color ?? .blue
         switch connection.route {
         case .network(let service):
             kind = .network
@@ -135,19 +154,30 @@ struct ConnectionDraft: Identifiable {
         case .ssh: .ssh(destination: host, port: number,
                           agentPort: Service.listeningPort(from: agentPort).flatMap { $0 == Service.defaultPort ? nil : $0 })
         }
-        return SavedConnection(id: id, name: name.isEmpty ? host : name, route: route, code: code.value, quality: quality)
+        let shownName = name.isEmpty ? host : name
+        var connection = original ?? SavedConnection(id: id, name: shownName, route: route, code: code.value)
+        (connection.name, connection.route, connection.code) = (shownName, route, code.value)
+        (connection.quality, connection.hidesScreen, connection.color) = (quality, hidesScreen, color)
+        return connection
     }
 }
 
 struct ConnectionEditor: View {
     @State var draft: ConnectionDraft
+    var agent = AgentInstaller.bundledAgent
     let onSave: (SavedConnection) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var isAskingToInstall = false
+    @State private var installation: Task<Void, Never>?
+    /// Of the last installation, and whether it's a problem.
+    @State private var outcome: (text: String, isProblem: Bool)?
 
     var body: some View {
         Form {
             Section {
                 TextField("Name", text: $draft.name, prompt: Text("Optional"))
+                LabeledContent("Color") { ConnectionColorPicker(selection: $draft.color) }
+                    .help("Marks this Mac's apps in the Dock")
                 Picker("Connect by", selection: $draft.kind) {
                     ForEach(ConnectionDraft.Kind.allCases, id: \.self) { Text($0.rawValue) }
                 }
@@ -172,8 +202,14 @@ struct ConnectionEditor: View {
                 LabeledContent("Pairing code") {
                     TextField("Pairing code", text: $draft.code).labelsHidden().monospaced()
                 }
+                if let agent { installRow(agent) }
             } footer: {
-                Text("From the agent's menu bar icon on the other Mac.").foregroundStyle(.secondary)
+                if let outcome {
+                    Label(outcome.text, systemImage: outcome.isProblem ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .foregroundStyle(outcome.isProblem ? .red : .secondary)
+                } else {
+                    Text("From the agent's menu bar icon on the other Mac.").foregroundStyle(.secondary)
+                }
             }
             Section {
                 Picker("Performance", selection: $draft.quality) {
@@ -186,6 +222,11 @@ struct ConnectionEditor: View {
                 }
                 .pickerStyle(.radioGroup)
             }
+            Section {
+                Toggle("Black screen on the other Mac", isOn: $draft.hidesScreen)
+            } footer: {
+                Text("Hides what you do from people next to it. Anyone there can end it with Esc, so it doesn't replace locking.").foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
         .frame(width: 440)
@@ -197,8 +238,42 @@ struct ConnectionEditor: View {
                     if let connection = draft.connection { onSave(connection) }
                     dismiss()
                 }
-                .disabled(draft.connection == nil)
+                .disabled(draft.connection == nil || installation != nil)
             }
+        }
+        .onDisappear { installation?.cancel() }
+    }
+
+    @ViewBuilder private func installRow(_ agent: URL) -> some View {
+        LabeledContent("Agent on the other Mac") {
+            if draft.kind != .ssh {
+                ShareLink("Send…", item: agent).help("Send the agent there, for example with AirDrop, and open it on that Mac")
+            } else if installation != nil {
+                ProgressView().controlSize(.small)
+                Text("Installing…").foregroundStyle(.secondary)
+            } else {
+                Button("Install or Update…") { isAskingToInstall = true }
+                    .disabled(draft.host.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .confirmationDialog("Install Driftpanes Agent on \(draft.host)?", isPresented: $isAskingToInstall) {
+            Button("Install") { install(agent) }
+        } message: {
+            Text("It goes into the Applications folder and opens there. An agent that is already running is replaced, which ends its connection.")
+        }
+    }
+
+    private func install(_ agent: URL) {
+        outcome = nil
+        let host = draft.host.trimmingCharacters(in: .whitespaces), port = UInt16(draft.port.trimmingCharacters(in: .whitespaces))
+        installation = Task {
+            do {
+                draft.code = try await AgentInstaller.install(agent, on: host, port: port).formatted
+                outcome = ("Installed, and the pairing code is filled in. On that Mac, allow Screen Recording and Accessibility from the agent's menu bar icon.", false)
+            } catch {
+                if !Task.isCancelled { outcome = (error.localizedDescription, true) }
+            }
+            installation = nil
         }
     }
 }

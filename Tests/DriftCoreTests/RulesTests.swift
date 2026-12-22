@@ -129,6 +129,9 @@ struct RulesTests {
     @Test @MainActor func shortcutsFollowTheLetterNotTheKey() throws {
         let french = try #require(KeyboardLayout.named("com.apple.keylayout.French"))
         let us = try #require(KeyboardLayout.named("com.apple.keylayout.US"))
+        #expect(us.stroke(for: "A") == .init(keyCode: 0, modifiers: .maskShift) && us.stroke(for: " ")?.keyCode == 49)
+        #expect(french.stroke(for: "1") == .init(keyCode: 18, modifiers: .maskShift) && french.stroke(for: "a")?.keyCode == 12)
+        #expect(us.stroke(for: "👍") == nil)
         #expect(french.keyCode(for: "a") == 12)
         #expect(us.keyCode(for: "a") == 0)
         #expect(us.keyCode(for: "Q") == 12)
@@ -172,5 +175,29 @@ struct ClipboardTests {
     @Test func refusesExtremes() {
         #expect(ThumbnailSize.limited(-1) == 256)
         #expect(ThumbnailSize.limited(100_000) == 768)
+    }
+}
+
+struct CurtainTests {
+    @Test func onlyEscOnThatMacEndsIt() {
+        #expect(CurtainRules.isWayOut(keyCode: 53, tag: 0))
+        #expect(!CurtainRules.isWayOut(keyCode: 53, tag: CurtainRules.replayedTag))
+        #expect(!CurtainRules.isWayOut(keyCode: 0, tag: 0))
+    }
+}
+
+struct LockScreenTests {
+    private let users = ["Ana", "Ben Núñez"]
+    private func label(_ text: String, _ y: Double) -> LockScreen.Label { .init(text: text, center: CGPoint(x: 0.5, y: y)) }
+
+    @Test func findsTheWayToAUser() {
+        func step(_ user: String, _ labels: [LockScreen.Label]) -> LockScreen.Step { LockScreen.step(toUnlock: user, among: users, seeing: labels) }
+        #expect(step("Ana", [label("14:41", 0.18)]) == .wake)
+        #expect(step("Ana", [label("Ana", 0.02)]) == .wake)
+        #expect(step("Ana", [label("Ana", 0.87), label("Enter Password", 0.9)]) == .type)
+        #expect(step("Ben Núñez", [label("Ana", 0.87), label("Enter Password", 0.9)]) == .goBack)
+        #expect(step("Ben Núñez", [label("Ana", 0.76), label("BEN NUNEZ", 0.82)]) == .choose(CGPoint(x: 0.5, y: 0.82)))
+        #expect(LockScreen.step(toUnlock: "Cleo Roy 🏠", among: ["Ana", "Cleo Roy 🏠"], seeing: [label("Cleo Roy", 0.87)]) == .type)
+        #expect(LockScreen.step(toUnlock: "Eve", among: users + ["Eve"], seeing: [label("Ana", 0.76), label("Ben Nunez", 0.82)]) == .noSuchUser)
     }
 }

@@ -10,6 +10,8 @@ struct LauncherView: View {
     /// For the one at the Dock, away from the window list.
     var close: (() -> Void)?
     var showWindows: (() -> Void)?
+    /// To switch between the connected Macs.
+    var macs: Macs?
     enum Tab { case apps, windows }
     @State var tab = Tab.apps
     @Environment(\.dismiss) private var dismiss
@@ -37,6 +39,27 @@ struct LauncherView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let macs, macs.connected.count > 1 {
+                Menu {
+                    Picker("Mac", selection: Binding { ObjectIdentifier(model) } set: { id in macs.connected.first { ObjectIdentifier($0) == id }.map(macs.show) }) {
+                        ForEach(macs.connected, id: \.id) { Text($0.name).tag(ObjectIdentifier($0)) }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    HStack(spacing: 6) {
+                        ConnectionBadge(color: model.color, size: 20)
+                        Text(model.name).font(.headline).lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .contentShape(.rect)
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .padding(.top, 12)
+                .help("Show another connected Mac")
+            }
             if showWindows != nil {
                 Picker("Show", selection: $tab) {
                     Text("Apps").tag(Tab.apps)
@@ -96,8 +119,9 @@ struct LauncherView: View {
             selection = nil
             isSearching = true
         }
-        .onAppear {
-            isSearching = true
+        .onAppear { isSearching = true }
+        .onChange(of: ObjectIdentifier(model), initial: true) {
+            selection = nil
             model.loadApps()
         }
     }
@@ -213,9 +237,24 @@ struct LauncherView: View {
     private func finish() { if let close { close() } else { dismiss() } }
 }
 
+/// The launcher at the Dock icon, for the Mac used last.
+struct DockLauncherView: View {
+    let macs: Macs
+    let close: () -> Void
+    let showWindows: () -> Void
+
+    var body: some View {
+        if let model = macs.connected.first(where: { $0 === macs.shown }) ?? macs.connected.first {
+            LauncherView(model: model, close: close, showWindows: showWindows, macs: macs)
+        } else {
+            ContentUnavailableView("Not Connected", systemImage: "display")
+        }
+    }
+}
+
 extension NSPopover {
     /// The launcher for the Dock icon.
-    convenience init(launcher view: LauncherView) {
+    convenience init(launcher view: some View) {
         self.init()
         behavior = .transient
         let controller = NSHostingController(rootView: view)

@@ -1,6 +1,8 @@
 import AppKit
 import ApplicationServices
 import DriftCore
+import IOKit.pwr_mgt
+import ScreenCaptureKit
 
 /// Replays the client's mouse and keyboard on this Mac, and moves its windows.
 final class RemoteControl {
@@ -27,13 +29,19 @@ final class RemoteControl {
     /// Events go into this login session, not in at the hardware level: that belongs to whoever is on the
     /// physical screen, who may be another user when this session is in the background.
     private static let tap = CGEventTapLocation.cgSessionEventTap
-    private let source = CGEventSource(stateID: .combinedSessionState)
+    private let source = {
+        let source = CGEventSource(stateID: .combinedSessionState)
+        source?.userData = CurtainRules.replayedTag
+        return source
+    }()
     private var mapper = PointerMapper()
     private var drag: TitleBarDrag?
     /// Key pressed on the client -> key pressed here. They differ when the layouts do.
     private var heldKeys: [UInt16: UInt16] = [:]
     private var heldButtons: Set<Int> = []
     private var lastPoint = CGPoint.zero
+    /// Why the last press wasn't passed on.
+    private(set) var pressProblem: ClickProblem?
     /// Where the left button went down.
     private(set) var pressPoint = CGPoint.zero
 
@@ -41,16 +49,23 @@ final class RemoteControl {
 
     /// Returns true when the user turned out to be dragging the window by its title bar.
     func handle(_ input: MouseInput, in window: WindowTarget) async -> Bool {
+        if input.phase == .down { pressProblem = nil }
         if window.screen == nil, input.phase == .down {
             await focus(window)
             // Another window may still cover this one, and mustn't get the click.
-            guard let frame = WindowInfo.frame(of: window.id) else { return false }
+            guard let frame = WindowInfo.frame(of: window.id) else {
+                pressProblem = .windowGone
+                return false
+            }
             var mapper = mapper
             let point = mapper.location(for: input, frame: frame)
             if !window.isPopup, !Self.isOnTop(window, at: point, frame: frame) {
                 await WindowServer.raise(window)
                 guard let frame = WindowInfo.frame(of: window.id),
-                      Self.isReachable(window, at: mapper.location(for: input, frame: frame)) else { return false }
+                      Self.isReachable(window, at: mapper.location(for: input, frame: frame)) else {
+                    pressProblem = .covered
+                    return false
+                }
             }
         } else if input.phase != .move, input.phase != .down, !heldButtons.contains(input.button) {
             // Belongs to a press that was never replayed.
@@ -119,6 +134,73 @@ final class RemoteControl {
         }
         heldKeys[input.keyCode] = key
         postKey(key, isDown: true, modifiers: input.modifiers, text: isShortcut ? nil : input.characters)
+    }
+
+    /// Types on the lock screen, and nowhere else: whatever is behind it must never get the password.
+    func unlock(_ user: String, with password: String, on display: SCDisplay, without apps: [SCRunningApplication]) async -> UnlockProblem? {
+        guard Permissions.canControl, Permissions.canCapture else { return .notAllowed }
+        guard Permissions.isLocked else { return nil }
+        guard let user = Users.fullName(of: user) else { return .noSuchUser }
+        releaseAll()
+        // Wakes the display.
+        var assertion = IOPMAssertionID(0)
+        IOPMAssertionDeclareUserActivity("Driftpanes unlock" as CFString, kIOPMUserActiveLocal, &assertion)
+        guard await showPasswordField(of: user, on: display, without: apps) else { return Permissions.isLocked ? .notFound : nil }
+        // Anything left from an earlier try.
+        for _ in 0..<40 { guard await lockScreenKey(51) else { return nil } }
+        let layout = KeyboardLayout.current()
+        for character in password {
+            // The lock screen may go by the key or by the text, so both say the same.
+            let stroke = layout?.stroke(for: character)
+            guard await lockScreenKey(stroke?.keyCode ?? 0, modifiers: stroke?.modifiers ?? [], text: String(character)) else { return nil }
+        }
+        guard await lockScreenKey(36) else { return nil }
+        for _ in 0..<60 {
+            try? await Task.sleep(for: .milliseconds(100))
+            if !Permissions.isLocked { return nil }
+            if !Permissions.isOnScreen { return .otherSession }
+        }
+        return .stillLocked
+    }
+
+    /// Goes from wherever the lock screen is to the password field of this user. False if it doesn't get there.
+    private func showPasswordField(of user: String, on display: SCDisplay, without apps: [SCRunningApplication]) async -> Bool {
+        var isSure = false
+        for _ in 0..<12 {
+            guard !Task.isCancelled, Permissions.isLocked, let picture = await Thumbnail.picture(of: display, without: apps) else { return false }
+            let step = await Self.nextStep(to: user, among: Users.all.map(\.name), in: picture)
+            // Twice in a row: the screen may have been changing.
+            if step == .type, isSure { return true }
+            isSure = step == .type
+            guard Permissions.isLocked else { return false }
+            switch step {
+            case .type: break
+            case .wake: clickLockScreen(CGPoint(x: 0.2, y: 0.5), of: display)
+            case .choose(let point): clickLockScreen(point, of: display)
+            case .goBack: guard await lockScreenKey(53) else { return false }
+            case .noSuchUser: return false
+            }
+            try? await Task.sleep(for: .milliseconds(isSure ? 200 : 1000))
+        }
+        return false
+    }
+
+    @concurrent private nonisolated static func nextStep(to user: String, among users: [String], in picture: CGImage) async -> LockScreen.Step {
+        LockScreen.step(toUnlock: user, among: users, seeing: LockScreen.read(picture))
+    }
+
+    private func clickLockScreen(_ point: CGPoint, of display: SCDisplay) {
+        let point = CGPoint(x: display.frame.minX + point.x * display.frame.width, y: display.frame.minY + point.y * display.frame.height)
+        for phase in [MouseInput.Phase.move, .down, .up] { postMouse(phase, button: 0, at: point, clickCount: 1, modifiers: 0) }
+    }
+
+    /// False once the Mac isn't locked any more.
+    private func lockScreenKey(_ key: UInt16, modifiers: CGEventFlags = [], text: String? = nil) async -> Bool {
+        guard !Task.isCancelled, Permissions.isLocked else { return false }
+        postKey(key, isDown: true, modifiers: modifiers.rawValue, text: text)
+        postKey(key, isDown: false, modifiers: modifiers.rawValue)
+        try? await Task.sleep(for: .milliseconds(12))
+        return true
     }
 
     /// Nothing may stay pressed after the client loses focus or disconnects.
@@ -266,7 +348,7 @@ final class RemoteControl {
     /// Resizes the way a person would. Slow enough for the app to follow, and it always lets go.
     private func dragEdge(_ step: WindowRules.EdgeDrag, of frame: CGRect, window: WindowTarget) async {
         let start = step.handle(of: frame)
-        guard Self.isReachable(window, at: step.probe(of: frame)) else { return }
+        guard !Permissions.isLocked, Self.isReachable(window, at: step.probe(of: frame)) else { return }
         let end = CGPoint(x: start.x + step.offset.dx, y: start.y + step.offset.dy)
         postMouse(.move, button: 0, at: start, clickCount: 1, modifiers: 0)
         try? await Task.sleep(for: .milliseconds(60))
@@ -317,6 +399,7 @@ final class RemoteControl {
 
     /// Brings the window forward and returns the global point, or `nil` if something else covers it.
     func reach(_ window: WindowTarget, at position: CGPoint) async -> CGPoint? {
+        guard !Permissions.isLocked else { return nil }
         await focus(window)
         if !window.isPopup, window.screen == nil { await WindowServer.raise(window) }
         guard let frame = window.frame else { return nil }

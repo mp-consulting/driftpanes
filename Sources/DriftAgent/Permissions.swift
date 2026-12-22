@@ -8,6 +8,13 @@ enum Permissions {
     static var canControl: Bool { AXIsProcessTrusted() && CGPreflightPostEventAccess() }
     static var isControlLimited: Bool { AXIsProcessTrusted() && !CGPreflightPostEventAccess() }
 
+    /// Whether this login session shows the lock screen. The key isn't documented, but has been there for many versions.
+    static var isLocked: Bool { session["CGSSessionScreenIsLocked"] as? Bool == true }
+    static var lockedSince: Date? { isLocked ? (session["CGSSessionScreenLockedTime"] as? Double).map(Date.init(timeIntervalSince1970:)) : nil }
+    /// False while the displays show another user's session.
+    static var isOnScreen: Bool { session["kCGSSessionOnConsoleKey"] as? Bool != false }
+    private static var session: [String: Any] { CGSessionCopyCurrentDictionary() as? [String: Any] ?? [:] }
+
     /// These show the system prompt the first time, so they only run from the menu.
     static func requestCapture() {
         if !CGRequestScreenCaptureAccess() { openSettings("Privacy_ScreenCapture") }

@@ -68,7 +68,7 @@ final class AgentServer {
                 }
             }
             listener.newConnectionHandler = { [weak self] connection in
-                let peer = PeerConnection(connection)
+                let peer = PeerConnection(connection, answersDirectOffers: true)
                 peer.start()
                 Task { @MainActor in await self?.serve(peer) }
             }

@@ -51,7 +51,7 @@ func temporaryFile() -> SecretFile<[SavedConnection]> {
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct ClientTests {
     private let agent = FakeAgent()
-    private let model = ClientModel(file: temporaryFile(),
+    private let model = ClientModel(store: ConnectionStore(file: temporaryFile()),
                                     clipboard: Clipboard(pasteboard: .withUniqueName()))
     private let editor = RemoteWindow(id: 1, app: "Editor", title: "Notes", frame: CGRect(x: 50, y: 60, width: 400, height: 300))
 
@@ -290,6 +290,68 @@ struct ClientTests {
         try await eventually { !model.isStalled && view.waitingReason == .loading }
     }
 
+    @Test func saysWhatHappensToAClick() async throws {
+        defer { finish() }
+        let controller = try await connectAndFloat()
+        let view = try #require(controller.view(for: 1)), window = controller.window
+        agent.peer?.send(.status(AgentStatus(name: "Fake", canCapture: true, canControl: true)))
+        try await sendPicture(to: view)
+        try press(200, 150, in: view, window)
+        #expect(view.waitingReason == nil)
+        try await eventually { view.waitingReason == .clicking }
+        agent.peer?.send(.clicked(windowID: 1, problem: .covered))
+        try await eventually { view.waitingReason == .failed(.covered) }
+        agent.peer?.send(.clicked(windowID: 1, problem: nil))
+        try await eventually { view.waitingReason == nil }
+    }
+
+    /// Or a click would do nothing, and typing would end up in the password field.
+    @Test func sendsNothingToALockedMac() async throws {
+        defer { finish() }
+        let controller = try await connectAndFloat()
+        let view = try #require(controller.view(for: 1)), window = controller.window
+        try await sendPicture(to: view)
+        agent.peer?.send(.status(AgentStatus(name: "Fake", canCapture: true, canControl: true, isLocked: true, lockedSince: .now, user: "Ana")))
+        try await eventually { view.waitingReason == .locked }
+        let lock = try #require(model.lock)
+        #expect(view.lock === lock && view.subviews.count == 1)
+        view.keyDown(with: try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                        context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0)))
+        lock.unlock(with: "")
+        #expect(!lock.isUnlocking)
+        #expect(lock.user == "Ana" && !lock.isOtherUser)
+        lock.user = "Ben"
+        #expect(lock.isOtherUser)
+        lock.unlock(with: "made up")
+        try await eventually { agent.received.contains { if case .unlock("Ben", "made up") = $0 { true } else { false } } }
+        #expect(!agent.received.contains { if case .key = $0 { true } else { false } })
+        agent.peer?.send(.unlockFailed(.stillLocked))
+        try await eventually { !lock.isUnlocking && lock.problem != nil }
+        agent.peer?.send(.status(AgentStatus(name: "Fake", canCapture: true, canControl: true)))
+        try await eventually { view.waitingReason == nil }
+        #expect(model.lock == nil && view.subviews.isEmpty)
+        try press(200, 150, in: view, window)
+        try await eventually { clicks == 1 }
+    }
+
+    @Test func blackScreenLastsUntilSomeoneThereEndsIt() async throws {
+        defer { finish() }
+        let controller = try await connectAndFloat()
+        let view = try #require(controller.view(for: 1))
+        try await sendPicture(to: view)
+        func asked(_ isOn: Bool) -> Int { agent.received.count { if case .curtain(isOn) = $0 { true } else { false } } }
+        #expect(!model.hidesScreen && asked(true) == 0)
+        model.hidesScreen = true
+        try await eventually { asked(true) == 1 }
+        agent.peer?.send(.curtainEnded(.escape))
+        try await eventually { view.waitingReason == .uncovered }
+        #expect(!model.hidesScreen)
+        model.hidesScreen = true
+        try await eventually { asked(true) == 2 && model.curtainEnd == nil }
+        model.hidesScreen = false
+        try await eventually { asked(false) == 1 }
+    }
+
     @Test func picksAnAppFromTheSidebar() async throws {
         defer { finish() }
         _ = try await connectAndFloat()
@@ -307,10 +369,12 @@ struct ClientTests {
 
     @Test func windowListMakesRoomForTheSidebar() async throws {
         defer { finish() }
-        let window = NSWindow(main: MainView(model: model))
+        let macs = Macs(store: model.store)
+        macs.add(model)
+        let window = NSWindow(main: MainView(macs: macs))
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let delegate = AppDelegate(model: model)
+        let delegate = AppDelegate(macs: macs)
         window.delegate = delegate
         window.setContentSize(NSSize(width: 440, height: 520))
         let usable = try #require(NSScreen.main).visibleFrame
@@ -326,15 +390,15 @@ struct ClientTests {
         let port = try await agent.start()
         var connection = SavedConnection(name: "Fake", route: .address(host: "127.0.0.1", port: port.rawValue), code: agent.code.formatted)
         connection.quality = .highPerformance
-        model.save(connection)
+        model.store.save(connection)
         model.connect(to: connection)
         try await eventually { agent.received.contains(.quality(.highPerformance)) }
         model.quality = .standard
         try await eventually { agent.received.contains(.quality(.standard)) }
-        #expect(model.connections.first?.quality == .standard)
+        #expect(model.store.connections.first?.quality == .standard)
         // Connecting to another Mac leaves this one's as it is.
         model.connect(to: SavedConnection(name: "Other", route: .address(host: "127.0.0.1", port: 1), code: agent.code.formatted, quality: .highPerformance))
-        #expect(model.connections.first?.quality == .standard && model.quality == .highPerformance)
+        #expect(model.store.connections.first?.quality == .standard && model.quality == .highPerformance)
     }
 
     @Test func droppedFilesAreSentBeforeTheDrop() async throws {
@@ -611,19 +675,140 @@ struct ClientTests {
 }
 
 @Suite(.serialized, .timeLimit(.minutes(1)))
+struct SeveralMacsTests {
+    private let one = FakeAgent(), other = FakeAgent()
+    private let macs: Macs
+    private let pasteboard = NSPasteboard.withUniqueName()
+
+    init() {
+        let pasteboard = pasteboard
+        macs = Macs(store: ConnectionStore(file: temporaryFile())) { Clipboard(pasteboard: pasteboard) }
+    }
+
+    private func finish() {
+        macs.disconnectAll()
+        one.stop()
+        other.stop()
+    }
+
+    /// The same window ID on both, as real Macs may have.
+    private func connect(_ agent: FakeAgent, _ name: String) async throws -> ClientModel {
+        _ = NSApplication.shared
+        let port = try await agent.start()
+        let connection = SavedConnection(name: name, route: .address(host: "127.0.0.1", port: port.rawValue), code: agent.code.formatted, color: macs.store.unusedColor)
+        macs.store.save(connection)
+        macs.connect(to: connection)
+        let model = try #require(macs.session(for: connection))
+        try await eventually { agent.peer != nil && model.isConnected }
+        let window = RemoteWindow(id: 1, app: "Safari", title: name, frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        agent.peer?.send(.windows([window]))
+        try await eventually { model.windows == [window] }
+        model.toggle(window)
+        return model
+    }
+
+    @Test func staysConnectedToBoth() async throws {
+        defer { finish() }
+        let first = try await connect(one, "One"), second = try await connect(other, "Other")
+        #expect(macs.connected.count == 2 && macs.shown === second)
+        #expect(first.floating == [1] && second.floating == [1])
+        #expect(first.color != second.color)
+        // Goes there instead of connecting again.
+        macs.connect(to: try #require(macs.store.connections.first))
+        #expect(macs.connected.count == 2 && macs.shown === first)
+        // Only what can be seen gets pictures.
+        macs.isListVisible = true
+        #expect(first.isListVisible && !second.isListVisible)
+        macs.show(second)
+        #expect(!first.isListVisible && second.isListVisible)
+        second.disconnect()
+        #expect(macs.shown === first && first.isListVisible && first.floating == [1])
+    }
+
+    @Test func foldsAMacAwayAndRemembersIt() async throws {
+        defer { finish() }
+        let first = try await connect(one, "One"), second = try await connect(other, "Other")
+        first.listedApp = "Safari"
+        first.isExpanded = false
+        #expect(first.listedApp == nil && second.isExpanded)
+        #expect(macs.store.connections.map(\.isCollapsed) == [true, nil])
+        // The editor doesn't show it, and mustn't lose it.
+        #expect(ConnectionDraft(macs.store.connections[0]).connection?.isCollapsed == true)
+        first.isExpanded = true
+        #expect(macs.store.connections[0].isCollapsed == false)
+    }
+
+    @Test func oneFailingLeavesTheOther() async throws {
+        defer { finish() }
+        let first = try await connect(one, "One"), second = try await connect(other, "Other")
+        other.peer?.close()
+        try await eventually { second.phase == .disconnected }
+        #expect(macs.errorMessage?.contains("Other") == true)
+        #expect(macs.connected.count == 1 && macs.shown === first && first.controllers[1] != nil)
+        macs.errorMessage = nil
+        #expect(macs.errorMessage == nil)
+    }
+
+    @Test func oneWindowHasTheKeyboardAndTheClipboardReachesBoth() async throws {
+        defer { finish() }
+        let first = try await connect(one, "One"), second = try await connect(other, "Other")
+        func focus(_ model: ClientModel) { model.controllers[1]?.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification)) }
+        func got(_ agent: FakeAgent, _ text: String) -> Bool { agent.received.contains(.clipboard(ClipboardContent(text: text))) }
+        pasteboard.clearContents()
+        pasteboard.setString("copied", forType: .string)
+        focus(first)
+        #expect(first.hasFocusedWindow && !second.hasFocusedWindow && macs.target === first)
+        focus(second)
+        #expect(!first.hasFocusedWindow && second.hasFocusedWindow && macs.target === second)
+        try await eventually { got(one, "copied") && got(other, "copied") }
+        // Copied on one, pasted on the other.
+        other.peer?.send(.clipboard(ClipboardContent(text: "from the other")))
+        try await eventually { pasteboard.string(forType: .string) == "from the other" }
+        focus(first)
+        try await eventually { got(one, "from the other") }
+        #expect(!got(other, "from the other"))
+        // Closing one Mac leaves the other's window its keyboard.
+        second.disconnect()
+        #expect(first.hasFocusedWindow)
+    }
+}
+
+@Suite(.serialized, .timeLimit(.minutes(1)))
 struct ConnectionListTests {
     @Test func listIsSavedEditedAndDeleted() {
         let file = temporaryFile()
-        let model = ClientModel(file: file)
-        var office = SavedConnection(name: "Office", route: .ssh(destination: "me@office", port: 2222), code: "A")
-        model.save(office)
-        model.save(SavedConnection(name: "Lab", route: .address(host: "10.0.0.5", port: 47800), code: "B"))
+        let store = ConnectionStore(file: file)
+        var office = SavedConnection(name: "Office", route: .ssh(destination: "me@office", port: 2222), code: "A", color: .red)
+        store.save(office)
+        store.save(SavedConnection(name: "Lab", route: .address(host: "10.0.0.5", port: 47800), code: "B", color: .blue))
         office.name = "Office Mac"
-        model.save(office)
-        #expect(ClientModel(file: file).connections.map(\.name) == ["Office Mac", "Lab"])
-        #expect(ClientModel(file: file).connections.first == office)
-        model.delete(office)
-        #expect(ClientModel(file: file).connections.map(\.name) == ["Lab"])
+        store.save(office)
+        #expect(ConnectionStore(file: file).connections.map(\.name) == ["Office Mac", "Lab"])
+        #expect(ConnectionStore(file: file).connections.first == office)
+        store.delete(office)
+        #expect(ConnectionStore(file: file).connections.map(\.name) == ["Lab"])
+    }
+
+    @Test func newAndOlderConnectionsGetDifferentColors() throws {
+        let file = temporaryFile()
+        try file.save((1...3).map { SavedConnection(name: "\($0)", route: .address(host: "10.0.0.\($0)", port: 47800), code: "A", color: $0 == 1 ? .orange : nil) })
+        let store = ConnectionStore(file: file)
+        #expect(store.connections.map(\.color) == [.orange, .blue, .purple])
+        #expect(store.unusedColor == .green)
+        #expect(ConnectionDraft(store.connections[0]).color == .orange)
+        // Once all are taken, the first one again.
+        for color in ConnectionColor.allCases.dropFirst(3) { store.save(SavedConnection(name: "", route: .address(host: "a", port: 1), code: "", color: color)) }
+        #expect(store.unusedColor == .blue)
+    }
+
+    @Test func badgesTravelAsText() {
+        for color in ConnectionColor.allCases {
+            for isLocked in [false, true] {
+                let badge = DockIcons.Badge(color: color, isLocked: isLocked)
+                #expect(DockIcons.Badge(line: badge.line) == badge)
+            }
+        }
+        #expect(DockIcons.Badge(line: "lock") == nil && DockIcons.Badge(line: "") == nil)
     }
 
     /// Lists from before there was a choice.
@@ -684,7 +869,7 @@ struct ConnectionListTests {
         let environment = ProcessInfo.processInfo.environment
         let name = try #require(environment["DRIFTPANES_CONNECT"])
         let model = ClientModel(clipboard: Clipboard(pasteboard: .withUniqueName()))
-        var connection = try #require(model.connections.first { $0.name == name })
+        var connection = try #require(model.store.connections.first { $0.name == name })
         if case .ssh(let destination, let port, _) = connection.route, let agentPort = environment["DRIFTPANES_AGENT_PORT"].flatMap({ UInt16($0) }) {
             connection.route = .ssh(destination: destination, port: port, agentPort: agentPort)
         }
@@ -697,6 +882,22 @@ struct ConnectionListTests {
         model.disconnect()
     }
 
+    /// Opt-in: connects to all saved connections named in DRIFTPANES_CONNECT_ALL, separated by commas, at the same time.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DRIFTPANES_CONNECT_ALL"] != nil))
+    func connectsToSeveralRealAgents() async throws {
+        let names = try #require(ProcessInfo.processInfo.environment["DRIFTPANES_CONNECT_ALL"]).split(separator: ",").map(String.init)
+        let macs = Macs { Clipboard(pasteboard: .withUniqueName()) }
+        defer { macs.disconnectAll() }
+        for name in names { macs.connect(to: try #require(macs.store.connections.first { $0.name == name })) }
+        for _ in 0..<400 where macs.connected.count < names.count || macs.connected.contains(where: \.windows.isEmpty) { try await Task.sleep(for: .milliseconds(100)) }
+        try await Task.sleep(for: .seconds(8))
+        for mac in macs.connected {
+            print("LIVE \(mac.name) color=\(mac.color) windows=\(mac.windows.count) icons=\(mac.icons.count) control=\(mac.status?.canControl == true) locked=\(mac.lock != nil) direct=\(mac.isDirect)")
+        }
+        print("LIVE error=\(macs.errorMessage ?? "none")")
+        #expect(macs.connected.count == names.count)
+    }
+
     @Test(arguments: [("WhatsApp", "WhatsApp"), ("\u{200E}WhatsApp", "WhatsApp"), ("../../x", "x"), ("../..", "Remote App"), ("", "Remote App")])
     func dockIconNamesStayInTheirFolder(app: String, name: String) {
         #expect(DockIcons.fileName(for: app) == name)
@@ -707,7 +908,8 @@ struct ConnectionListTests {
     func dockIconReportsClicksAndLeaves() async throws {
         let dockPID = try #require(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first).processIdentifier
         var clicked: [String] = [], quit: [String] = []
-        let dock = DockIcons(executable: URL(filePath: ProcessInfo.processInfo.environment["DRIFTPANES_DOCK"]!)) { clicked.append($0) } onQuit: { quit.append($0) } onStop: { _ in }
+        let mac = UUID()
+        let dock = DockIcons(executable: URL(filePath: ProcessInfo.processInfo.environment["DRIFTPANES_DOCK"]!)) { clicked.append($0.app) } onQuit: { quit.append($0.app) } onStop: { _ in }
         func item() -> AXUIElement? {
             func children(_ element: AXUIElement) -> [AXUIElement] {
                 var value: CFTypeRef?
@@ -720,7 +922,8 @@ struct ConnectionListTests {
                 return title as? String == "Driftpanes Dock Test"
             }
         }
-        dock.show(["Driftpanes Dock Test": NSWorkspace.shared.icon(forFile: "/System/Applications/Notes.app")])
+        dock.show([DockIcons.Key(mac: mac, app: "Driftpanes Dock Test"): DockIcons.Icon(
+            picture: NSWorkspace.shared.icon(forFile: "/System/Applications/Notes.app"), badge: DockIcons.Badge(color: .orange), mac: "Test")])
         try await eventually { item() != nil }
         try await Task.sleep(for: .milliseconds(1500))
         #expect(clicked.isEmpty)
@@ -742,7 +945,7 @@ struct ConnectionListTests {
         _ = NSApplication.shared
         let environment = ProcessInfo.processInfo.environment
         let title = try #require(environment["DRIFTPANES_TYPE_INTO"])
-        var connection = try #require(ClientModel().connections.first { $0.name == environment["DRIFTPANES_CONNECT"] })
+        var connection = try #require(ConnectionStore().connections.first { $0.name == environment["DRIFTPANES_CONNECT"] })
         if case .ssh(let destination, let port, _) = connection.route {
             connection.route = .ssh(destination: destination, port: port, agentPort: environment["DRIFTPANES_AGENT_PORT"].flatMap { UInt16($0) })
         }
@@ -780,7 +983,7 @@ struct ConnectionListTests {
 
     /// The real `ssh`, against a port where nothing listens.
     @Test func reportsWhySSHFailed() async throws {
-        let model = ClientModel(file: temporaryFile())
+        let model = ClientModel(store: ConnectionStore(file: temporaryFile()))
         model.connect(to: SavedConnection(name: "Nowhere", route: .ssh(destination: "127.0.0.1", port: 1), code: PairingCode.random().value))
         try await eventually { model.errorMessage != nil }
         #expect(model.errorMessage?.contains("Connection refused") == true)
@@ -813,7 +1016,7 @@ struct ConnectionListTests {
         """.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
 
-        let model = ClientModel(file: temporaryFile(), sshExecutable: script)
+        let model = ClientModel(store: ConnectionStore(file: temporaryFile()), sshExecutable: script)
         model.connect(to: SavedConnection(name: "Tunnel", route: .ssh(destination: "office", port: nil), code: agent.code.value))
         try await eventually { model.phase == .connected("Tunnel") }
         let pid = try #require(pid_t(String(contentsOf: folder.appending(path: "pid"), encoding: .utf8)))
@@ -882,5 +1085,70 @@ struct MenuMirrorTests {
     @Test func guessesTheNearestSideWhenTheDockHides() {
         let place = DockPlace(pointer: CGPoint(x: 700, y: 25), screen: screen, usable: CGRect(x: 0, y: 0, width: 1600, height: 970))
         #expect(place.edge == .maxY && place.point == CGPoint(x: 700, y: 70))
+    }
+}
+
+/// Runs the real script on this Mac, in a folder of its own and with stand-ins for `open`, `pgrep` and `codesign`: it never
+/// touches an installed agent.
+struct AgentInstallerTests {
+    private let home = URL.temporaryDirectory.appending(path: UUID().uuidString)
+
+    private func write(_ text: String, to path: String) throws {
+        let file = home.appending(path: path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+    }
+
+    private func install(opens: Bool = true) async throws -> PairingCode {
+        try write("#!/bin/sh\nexport HOME=\"\(home.path)\" PATH=\"\(home.path)/bin:$PATH\"\nfor last; do :; done\nexec /bin/zsh -c \"$last\"\n", to: "ssh")
+        try write("#!/bin/sh\n\(opens ? "touch \"$HOME/opened\"" : "exit 1")\n", to: "bin/open")
+        try write("#!/bin/sh\n[ -e \"$HOME/opened\" ] && echo 999999\n", to: "bin/pgrep")
+        try write("#!/bin/sh\nfor last; do :; done\n[ -d \"$last\" ]\n", to: "bin/codesign")
+        try write("\"\(PairingCode("ABCDEFGHJKLMNPQRSTUV")?.value ?? PairingCode.random().value)\"", to: "Library/Application Support/Driftpane/agent-code.json")
+        try write("new", to: "zip/Driftpanes Agent.app/version")
+        let zip = home.appending(path: "agent.zip")
+        let ditto = try Process.run(URL(filePath: "/usr/bin/ditto"), arguments: ["-ck", home.appending(path: "zip").path, zip.path])
+        ditto.waitUntilExit()
+        return try await AgentInstaller.install(zip, on: "somewhere", port: nil, sshExecutable: home.appending(path: "ssh"))
+    }
+
+    private var installed: String? { try? String(contentsOf: home.appending(path: "Applications/Driftpanes Agent.app/version"), encoding: .utf8) }
+
+    @Test func installsAndReadsTheCode() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        try write("old", to: "Applications/Driftpanes Agent.app/version")
+        let code = try await install()
+        let saved = try JSONDecoder().decode(String.self, from: Data(contentsOf: home.appending(path: "Library/Application Support/Driftpane/agent-code.json")))
+        #expect(code.value == saved)
+        #expect(installed == "new")
+        // Nothing is left behind.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: home.appending(path: "Applications").path) == ["Driftpanes Agent.app"])
+    }
+
+    @Test func saysWhenItCouldNotBeOpened() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        await #expect { try await install(opens: false) } throws: { $0.localizedDescription.contains("logged in on that Mac's screen") }
+    }
+
+    /// Opt-in: installs the zip in DRIFTPANES_AGENT on the saved SSH connection named in DRIFTPANES_INSTALL. Never shows the code.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DRIFTPANES_INSTALL"] != nil))
+    func installsOnARealMac() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let connection = try #require(ConnectionStore().connections.first { $0.name == environment["DRIFTPANES_INSTALL"] })
+        guard case .ssh(let destination, let port, _) = connection.route else {
+            Issue.record("Not an SSH connection")
+            return
+        }
+        let code = try await AgentInstaller.install(URL(filePath: try #require(environment["DRIFTPANES_AGENT"])), on: destination, port: port)
+        let isSaved = code.value == PairingCode(connection.code)?.value
+        #expect(isSaved, "The agent there has another pairing code than the saved connection")
+    }
+
+    @Test func refusesOptionsAsDestination() async {
+        await #expect(throws: SSHTunnel.Failure.self) {
+            try await AgentInstaller.install(URL(filePath: "/dev/null"), on: "-oProxyCommand=true", port: nil, sshExecutable: URL(filePath: "/usr/bin/false"))
+        }
+        #expect(!AgentInstaller.script.contains("'"))
     }
 }

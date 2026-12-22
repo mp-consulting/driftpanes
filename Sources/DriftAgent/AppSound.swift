@@ -55,7 +55,7 @@ final class AppSound {
     private nonisolated static func sender(to peer: PeerConnection, encoder: SoundEncoder, counts: OSAllocatedUnfairLock<Counts>) -> AudioDeviceIOBlock {
         { _, input, _, _, _ in
             guard input.pointee.mNumberBuffers > 0 else { return }
-            guard peer.unsentBytes < Backlog.sound else { return counts.withLock { $0.late += 1 } }
+            guard peer.takesSound else { return counts.withLock { $0.late += 1 } }
             // One buffer with both channels: what a stereo mixdown is.
             if let sounds = encoder.encode(UnsafeBufferPointer<Float>(input.pointee.mBuffers)) {
                 for sound in sounds { peer.send(.sound(sound)) }

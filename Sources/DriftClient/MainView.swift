@@ -2,22 +2,28 @@ import DriftCore
 import SwiftUI
 
 struct MainView: View {
-    @Bindable var model: ClientModel
+    @Bindable var macs: Macs
+    var updater = Updater()
 
-    private var isConnected: Bool { if case .connected = model.phase { true } else { false } }
+    private var hasWindows: Bool { !macs.isChoosing && !macs.connected.isEmpty }
 
     var body: some View {
         Group {
-            switch model.phase {
-            case .disconnected: ConnectionListView(model: model)
-            case .connecting(let name): ConnectingView(name: name) { model.disconnect() }
-            case .connected(let name): WindowListView(model: model, name: name)
+            if macs.isChoosing || macs.active.isEmpty {
+                VStack(spacing: 0) {
+                    UpdateBanner(updater: updater)
+                    ConnectionListView(macs: macs)
+                }
+            } else if hasWindows {
+                WindowListView(macs: macs, updater: updater)
+            } else if let model = macs.shown {
+                ConnectingView(name: model.name) { model.disconnect() }
             }
         }
-        .frame(minWidth: isConnected ? 680 : 440, maxWidth: .infinity, minHeight: 420, maxHeight: .infinity)
-        .alert("Driftpanes", isPresented: Binding { model.errorMessage != nil } set: { if !$0 { model.errorMessage = nil } }) {
+        .frame(minWidth: hasWindows ? 680 : 440, maxWidth: .infinity, minHeight: 420, maxHeight: .infinity)
+        .alert("Driftpanes", isPresented: Binding { macs.errorMessage != nil } set: { if !$0 { macs.errorMessage = nil } }) {
         } message: {
-            Text(model.errorMessage ?? "")
+            Text(macs.errorMessage ?? "")
         }
     }
 }
@@ -45,79 +51,147 @@ private struct ConnectingView: View {
     }
 }
 
-/// The apps on the left, and the windows of the one picked next to them.
+/// The Macs with their apps on the left, and the windows of the one picked next to them.
 private struct WindowListView: View {
-    @Bindable var model: ClientModel
-    let name: String
+    let macs: Macs
+    let updater: Updater
 
     var body: some View {
         NavigationSplitView {
-            AppSidebar(model: model)
+            AppSidebar(macs: macs)
                 .listStyle(.sidebar)
+                .safeAreaInset(edge: .bottom, spacing: 0) { ConnectMenu(macs: macs) }
                 .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 320)
         } detail: {
-            WindowGridView(model: model, name: name)
+            if let model = macs.shown {
+                if model.isConnected {
+                    // Nothing of one Mac's list is left in the next one's.
+                    WindowGridView(model: model, updater: updater, name: model.name).id(ObjectIdentifier(model))
+                } else {
+                    ConnectingView(name: model.name) { model.disconnect() }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
         }
     }
 }
 
-struct AppSidebar: View {
-    @Bindable var model: ClientModel
+/// Adds a Mac to the connected ones.
+private struct ConnectMenu: View {
+    let macs: Macs
 
-    private enum Item: Hashable { case all, app(String) }
+    var body: some View {
+        let others = macs.store.connections.filter { macs.session(for: $0) == nil }
+        Menu {
+            ForEach(others) { connection in Button(connection.name) { macs.connect(to: connection) } }
+            if !others.isEmpty { Divider() }
+            Button("Connections…") { macs.isChoosing = true }
+        } label: {
+            Label("Connect a Mac", systemImage: "plus")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .foregroundStyle(.secondary)
+        .help("Connect another Mac, or change the connections")
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+}
+
+struct AppSidebar: View {
+    let macs: Macs
+
+    private enum Item: Hashable { case all(UUID), app(UUID, String) }
 
     private var selection: Binding<Item?> {
-        Binding { model.listedApp.map(Item.app) ?? .all } set: { item in
+        Binding {
+            guard let shown = macs.shown, let id = shown.id else { return nil }
+            return shown.listedApp.map { .app(id, $0) } ?? .all(id)
+        } set: { item in
+            let id: UUID, app: String?
             switch item {
-            case .all: model.listedApp = nil
-            case .app(let app): model.listedApp = app
+            case .all(let mac): (id, app) = (mac, nil)
+            case .app(let mac, let name): (id, app) = (mac, name)
             // A click below the last app.
-            case nil: break
+            case nil: return
             }
+            guard let model = macs.active.first(where: { $0.id == id }) else { return }
+            model.listedApp = app
+            macs.show(model)
         }
     }
 
     var body: some View {
-        let groups = model.groups
         List(selection: selection) {
-            row("All Windows", windows: model.overview(of: nil)) { Image(systemName: "macwindow.on.rectangle").foregroundStyle(.tint) }
-                .tag(Item.all)
-            ForEach(groups.filter(\.isScreen)) { group in
-                row(group.app, windows: group.windows) { Image(systemName: "display").foregroundStyle(.tint) }
-                    .tag(Item.app(group.app))
-            }
-            Section("Apps") {
-                ForEach(groups.filter { !$0.isScreen }) { group in
-                    row(group.app, windows: group.windows) {
-                        if let icon = model.icons[group.app] { Image(nsImage: icon).resizable() } else { Image(systemName: "app.dashed") }
+            ForEach(macs.active, id: \.id) { model in
+                if let id = model.id {
+                    if model.isConnected {
+                        DisclosureGroup(isExpanded: Binding { model.isExpanded } set: { model.isExpanded = $0 }) {
+                            ForEach(model.groups) { group in appRow(group, of: model).tag(Item.app(id, group.app)) }
+                        } label: {
+                            macRow(model).tag(Item.all(id))
+                        }
+                    } else {
+                        macRow(model).tag(Item.all(id))
                     }
-                    .tag(Item.app(group.app))
                 }
             }
         }
     }
 
-    private func row(_ title: String, windows: [RemoteWindow], @ViewBuilder icon: () -> some View) -> some View {
-        let shown = windows.count { model.floating.contains($0.id) }
+    /// Stands for all windows of the Mac.
+    private func macRow(_ model: ClientModel) -> some View {
+        row(model.name, of: model, windows: model.isConnected ? model.overview(of: nil) : nil, state: model.lock == nil ? nil : "locked") {
+            ConnectionBadge(color: model.color, symbol: model.lock == nil ? "display" : "lock.fill", size: 22)
+        }
+        .fontWeight(.semibold)
+        .contextMenu {
+            if model.isConnected { Button(model.isExpanded ? "Collapse" : "Expand") { model.isExpanded.toggle() } }
+            Button("Disconnect") { model.disconnect() }
+        }
+    }
+
+    private func appRow(_ group: ClientModel.WindowGroup, of model: ClientModel) -> some View {
+        row(group.app, of: model, windows: group.windows) {
+            if group.isScreen {
+                Image(systemName: "display").foregroundStyle(.tint)
+            } else if let icon = model.icons[group.app] {
+                Image(nsImage: icon).resizable()
+            } else {
+                Image(systemName: "app.dashed")
+            }
+        }
+    }
+
+    /// Without windows it's still connecting.
+    private func row(_ title: String, of model: ClientModel, windows: [RemoteWindow]?, state: String? = nil, @ViewBuilder icon: () -> some View) -> some View {
+        let shown = windows?.count { model.floating.contains($0.id) } ?? 0
         return HStack(spacing: 8) {
             icon().frame(width: 24, height: 24).accessibilityHidden(true)
             Text(title).lineLimit(1)
             Spacer(minLength: 4)
-            Text(shown > 0 ? "\(shown) of \(windows.count)" : "\(windows.count)")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+            if let windows {
+                Text(shown > 0 ? "\(shown) of \(windows.count)" : "\(windows.count)")
+                    .font(.callout)
+                    .fontWeight(.regular)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            } else {
+                ProgressView().controlSize(.small)
+            }
         }
         .padding(.vertical, 2)
-        .help(title)
+        .help([title, state].compactMap(\.self).joined(separator: ", "))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-        .accessibilityValue("\(windows.count) windows, \(shown) shown here")
+        .accessibilityLabel([title, state].compactMap(\.self).joined(separator: ", "))
+        .accessibilityValue(windows.map { "\($0.count) windows, \(shown) shown here" } ?? "Connecting")
     }
 }
 
 private struct WindowGridView: View {
     @Bindable var model: ClientModel
+    let updater: Updater
     let name: String
     @State private var isLauncherShown = false
     @AppStorage("pictureWidth") private var pictureWidth = 176.0
@@ -136,10 +210,15 @@ private struct WindowGridView: View {
         guard let status = model.status else { return [] }
         var warnings: [String] = []
         if status.version != AgentStatus.currentVersion {
-            warnings.append("Driftpanes on this Mac and the agent on \(name) are different versions, so windows may stay empty. Install the same version on both.")
+            warnings.append("Driftpanes on this Mac and the agent on \(name) are different versions, so windows may stay empty. Install the same version on both: over SSH, edit the connection and choose Install or Update.")
         }
         if !status.canCapture { warnings.append("Allow Screen Recording in the agent's menu on \(name), then reopen the agent.") }
         if !status.canControl { warnings.append("Give the agent full Accessibility access from its menu on \(name) to use mouse and keyboard.") }
+        switch model.curtainEnd {
+        case .escape: warnings.append("Someone at \(name) pressed Esc, so its screen is visible again.")
+        case .notAllowed: warnings.append("The screen of \(name) can't be black: the agent needs full Accessibility access to notice Esc.")
+        case nil: break
+        }
         return warnings
     }
 
@@ -147,13 +226,14 @@ private struct WindowGridView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 ForEach(warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle") }
+                if let lock = model.lock { LockBanner(lock: lock) { model.unlock() }.id(ObjectIdentifier(lock)) }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: pictureWidth, maximum: pictureWidth), spacing: 16, alignment: .top)],
                           alignment: .leading, spacing: 12) {
                     ForEach(groups) { group in
                         Section {
                             ForEach(group.windows) { window in
                                 WindowCard(window: window, picture: model.thumbnails[window.id],
-                                           isFloating: model.floating.contains(window.id), width: pictureWidth) { model.toggle(window) }
+                                           isFloating: model.floating.contains(window.id), isLocked: model.lock != nil && !window.isScreen, width: pictureWidth) { model.toggle(window) }
                             }
                         } header: {
                             if model.listedApp == nil { groupHeader(group) } else { appHeader(group) }
@@ -166,7 +246,10 @@ private struct WindowGridView: View {
         // Another app starts at its top.
         .id(model.listedApp)
         .safeAreaInset(edge: .top, spacing: 0) {
-            if !model.windows.isEmpty { header }
+            VStack(spacing: 0) {
+                UpdateBanner(updater: updater)
+                if !model.windows.isEmpty { header }
+            }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack {
@@ -174,18 +257,23 @@ private struct WindowGridView: View {
                     if model.isStalled {
                         Label("Waiting for \(name)…", systemImage: "wifi.exclamationmark")
                     } else {
-                        Text("Connected to \(name)")
+                        Text(model.isDirect ? "Connected to \(name) · Direct" : "Connected to \(name)")
                     }
                     Text(name).truncationMode(.middle)
                 }
                 .lineLimit(1)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .help(model.isStalled ? "Nothing arrives from \(name) at the moment. The windows show their last picture." : "Connected to \(name)")
+                .help(model.isStalled ? "Nothing arrives from \(name) at the moment. The windows show their last picture."
+                    : model.isDirect ? "Video and sound come straight from \(name): \(model.directSummary)" : "Connected to \(name)")
                 Toggle("Sound", systemImage: model.hearsApps ? "speaker.wave.2.fill" : "speaker.slash.fill", isOn: $model.hearsApps)
                     .toggleStyle(.button)
                     .labelStyle(.iconOnly)
                     .help(model.hearsApps ? "Mute the apps on \(name)" : "Hear the apps shown here")
+                Toggle("Black Screen", systemImage: model.hidesScreen ? "eye.slash.fill" : "eye", isOn: $model.hidesScreen)
+                    .toggleStyle(.button)
+                    .labelStyle(.iconOnly)
+                    .help(model.hidesScreen ? "The screen of \(name) is black. Esc there ends it. Click to show it again." : "Make the screen of \(name) black while you use it")
                 Menu("Performance", systemImage: model.quality == .standard ? "gauge.with.dots.needle.33percent" : "gauge.with.dots.needle.67percent") {
                     Picker("Performance", selection: $model.quality) {
                         ForEach(StreamQuality.allCases, id: \.self) { Text($0.title) }
@@ -203,7 +291,7 @@ private struct WindowGridView: View {
                 Button("Open App…") { isLauncherShown = true }
                     .popover(isPresented: $isLauncherShown, arrowEdge: .top) { LauncherView(model: model) }
                     .fixedSize()
-                Button("Disconnect") { model.disconnect() }.fixedSize()
+                Button(role: .destructive) { model.disconnect() } label: { Text("Disconnect").foregroundStyle(.red) }.fixedSize()
             }
             .padding()
             .background(.bar)
@@ -287,10 +375,33 @@ private struct WindowGridView: View {
 }
 
 /// One remote window as it looks right now. A click floats it or puts it away.
+private struct LockBanner: View {
+    let lock: RemoteLock
+    let openScreen: () -> Void
+    @State private var isAsking = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "lock.fill").font(.title2).foregroundStyle(.secondary).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(lock.name) is locked").font(.headline)
+                Text((lock.sinceText.map { "\($0). " } ?? "") + "You can watch its windows, but not use them.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 12)
+            Button("Unlock…") { isAsking = true }.fixedSize()
+                .popover(isPresented: $isAsking, arrowEdge: .bottom) { UnlockForm(lock: lock, openScreen: openScreen).frame(width: 240).padding(16) }
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 10))
+    }
+}
+
 private struct WindowCard: View {
     let window: RemoteWindow
     let picture: NSImage?
     let isFloating: Bool
+    let isLocked: Bool
     let width: CGFloat
     let toggle: () -> Void
 
@@ -309,7 +420,7 @@ private struct WindowCard: View {
         .buttonStyle(.plain)
         .help(title)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(title), \(window.app)")
+        .accessibilityLabel("\(title), \(window.app)\(isLocked ? ", locked" : "")")
         .accessibilityAddTraits(isFloating ? [.isButton, .isToggle, .isSelected] : [.isButton, .isToggle])
         .accessibilityAction(.default, toggle)
     }
@@ -325,6 +436,7 @@ private struct WindowCard: View {
             }
         }
         .clipShape(.rect(cornerRadius: 6))
+        .overlay(alignment: .bottomLeading) { if isLocked { LockBadge() } }
         .overlay {
             RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(isFloating ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary.opacity(0.15)), lineWidth: isFloating ? 3 : 1)

@@ -2,23 +2,30 @@ import AppKit
 import DriftCore
 import Network
 import Observation
+import os
 
+/// One connected Mac: its windows, and what goes to and from it. `Macs` has all of them.
 @Observable
 final class ClientModel {
     enum Phase: Equatable { case disconnected, connecting(String), connected(String) }
 
-    private(set) var phase = Phase.disconnected
-    private(set) var connections: [SavedConnection]
-    /// Names of the agents on this network. Settable for screenshots.
-    var agents: [String] = []
+    private(set) var phase = Phase.disconnected { didSet { if phase != oldValue { onPhaseChange?() } } }
+    let store: ConnectionStore
     private(set) var status: AgentStatus?
+    /// There while the other Mac is locked.
+    private(set) var lock: RemoteLock?
+    @ObservationIgnored private var unlockedFrom: UInt32?
     private(set) var windows: [RemoteWindow] = []
     private(set) var floating: Set<UInt32> = []
     /// Nothing has arrived from the other Mac for a while, so what the windows show may be old.
     private(set) var isStalled = false
+    /// Video and sound come straight from the other Mac, not through a tunnel.
+    private(set) var isDirect = false
+    private(set) var directSummary = ""
     /// Tests shorten it.
     @ObservationIgnored var stallTime = Duration.seconds(3)
     @ObservationIgnored private var pulse: Task<Void, Never>?
+    @ObservationIgnored private let log = Logger(subsystem: "com.mpconsulting.Driftpane", category: "connection")
     /// By app name.
     private(set) var icons: [String: NSImage] = [:]
     private(set) var thumbnails: [UInt32: NSImage] = [:]
@@ -51,85 +58,94 @@ final class ClientModel {
         peer?.send(.watchThumbnails(width: width, app: isOverviewShown ? overviewApp : listedApp))
     }
 
-    private static let hearsAppsKey = "hearsApps"
-    /// Plays the sound of the apps with a floating window.
-    var hearsApps = UserDefaults.standard.object(forKey: hearsAppsKey) as? Bool ?? true {
-        didSet {
-            UserDefaults.standard.set(hearsApps, forKey: Self.hearsAppsKey)
-            peer?.send(.streamSound(hearsApps))
-            if !hearsApps { sound.stop() }
+    /// Plays the sound of the apps with a floating window. Kept for the next time.
+    var hearsApps: Bool {
+        get { current?.hearsApps ?? UserDefaults.standard.object(forKey: "hearsApps") as? Bool ?? true }
+        set {
+            guard newValue != hearsApps else { return }
+            change { $0.hearsApps = newValue }
+            peer?.send(.streamSound(newValue))
+            if !newValue { sound.stop() }
         }
     }
 
     var errorMessage: String?
 
-    @ObservationIgnored var menus: MenuMirror? { didSet { connectMenus() } }
-    @ObservationIgnored var dock: DockIcons?
+    @ObservationIgnored var menus: MenuMirror?
+    @ObservationIgnored var onPhaseChange: (() -> Void)?
+    /// `dockIcons`, their color or the lock changed.
+    @ObservationIgnored var onDockChange: (() -> Void)?
+    /// One of its windows got the keyboard.
+    @ObservationIgnored var onFocus: (() -> Void)?
     @ObservationIgnored let files = FileTransfers()
     @ObservationIgnored private lazy var sound = SoundPlayer()
     /// Tests listen here instead of making noise.
     @ObservationIgnored lazy var playSound: (Sound) -> Void = { [weak self] in self?.sound.play($0) }
-    @ObservationIgnored private let file: SecretFile<[SavedConnection]>
     @ObservationIgnored private let sshExecutable: URL
     @ObservationIgnored private var tunnel: SSHTunnel?
     @ObservationIgnored lazy var screenSharing = ScreenSharing(sshExecutable: sshExecutable)
     private var current: SavedConnection?
-    /// Of the connected Mac. Takes effect at once and is kept for the next time.
+    var id: UUID? { current?.id }
+    var name: String { current?.name ?? "" }
+    var isConnected: Bool { if case .connected = phase { true } else { false } }
+    /// Follows the editor, also while connected.
+    var color: ConnectionColor { store.connections.first { $0.id == id }?.color ?? current?.color ?? .blue }
+
+    /// For this connection and for the next time.
+    private func change(_ change: (inout SavedConnection) -> Void) {
+        guard let id else { return }
+        if current != nil { change(&current!) }
+        if var saved = store.connections.first(where: { $0.id == id }) {
+            change(&saved)
+            store.save(saved)
+        }
+    }
+
+    /// Whether the window list shows its apps. Folding them away selects the Mac, or the selection would be out of sight.
+    var isExpanded: Bool {
+        get { current?.isCollapsed != true }
+        set {
+            guard newValue != isExpanded else { return }
+            change { $0.isCollapsed = !newValue }
+            if !newValue { listedApp = nil }
+        }
+    }
+
+    /// Takes effect at once and is kept for the next time.
     var quality: StreamQuality {
         get { current?.quality ?? .standard }
         set {
-            guard newValue != quality, let id = current?.id else { return }
-            current?.quality = newValue
+            guard newValue != quality else { return }
+            change { $0.quality = newValue }
             peer?.send(.quality(newValue))
-            if var saved = connections.first(where: { $0.id == id }) {
-                saved.quality = newValue
-                save(saved)
-            }
         }
     }
+    /// Whether the other Mac's own displays are black. Kept for the next time, too.
+    var hidesScreen: Bool {
+        get { current?.hidesScreen == true && curtainEnd == nil }
+        set {
+            guard newValue != hidesScreen else { return }
+            change { $0.hidesScreen = newValue }
+            curtainEnd = nil
+            peer?.send(.curtain(newValue))
+        }
+    }
+    /// Why it isn't black although it should be.
+    private(set) var curtainEnd: CurtainEnd?
     @ObservationIgnored private let clipboard: Clipboard
     @ObservationIgnored private(set) var focusedID: UInt32?
-    @ObservationIgnored private var browser: NWBrowser?
     @ObservationIgnored private var peer: PeerConnection?
     @ObservationIgnored private(set) var controllers: [UInt32: RemoteWindowController] = [:]
 
-    init(file: SecretFile<[SavedConnection]> = SecretFile(name: "connections"), clipboard: Clipboard = Clipboard(),
+    init(store: ConnectionStore = ConnectionStore(), clipboard: Clipboard = Clipboard(),
          sshExecutable: URL = URL(filePath: "/usr/bin/ssh")) {
-        self.file = file
+        self.store = store
         self.sshExecutable = sshExecutable
-        connections = file.load() ?? []
         self.clipboard = clipboard
         files.onProblem = { [weak self] problem in
             self?.errorMessage = problem
             NSSound.beep()
         }
-        browse()
-    }
-
-    // MARK: Connection list
-
-    /// Adds the connection, or replaces the one with the same ID.
-    func save(_ connection: SavedConnection) {
-        if let index = connections.firstIndex(where: { $0.id == connection.id }) {
-            connections[index] = connection
-        } else {
-            connections.append(connection)
-        }
-        storeConnections()
-    }
-
-    func delete(_ connection: SavedConnection) {
-        connections.removeAll { $0.id == connection.id }
-        storeConnections()
-    }
-
-    private func storeConnections() {
-        do { try file.save(connections) } catch { errorMessage = "Couldn't save the connection list: \(error.localizedDescription)" }
-    }
-
-    /// Agents on this network that aren't in the list yet.
-    var newAgents: [String] {
-        agents.filter { name in !connections.contains { $0.route == .network(serviceName: name) } }
     }
 
     // MARK: Connecting
@@ -150,13 +166,17 @@ final class ClientModel {
 
     /// The connected Mac's whole screen, in Screen Sharing.
     func shareScreen() {
-        guard case .connected(let name) = phase, let current else { return }
-        let found = peer?.remoteEndpoint
+        guard case .connected(let name) = phase else { return }
         Task {
-            do { try await screenSharing.show(current, found: found) } catch {
+            do { try await openScreenSharing() } catch {
                 errorMessage = "Couldn't open Screen Sharing for \(name). \(error.localizedDescription)"
             }
         }
+    }
+
+    private func openScreenSharing() async throws {
+        guard let current else { return }
+        try await screenSharing.show(current, found: peer?.remoteEndpoint)
     }
 
     private func connectThroughSSH(_ connection: SavedConnection, destination: String, port: UInt16?, agentPort: UInt16) {
@@ -222,33 +242,24 @@ final class ClientModel {
         tunnel = nil
         controllers.values.forEach { $0.close() }
         controllers = [:]
-        focusedID = nil
-        menus?.restoreLocalMenus()
+        // The menus may belong to a window of another Mac.
+        if focusedID != nil { unfocus() }
         floating = []
         windows = []
         listedApp = nil
         pulse?.cancel()
         isStalled = false
-        updateDock()
+        isDirect = false
+        lock = nil
+        unlockedFrom = nil
+        curtainEnd = nil
+        onDockChange?()
         icons = [:]
         thumbnails = [:]
         apps = []
         appIcons = [:]
         status = nil
         phase = .disconnected
-    }
-
-    private func browse() {
-        let browser = NWBrowser(for: .bonjour(type: Service.bonjourType, domain: nil), using: .tcp)
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
-            let agents = results.compactMap { result -> String? in
-                guard case .service(let name, _, _, _) = result.endpoint else { return nil }
-                return name
-            }
-            Task { @MainActor in self?.agents = agents.sorted() }
-        }
-        browser.start(queue: .main)
-        self.browser = browser
     }
 
     // MARK: Receiving
@@ -262,7 +273,9 @@ final class ClientModel {
                 files.use(peer)
                 peer.send(.quality(quality))
                 peer.send(.streamSound(hearsApps))
+                if hidesScreen { peer.send(.curtain(true)) }
                 watchForStalls(peer)
+                peer.lookForDirectWay(usesInternet: isElsewhere(peer))
                 if isListVisible { watchThumbnails() }
             case .packet(.video(let frame)):
                 view(for: frame.windowID)?.show(frame)
@@ -286,6 +299,8 @@ final class ClientModel {
         switch message {
         case .status(let status):
             self.status = status
+            updateLock(status)
+            for (id, controller) in controllers { if let view = controller.view(for: id) { apply(status, to: view) } }
         case .windows(let windows):
             self.windows = windows
             // Its last window is gone.
@@ -297,7 +312,7 @@ final class ClientModel {
             }
         case .appIcon(let app, let png):
             icons[app] = NSImage(data: png)
-            updateDock()
+            onDockChange?()
         case .apps(let installed):
             apps = installed
         case .launcherIcon(let id, let png):
@@ -316,6 +331,13 @@ final class ClientModel {
             for (id, controller) in controllers { controller.updatePopups(popups.filter { $0.parentID == id }) }
         case .windowOpened(let id):
             if controllers[id] == nil, let window = windows.first(where: { $0.id == id }) { toggle(window) }
+        case .clicked(let id, let problem):
+            view(for: id)?.clickAnswered(problem)
+        case .unlockFailed(let problem):
+            lock?.failed(problem)
+        case .curtainEnded(let reason):
+            curtainEnd = reason
+            if reason == .escape { for (id, controller) in controllers { controller.view(for: id)?.tellUncovered() } }
         case .windowDragStarted(let id):
             controllers[id]?.startWindowDrag()
         case .windowZoomed(let id):
@@ -335,10 +357,58 @@ final class ClientModel {
             files.started(id, entries: entries)
         case .transferFinished(let id, let problem):
             files.finished(id, problem: problem)
-        case .takeFileDrag, .requestFile, .dropFiles, .dropDraggedFiles, .watchThumbnails, .quality, .startStream, .stopStream, .requestKeyframe, .focus, .resize, .resizing, .streamSound, .received, .ping, .pong, .requestApps, .openApp, .quitApp, .mouse, .scroll, .key, .releaseAllInput,
+        case .takeFileDrag, .requestFile, .dropFiles, .dropDraggedFiles, .watchThumbnails, .quality, .unlock, .curtain, .startStream, .stopStream, .requestKeyframe, .focus, .resize, .resizing, .streamSound, .received, .ping, .pong, .direct, .requestApps, .openApp, .quitApp, .mouse, .scroll, .key, .releaseAllInput,
              .requestMenu, .performMenuItem:
             break
         }
+    }
+
+    /// Whether the other Mac is on another network, as far as can be told. Through SSH it could be anywhere.
+    private func isElsewhere(_ peer: PeerConnection) -> Bool {
+        switch current?.route {
+        case .ssh: return true
+        case .address:
+            guard case .hostPort(.ipv4(let address), _) = peer.remoteEndpoint else { return false }
+            let bytes = [UInt8](address.rawValue)
+            return !(bytes[0] == 10 || bytes[0] == 127 || (bytes[0], bytes[1]) == (192, 168) || (bytes[0], bytes[1]) == (169, 254)
+                || bytes[0] == 172 && (16...31).contains(bytes[1]))
+        case .network, nil: return false
+        }
+    }
+
+    private func apply(_ status: AgentStatus, to view: RemoteView) {
+        view.expectsClickAnswers = (status.version ?? 0) >= 9
+        // A whole screen shows the lock screen itself.
+        view.lock = RemoteWindow.isScreen(view.windowID) ? nil : lock
+        view.onUnlock = { [weak self, id = view.windowID] in self?.unlock(from: id) }
+    }
+
+    private func updateLock(_ status: AgentStatus) {
+        let wasUnlocking = lock?.isInScreenSharing == true
+        if status.isLocked != true {
+            lock = nil
+            // Screen Sharing is in front, and the user wants to go on where they were.
+            if wasUnlocking {
+                NSApp.activate()
+                if let unlockedFrom { controllers[unlockedFrom]?.bringToFront() }
+            }
+            unlockedFrom = nil
+        } else if let lock {
+            if lock.since != status.lockedSince { lock.since = status.lockedSince }
+        } else {
+            lock = RemoteLock(name: name(for: status), since: status.lockedSince, user: status.user ?? "") { [weak self] in
+                self?.peer?.send(.unlock(user: $0, password: $1))
+            } openScreen: { [weak self] in try await self?.openScreenSharing() }
+        }
+        onDockChange?()
+    }
+
+    private func name(for status: AgentStatus) -> String { if case .connected(let name) = phase { name } else { status.name } }
+
+    /// Opens the lock screen, where the user types the password. `id` is the window to come back to.
+    func unlock(from id: UInt32? = nil) {
+        unlockedFrom = id
+        lock?.showScreen()
     }
 
     /// A window that doesn't change sends nothing, so its silence says nothing about the network.
@@ -351,6 +421,11 @@ final class ClientModel {
                 guard !Task.isCancelled, let self else { return }
                 let isStalled = peer.silence.map { $0 > stallTime } ?? false
                 if isStalled != self.isStalled { self.isStalled = isStalled }
+                if peer.isDirect != isDirect {
+                    isDirect.toggle()
+                    log.notice("Video and sound go \(self.isDirect ? "directly" : "through the main connection", privacy: .public)")
+                }
+                if let summary = peer.directSummary, summary != directSummary { directSummary = summary }
                 for (id, controller) in controllers { controller.view(for: id)?.isStalled = isStalled }
             }
         }
@@ -411,13 +486,14 @@ final class ClientModel {
                 self?.controllers[id] = nil
                 if self?.focusedID == id { self?.unfocus() }
                 self?.floating.remove(id)
-                self?.updateDock()
+                self?.onDockChange?()
                 self?.peer?.send(.stopStream(windowID: id))
             })
         controllers[id] = controller
+        if let status, let view = controller.view(for: id) { apply(status, to: view) }
         if let preview = thumbnails[id] { controller.view(for: id)?.showPreview(preview) }
         floating.insert(id)
-        updateDock()
+        onDockChange?()
         peer?.send(.startStream(windowID: id))
         return controller
     }
@@ -430,9 +506,8 @@ final class ClientModel {
         windows.filter { $0.app == app }.compactMap { controllers[$0.id] }
     }
 
-    private func updateDock() {
-        dock?.show(icons.filter { app, _ in windows.contains { $0.app == app && floating.contains($0.id) } })
-    }
+    /// Of the apps with a window here.
+    var dockIcons: [String: NSImage] { icons.filter { app, _ in windows.contains { $0.app == app && floating.contains($0.id) } } }
 
     /// Brings all of an app's windows forward, like a click on its Dock icon. Minimized ones only when there are no others.
     func activate(app: String) {
@@ -466,19 +541,22 @@ final class ClientModel {
         menus?.restoreLocalMenus()
     }
 
+    /// A window of another Mac has the keyboard, and takes care of the menus.
+    func loseFocus() { focusedID = nil }
+
     private func focused(_ id: UInt32) {
         focusedID = id
+        onFocus?()
         // The local clipboard is only sent when the user moves into a remote window.
         if let content = clipboard.newContent() { peer?.send(.clipboard(content)) }
         if RemoteWindow.isScreen(id) { menus?.showNone() } else { peer?.send(.requestMenu(windowID: id)) }
     }
 
-    private func connectMenus() {
-        menus?.onOpen = { [weak self] in
-            if let self, let focusedID, !RemoteWindow.isScreen(focusedID) { peer?.send(.requestMenu(windowID: focusedID)) }
-        }
-        menus?.onPick = { [weak self] path, title in
-            if let self, let focusedID { peer?.send(.performMenuItem(windowID: focusedID, path: path, title: title)) }
-        }
+    func refreshMenu() {
+        if let focusedID, !RemoteWindow.isScreen(focusedID) { peer?.send(.requestMenu(windowID: focusedID)) }
+    }
+
+    func pickMenuItem(_ path: [Int], title: String) {
+        if let focusedID { peer?.send(.performMenuItem(windowID: focusedID, path: path, title: title)) }
     }
 }

@@ -36,7 +36,13 @@ final class Session {
     private var zooming: CGWindowID?
     private var library = AppLibrary()
     private var quality = StreamQuality.standard
+    private var mediaWay = 0
     private var hearsApps = false
+    private lazy var curtain = Curtain { [weak self] in self?.curtainEnded(.escape) }
+    /// While the curtain is there, whole screens are captured without this app.
+    private var hidesOwnWindows = false
+    /// As of the last look, at most half a second ago.
+    private var isLocked = false
     /// An `AppSound`, which older systems don't have.
     private var sound: AnyObject?
     private var nextSoundCheck = ContinuousClock.now
@@ -62,6 +68,7 @@ final class Session {
                 files.lookForDrag()
                 if !streams.isEmpty { await trackPopups() }
                 followSound()
+                followMediaWay()
                 // Menus have to appear quickly, but only matter while something is floating.
                 try? await Task.sleep(for: .milliseconds(streams.isEmpty ? 250 : 40))
             }
@@ -77,8 +84,17 @@ final class Session {
         if #available(macOS 14.2, *) { (sound as? AppSound)?.stop() }
         sound = nil
         control.releaseAll()
+        curtain.hide()
         files.end()
         ProcessInfo.processInfo.endActivity(activity)
+    }
+
+    /// The last pictures may have been lost with the old way, and a window that doesn't change sends no others.
+    private func followMediaWay() {
+        guard peer.mediaWay != mediaWay else { return }
+        mediaWay = peer.mediaWay
+        log.notice("Video and sound go \(self.peer.isDirect ? "directly" : "through the main connection", privacy: .public)")
+        streams.values.forEach { $0.requestKeyframe() }
     }
 
     // MARK: Requests from the client
@@ -95,11 +111,23 @@ final class Session {
                     do { try await stream.use(quality, for: aim) } catch { log.error("Changing the quality failed: \(error)") }
                 }
             }
+        case .unlock(let user, let password):
+            await refresh()
+            // The lock screen asks on the main display.
+            guard let display = catalog.displays.first(where: { $0.displayID == CGMainDisplayID() }) else { return peer.send(.unlockFailed(.notFound)) }
+            if let problem = await control.unlock(user, with: password, on: display, without: hiddenFromScreens) { peer.send(.unlockFailed(problem)) }
+            await refresh()
+        case .curtain(let isOn): await setCurtain(isOn)
         case .startStream(let id): await startStream(id, isPopup: false)
         case .stopStream(let id): streams.removeValue(forKey: id)?.stop()
         case .requestKeyframe(let id): streams[id]?.requestKeyframe()
         case .focus(let id): if let window = target(id) { await control.focus(window) }
-        case .mouse(let input): await handle(input)
+        case .mouse(let input):
+            let problem = await handle(input)
+            if input.phase == .down { peer.send(.clicked(windowID: input.windowID, problem: problem)) }
+        // Nothing meant for a window may end up in the lock screen's password field.
+        case .scroll(let input) where isLocked && !RemoteWindow.isScreen(input.windowID): break
+        case .key(let input) where input.isDown && isLocked && !RemoteWindow.isScreen(input.windowID): break
         case .scroll(let input): if let window = target(input.windowID) { control.handle(input, in: window) }
         case .key(let input): if let window = target(input.windowID) { await control.handle(input, in: window) }
         case .releaseAllInput:
@@ -143,13 +171,39 @@ final class Session {
         case .dropDraggedFiles(let id, let windowID, let position): await files.dropDragged(id, on: target(windowID), at: position)
         case .takeFileDrag(let id): files.take(id)
         case .requestFile(let dragID, let index, let transferID): files.send(dragID: dragID, index: index, transferID: transferID)
-        case .received, .ping, .pong, .apps, .launcherIcon, .appFailed, .fileDragStarted, .filesDropped, .status, .windows, .appIcon, .thumbnail, .streamFailed, .videoFormat, .cornerRadius, .popups, .windowOpened, .windowDragStarted, .windowZoomed, .menu:
+        case .received, .ping, .pong, .direct, .apps, .launcherIcon, .appFailed, .fileDragStarted, .filesDropped, .status, .windows, .appIcon, .thumbnail, .streamFailed, .videoFormat, .cornerRadius, .popups, .windowOpened, .windowDragStarted, .windowZoomed, .menu, .clicked, .unlockFailed, .curtainEnded:
             break
         }
     }
 
-    private func handle(_ input: MouseInput) async {
-        guard let window = target(input.windowID) else { return }
+    private func setCurtain(_ isOn: Bool) async {
+        guard isOn != hidesOwnWindows else { return }
+        guard isOn else {
+            curtain.hide()
+            hidesOwnWindows = false
+            return await refresh()
+        }
+        // Whole screens leave it out before it's there, or the client would see black.
+        hidesOwnWindows = true
+        while isRefreshing, loop?.isCancelled == false { try? await Task.sleep(for: .milliseconds(20)) }
+        await refresh()
+        guard loop?.isCancelled == false else { return }
+        if !curtain.show() { curtainEnded(.notAllowed) }
+    }
+
+    private func curtainEnded(_ reason: CurtainEnd) {
+        hidesOwnWindows = false
+        peer.send(.curtainEnded(reason))
+        Task { await refresh() }
+    }
+
+    /// Returns why a press did nothing.
+    private func handle(_ input: MouseInput) async -> ClickProblem? {
+        if input.phase == .down { isLocked = Permissions.isLocked }
+        // A button that was already down still has to come up.
+        if isLocked, input.phase != .up, !RemoteWindow.isScreen(input.windowID) { return .locked }
+        guard let window = target(input.windowID) else { return .windowGone }
+        if input.phase == .down, !Permissions.canControl { return .notAllowed }
         if input.button == 0, input.phase == .down { files.mousePressed(in: window.id) }
         let before = window.screen == nil && !window.isPopup ? window.frame : nil
         defer {
@@ -168,6 +222,7 @@ final class Session {
                 if control.handOverDrag(of: window) { peer.send(.windowDragStarted(windowID: window.id)) }
             }
         }
+        return input.phase == .down ? control.pressProblem : nil
     }
 
     /// The tallest title bar with a toolbar in it.
@@ -252,7 +307,9 @@ final class Session {
     }
 
     private func refreshOnce() async {
-        let status = AgentStatus(name: name, canCapture: Permissions.canCapture, canControl: Permissions.canControl)
+        isLocked = Permissions.isLocked
+        let status = AgentStatus(name: name, canCapture: Permissions.canCapture, canControl: Permissions.canControl, isLocked: isLocked,
+                                 lockedSince: Permissions.lockedSince, user: Users.current)
         if status != sentStatus {
             sentStatus = status
             peer.send(.status(status))
@@ -384,7 +441,7 @@ final class Session {
         for window in listed.filter({ sentThumbnails[$0.id] == nil }) + listed.filter({ sentThumbnails[$0.id] != nil }) {
             // The floating windows' video matters more.
             guard !Task.isCancelled, peer.unsentBytes < Backlog.background else { return }
-            let taken = if let display = catalog.display(window.id) { await Thumbnail.capture(display, width: width) }
+            let taken = if let display = catalog.display(window.id) { await Thumbnail.capture(display, without: hiddenFromScreens, width: width) }
                 else if let source = catalog.all[window.id] { await Thumbnail.capture(source, width: width) }
                 else { Data?.none }
             guard let picture = taken, !Task.isCancelled, sentThumbnails[window.id] != picture else { continue }
@@ -454,8 +511,12 @@ final class Session {
 
     // MARK: Streams
 
+    private var hiddenFromScreens: [SCRunningApplication] {
+        hidesOwnWindows ? catalog.apps.filter { $0.processID == ProcessInfo.processInfo.processIdentifier } : []
+    }
+
     private func aim(_ id: CGWindowID, at frame: CGRect, withRoom: Bool = false) -> WindowStream.Aim {
-        if let display = catalog.display(id) { return WindowStream.Aim(area: display.frame, display: display) }
+        if let display = catalog.display(id) { return WindowStream.Aim(area: display.frame, display: display, hiddenApps: hiddenFromScreens) }
         let isPopup = popups.contains { $0.id == id }
         if !isPopup, catalog.all[id]?.isOnScreen == true, let display = catalog.displays.first(where: { $0.frame.contains(frame) }) {
             let room = CGRect(x: frame.minX, y: frame.minY, width: display.frame.maxX - frame.minX, height: display.frame.maxY - frame.minY)

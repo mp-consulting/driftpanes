@@ -47,6 +47,7 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
     private var sharpening: DispatchWorkItem?
     private var sharpeningsLeft = 0
     private var needsKeyframe = true
+    private var mediaWay = 0
     private var pixelsPerPoint = 1.0
     /// The size in pixels of pictures with room around the window.
     private var roomyPicture: (width: Int, height: Int)?
@@ -94,7 +95,7 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
     }
 
     private func filter(for aim: Aim) -> SCContentFilter {
-        guard let window else { return SCContentFilter(display: aim.display!, excludingWindows: []) }
+        guard let window else { return SCContentFilter(display: aim.display!, excludingApplications: aim.hiddenApps, exceptingWindows: []) }
         guard let display = aim.display else { return SCContentFilter(desktopIndependentWindow: window) }
         return SCContentFilter(display: display, excludingApplications: aim.hiddenApps, exceptingWindows: [window])
     }
@@ -249,7 +250,7 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
     /// The newest frame is kept and retried, because a window that stops moving sends no more frames.
     private func sendLatest() {
         guard let latest, !isLatestSent else { return }
-        guard peer.unsentBytes < quality.backlogLimit else {
+        guard peer.takesVideo(quality) else {
             guard !isRetryScheduled else { return }
             isRetryScheduled = true
             queue.asyncAfter(deadline: .now() + .milliseconds(15)) { [weak self] in
@@ -263,13 +264,14 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
             if encoder?.width != width || encoder?.height != height {
                 encoder?.finish()
                 encoder = try HEVCEncoder(width: width, height: height, quality: quality) { [peer, windowID, pixelsPerPoint] parameterSets, content, data in
-                    if let parameterSets {
-                        peer.send(.videoFormat(windowID: windowID, parameterSets: parameterSets, pixelsPerPoint: pixelsPerPoint))
-                    }
-                    peer.send(.video(VideoFrame(windowID: windowID, isKeyframe: parameterSets != nil, content: content, data: data)))
+                    let format = parameterSets.map { Packet.message(.videoFormat(windowID: windowID, parameterSets: $0, pixelsPerPoint: pixelsPerPoint)) }
+                    peer.sendMedia([format, .video(VideoFrame(windowID: windowID, isKeyframe: format != nil, content: content, data: data))].compactMap { $0 })
                 }
                 needsKeyframe = true
             }
+            // What is still under way the other way may arrive too late to build on.
+            let way = peer.mediaWay
+            if way != mediaWay { (mediaWay, needsKeyframe) = (way, true) }
             // A resent frame needs a fresh timestamp: the encoder wants them increasing.
             let time = CMClockGetTime(CMClockGetHostTimeClock())
             try encoder?.encode(latest, content: latestContent, at: time, forceKeyframe: needsKeyframe)

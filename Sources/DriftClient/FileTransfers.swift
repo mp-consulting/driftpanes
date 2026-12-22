@@ -28,7 +28,7 @@ final class FileTransfers {
 
     /// `progress` gets 0...1, and `nil` at the end.
     func upload(_ files: [URL], to windowID: UInt32, at position: CGPoint, progress: @escaping (Double?) -> Void) {
-        guard let peer else { return }
+        guard let peer else { return progress(nil) }
         let id = newID()
         uploads[id] = progress
         progress(0)
@@ -96,6 +96,14 @@ final class FileTransfers {
     }
 }
 
+extension DraggedFile {
+    /// The name comes from the other Mac and mustn't lead anywhere else.
+    var safeName: String {
+        let name = name.replacingOccurrences(of: "/", with: ":")
+        return ["", ".", ".."].contains(name) ? "File" : name
+    }
+}
+
 /// A file on the remote Mac, offered to whatever it's dropped on here. It is copied only then.
 final class RemoteFilePromise: NSObject, NSFilePromiseProviderDelegate {
     private let dragID: UInt32
@@ -125,9 +133,7 @@ final class RemoteFilePromise: NSObject, NSFilePromiseProviderDelegate {
     }
 
     func filePromiseProvider(_ provider: NSFilePromiseProvider, fileNameForType fileType: String) -> String {
-        // The name comes from the other Mac and mustn't lead anywhere else.
-        let name = file.name.replacingOccurrences(of: "/", with: ":")
-        return ["", ".", ".."].contains(name) ? "File" : name
+        file.safeName
     }
 
     func filePromiseProvider(_ provider: NSFilePromiseProvider, writePromiseTo url: URL) async throws {

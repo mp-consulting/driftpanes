@@ -9,7 +9,7 @@ an agent on the remote Mac and a client on the user's. `README.md` covers featur
 |---|---|
 | `DriftCore` | Shared: messages (`Message.swift`), framing (`Wire`), TLS and pairing (`Pairing`, `PeerConnection`), HEVC (`Video`), sound (`Sound`), clipboard, keyboard layouts, file transfers (`FileTransfer`), and the pure decisions (`Input`, `WindowRules`) |
 | `DriftAgent` | Menu bar app. `AgentServer` listens; one `Session` per client owns the streams, window list and pop-ups; `WindowStream` captures and encodes; `RemoteControl` replays input; `MenuBridge` reads and presses menus; `AgentFiles` and `FileDrop` do file drags; `AppLibrary` lists apps for the launcher; `AppSound` taps the sound of floated apps; `Accessibility` wraps the C API |
-| `DriftClient` | AppKit app with SwiftUI views. `ClientModel` is the state; `SavedConnection` and `SSHTunnel` get to the agent; `RemoteWindowController` and `RemoteView` are a floating window; `FileTransfers` moves dragged files; `LauncherView` opens remote apps, at the Dock icon with `DockPlace`; `SoundPlayer` plays; `ScreenSharing` opens macOS's own; `WindowOverview` is App Exposé for a remote app; `MenuMirror` swaps the menu bar; `DockIcons` runs a helper app per remote app for its Dock icon |
+| `DriftClient` | AppKit app with SwiftUI views. `Macs` holds the connected Macs and what they share (menu bar, Dock icons, keyboard, window list); `ClientModel` is the state of one; `ConnectionStore` is the saved list; `SavedConnection` and `SSHTunnel` get to the agent; `AgentInstaller` puts it on another Mac over SSH (`bundle.sh` packs its zip into the client); `RemoteWindowController` and `RemoteView` are a floating window; `FileTransfers` moves dragged files; `LauncherView` opens remote apps, at the Dock icon with `DockPlace`; `SoundPlayer` plays; `ScreenSharing` opens macOS's own; `WindowOverview` is App Exposé for a remote app; `MenuMirror` swaps the menu bar; `Updater` installs new releases (`DriftCore/Update.swift` reads them, kept like the other MP Consulting apps'); `DockIcons` runs a helper app per remote app and Mac for its Dock icon, with the badge in the color of the connection |
 | `Resources/` | The icons, drawn by `scripts/make-icon.swift` |
 
 ## Commands
@@ -37,6 +37,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 - **Permission prompts only from the agent's menu.** Everything else uses the checks that don't prompt (`Permissions`).
 - **Drop frames before encoding, never after.** Each frame depends on the one before. `WindowStream` keeps the newest
   frame and retries, because a window that stops changing sends no more.
+- **IDs belong to one Mac.** Window, drag and transfer IDs and app names repeat on another one: never use them across `ClientModel`s
+  (`DockIcons.Key`, `RemoteView.performDragOperation`). An agent serves one client at a time.
 - **Input stays in order.** `AgentServer.serve` handles one message at a time. Don't start a task per message.
 - Tests never post input, touch the real clipboard or write to Application Support: pass a `SecretFile` directory and a
   unique pasteboard. Client tests talk to `FakeAgent`.
@@ -48,10 +50,16 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
   keep that name: changing them loses permissions, saved connections or the connection to the other Mac.
 - Build trial versions with `DIST=~/Library/Caches/Driftpane/trial scripts/bundle.sh`: people run the apps in `dist`.
 - The app targets are main-actor by default. Code called on capture or network queues is marked `nonisolated`.
+- **An update is only as safe as `Updater`'s signature checks.** Downloads get no quarantine flag, so Gatekeeper never looks. Releases come from
+  `.github/workflows/release.yml`; the disk image must be called `Driftpanes-<version>.dmg`.
 - Anything decidable without the system goes in `DriftCore`, with a test.
 - **Nothing big may pile up on the way.** Sound and answers to clicks arrive after the video already sent. An SSH tunnel
   buffers megabytes, so `PeerConnection` has the other side confirm what arrived, and `unsentBytes` counts the rest.
   The limits are in `StreamQuality.swift`.
+- **Video and sound may skip the main connection.** `DirectLink` finds a UDP path (offers travel over the paired connection, keys are
+  new each time), `DirectChannel` repairs losses and sets the speed, `VideoOrder` drops frames that can't be decoded. `PeerConnection`
+  hides all of it: send a keyframe and its format with one `sendMedia`, and one after every change of `mediaWay`. Anything that must
+  arrive never goes there.
 - **Say when a picture is old.** A still window sends nothing, so `PeerConnection` pings, and `WaitingOverlay` covers windows
   that have no live picture yet or whose Mac has gone silent.
 - Capture, replayed input and Accessibility changes can't be tested automatically. Check them on two Macs, and say so
@@ -59,6 +67,14 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 
 ## macOS facts this code depends on (checked on macOS 27)
 
+- On a locked Mac capture goes on, but apps can't be activated and clicks go to the lock screen. `Permissions.isLocked` reads that from
+  the session; no input is replayed then, except to a floated whole screen.
+- Replayed keys do reach the lock screen. It may show only a picture, a list of users or one user's password field, so `LockScreen` reads
+  the names from a capture, and `RemoteControl.unlock` types only once the right user's field shows. A click brings up the names, Esc goes
+  back to the list. The password is never logged or kept.
+- Apps under a window that covers them completely stop drawing; at an alpha of 0.999 they don't, so `Curtain` uses that,
+  and captures of whole screens leave the agent out. Its event tap tells a local Esc from a replayed one by `CurtainRules.replayedTag`; without
+  the tap there is no black screen. Taps see no keys during secure input, so it also polls the keyboard then.
 - Context menus are windows on layer 101 and alerts on 8, owned by the app. Sheets and open panels are on layer 0 like
   ordinary windows, also owned by the app; an open panel takes over 2 s to appear the first time. `Accessibility.isSheet`
   tells sheets apart: they aren't in the app's `AXWindows`.

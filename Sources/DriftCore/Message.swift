@@ -90,18 +90,41 @@ public struct AgentStatus: Codable, Sendable, Equatable {
     public var name: String
     public var canCapture: Bool
     public var canControl: Bool
+    /// Windows can still be seen then, but everything typed or clicked would go to the lock screen.
+    public var isLocked: Bool?
+    public var lockedSince: Date?
+    /// The full name of the user whose windows these are, as the lock screen shows it.
+    public var user: String?
     /// `nil` from agents older than this field.
     public var version: Int?
 
     /// Raise it whenever a message changes: client and agent only understand their own version.
-    public static let currentVersion = 8
+    public static let currentVersion = 10
 
-    public init(name: String, canCapture: Bool, canControl: Bool, version: Int? = currentVersion) {
+    public init(name: String, canCapture: Bool, canControl: Bool, isLocked: Bool? = false, lockedSince: Date? = nil, user: String? = nil, version: Int? = currentVersion) {
         self.name = name
         self.canCapture = canCapture
         self.canControl = canControl
+        self.isLocked = isLocked
+        self.lockedSince = lockedSince
+        self.user = user
         self.version = version
     }
+}
+
+public enum UnlockProblem: String, Codable, Sendable {
+    case stillLocked, notAllowed
+    case noSuchUser
+    /// The lock screen didn't show that user's password field, so nothing was typed.
+    case notFound
+    /// The Mac shows that user's session now. This one stays locked.
+    case otherSession
+}
+public enum CurtainEnd: String, Codable, Sendable { case escape, notAllowed }
+
+/// Why a click did nothing.
+public enum ClickProblem: String, Codable, Sendable {
+    case locked, notAllowed, covered, windowGone
 }
 
 public struct MouseInput: Codable, Sendable, Equatable {
@@ -180,6 +203,12 @@ public enum Message: Codable, Sendable, Equatable {
     /// The user is dragging the window by its title bar: the client moves its own window from here on.
     case windowDragStarted(windowID: UInt32)
     case menu(windowID: UInt32, entries: [MenuEntry])
+    /// Answers every press of a mouse button, once it was passed on or not.
+    case clicked(windowID: UInt32, problem: ClickProblem?)
+    /// Answers `unlock`. Success shows in the status.
+    case unlockFailed(UnlockProblem)
+    /// The screen of the agent's Mac shows again, though the client wanted it black.
+    case curtainEnded(CurtainEnd)
     case apps([InstalledApp])
     case launcherIcon(appID: String, png: Data)
     case appFailed(name: String, reason: String)
@@ -194,6 +223,10 @@ public enum Message: Codable, Sendable, Equatable {
     case watchThumbnails(width: Int?, app: String? = nil)
     /// For all windows, from now on. Standard until asked for.
     case quality(StreamQuality)
+    /// Types the password on the lock screen. Neither side keeps or logs it.
+    case unlock(user: String, password: String)
+    /// Black on the agent's own displays, or not.
+    case curtain(Bool)
     case startStream(windowID: UInt32)
     case stopStream(windowID: UInt32)
     case requestKeyframe(windowID: UInt32)
@@ -232,6 +265,8 @@ public enum Message: Codable, Sendable, Equatable {
     /// Asks for a `pong`, to notice when nothing gets through any more. `PeerConnection` answers by itself.
     case ping
     case pong
+    /// How to reach each other directly, and the answer to that. `PeerConnection` sees to it.
+    case direct(DirectOffer)
     /// Followed by file packets, entry by entry. The client chooses all transfer IDs.
     case transferStarted(id: UInt32, entries: [FileEntry])
     case transferFinished(id: UInt32, problem: String?)
@@ -255,8 +290,15 @@ public struct VideoFrame: Sendable, Equatable {
     /// Set while the picture has room around the window. Travels with the picture, or the two would never match during a resize.
     public var content: Content?
     public var data: Data
+    /// Counts the frames of a window. `PeerConnection` sets it, and notices by it when one is missing or old.
+    var number: UInt32
 
     public init(windowID: UInt32, isKeyframe: Bool, content: Content? = nil, data: Data) {
+        self.init(windowID: windowID, isKeyframe: isKeyframe, content: content, data: data, number: 0)
+    }
+
+    init(windowID: UInt32, isKeyframe: Bool, content: Content?, data: Data, number: UInt32) {
+        self.number = number
         self.windowID = windowID
         self.isKeyframe = isKeyframe
         self.content = content

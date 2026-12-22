@@ -38,6 +38,12 @@ its own window on your desktop, with its menus in your menu bar.
   opens macOS's Screen Sharing instead, through an SSH tunnel if that's how you connect. Quitting Driftpanes closes that tunnel.
 - **You see what is live.** A window that is still loading is blurred and says so. When the network stalls for a few seconds,
   every window says that too, until it catches up.
+- **You see what a click does.** The window says so when a click takes long or didn't get through, and why. While the other Mac is
+  locked its windows can only be watched. **Unlock…** asks for the
+  password and types it on that Mac's lock screen; neither app saves it. Change the user to unlock another account: that Mac then
+  shows that account's session, and the windows of the first one may stay locked. Screen Sharing is there as the other way.
+- **Black screen**: the eye button, or the connection's settings, makes the other Mac's own displays black while you use it. Esc on
+  that Mac shows them again, and you are told. It isn't a lock: mouse and keyboard there still work.
 - **Windows at the Dock.** The popup at Driftpanes' Dock icon has a second tab with the windows open on the other Mac.
   Pick one to bring it here.
 - **Sort and filter.** The app list starts with the apps used most on the other Mac. Its menu sorts by last use or name, and shows
@@ -52,7 +58,10 @@ its own window on your desktop, with its menus in your menu bar.
   when one Mac is AZERTY and the other QWERTY.
 - **Clipboard** for text, rich text, links, images and PDFs. Yours is sent only when you move into a remote window.
   Items that password managers mark as private are never sent.
+- **Updates.** Checks GitHub once a day for a new release and installs it when you say so. The agent comes with it.
 - **Connection list** with Macs on the local network, by address, or over SSH.
+- **Several Macs at once.** The window list shows each connected Mac with its apps, which you can fold away. Every connection has a color, which marks its
+  apps' icons in the Dock. Copy on one Mac and paste on another, or drag files from one to the other.
 - **Encrypted.** A pairing code secures every connection. Without it, nobody gets past the handshake.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/launcher-dark.png"><img src="docs/screenshots/launcher.png" width="320" alt="The launcher: a search field above the apps of the other Mac"></picture>
@@ -62,11 +71,13 @@ its own window on your desktop, with its menus in your menu bar.
 Both Macs need macOS 14 or later.
 
 1. Run `scripts/bundle.sh`. The apps land in `~/Library/Caches/Driftpane/dist/`.
-2. Copy `Driftpanes Agent.zip` to the Mac you want to see windows from, unzip it and open the app.
-3. From its menu bar icon, allow **Screen Recording** and **Accessibility**, then quit and reopen it. Give it
+2. Open `Driftpanes.app` on your own Mac and add the other Mac. With an SSH destination, **Install or Update…** puts the agent there,
+   opens it and fills in the pairing code. Otherwise copy `Driftpanes Agent.zip` there, unzip it and open the app.
+3. On the other Mac, from the agent's menu bar icon, allow **Screen Recording** and **Accessibility**, then quit and reopen it. Give it
    full Accessibility access: access to selected apps only isn't enough for clicks and typing.
    If other MP Consulting menu bar apps are running, look under their shared MP icon.
-4. Open `Driftpanes.app` on your own Mac, add the other Mac with the pairing code from the agent's menu, and connect.
+   Turn on **Open at Login** there, so it's back after a restart, once its user has logged in.
+4. Save the connection, with the pairing code from the agent's menu if it isn't filled in, and connect.
 5. Click a window. If other MP Consulting menu bar apps are running, their shared MP icon also brings up the window list.
 
 ## Connections
@@ -91,6 +102,9 @@ password, and you need to have connected to the host once in Terminal to accept 
 - The pairing code is a 100-bit secret used as the TLS pre-shared key. **Anyone who has it can see and control the Mac
   running the agent.** "New Pairing Code" in the agent's menu revokes it and disconnects whoever is using it.
 - The agent listens on TCP port 47800 on all interfaces; its menu changes the port. Don't forward that port to the internet: use SSH or a VPN.
+- Video and sound go straight from one Mac to the other over UDP where the network allows it, encrypted with new keys for every
+  connection. Everything else, and video when that fails, stays on the main connection. Over SSH, or for an address on the internet,
+  both Macs ask a public STUN server (Cloudflare or Google) for their own address to do this. It sees that address, and nothing else.
 - Codes are stored in `~/Library/Application Support/Driftpane/`, in files only your account can read.
 - Input only reaches windows you have floated, and their pop-ups. Floating the whole screen opens up all of it.
 

@@ -4,12 +4,12 @@ import Foundation
 /// Control messages are JSON. Video, sound and file contents are binary, to avoid base64.
 public enum Wire {
     public static let headerSize = 5
-    /// Window ID, keyframe flag, and the width and height of the content (0 for all of the picture).
-    private static let videoHeaderSize = 13
+    /// Window ID, keyframe flag, the width and height of the content (0 for all of the picture), and the frame's number.
+    private static let videoHeaderSize = 17
     public static let maximumBodySize = 32 * 1024 * 1024
 
-    /// 3 was sound without compression, up to version 5.
-    public enum Kind: UInt8, Sendable { case message = 0, video = 1, file = 2, sound = 4 }
+    /// 1 was video without numbers, up to version 8. 3 was sound without compression, up to version 5.
+    public enum Kind: UInt8, Sendable { case message = 0, video = 5, file = 2, sound = 4 }
 
     public enum WireError: Error, Equatable {
         case malformedHeader
@@ -33,6 +33,7 @@ public enum Wire {
             data.append(frame.isKeyframe ? 1 : 0)
             data.append(bigEndian: frame.content?.width ?? 0)
             data.append(bigEndian: frame.content?.height ?? 0)
+            data.append(bigEndian: frame.number)
             data.append(frame.data)
             body = data
         case .file(let chunk):
@@ -78,7 +79,8 @@ public enum Wire {
                 windowID: body.readUInt32(),
                 isKeyframe: body[body.startIndex + 4] == 1,
                 content: width > 0 && height > 0 ? .init(width: width, height: height) : nil,
-                data: Data(body.dropFirst(videoHeaderSize))
+                data: Data(body.dropFirst(videoHeaderSize)),
+                number: body.dropFirst(13).readUInt32()
             ))
         case .file:
             guard body.count > 8 else { throw WireError.malformedFile }
@@ -91,11 +93,11 @@ public enum Wire {
 }
 
 extension Data {
-    fileprivate mutating func append(bigEndian value: UInt32) {
+    mutating func append(bigEndian value: UInt32) {
         for shift in [24, 16, 8, 0] { append(UInt8(truncatingIfNeeded: value >> UInt32(shift))) }
     }
 
-    fileprivate func readUInt32() -> UInt32 {
+    func readUInt32() -> UInt32 {
         prefix(4).reduce(0) { $0 << 8 | UInt32($1) }
     }
 }

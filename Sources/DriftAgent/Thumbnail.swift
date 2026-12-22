@@ -8,8 +8,18 @@ enum Thumbnail {
         await capture(SCContentFilter(desktopIndependentWindow: window), size: window.frame.size, width: width)
     }
 
-    static func capture(_ display: SCDisplay, width: Int) async -> Data? {
-        await capture(SCContentFilter(display: display, excludingWindows: []), size: display.frame.size, width: width)
+    static func capture(_ display: SCDisplay, without apps: [SCRunningApplication], width: Int) async -> Data? {
+        await capture(SCContentFilter(display: display, excludingApplications: apps, exceptingWindows: []), size: display.frame.size, width: width)
+    }
+
+    /// At full size, to read what's on the lock screen.
+    static func picture(of display: SCDisplay, without apps: [SCRunningApplication]) async -> CGImage? {
+        let filter = SCContentFilter(display: display, excludingApplications: apps, exceptingWindows: [])
+        let configuration = SCStreamConfiguration()
+        configuration.width = Int(display.frame.width * CGFloat(filter.pointPixelScale))
+        configuration.height = Int(display.frame.height * CGFloat(filter.pointPixelScale))
+        configuration.showsCursor = false
+        return try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
     }
 
     private static func capture(_ filter: SCContentFilter, size: CGSize, width: Int) async -> Data? {

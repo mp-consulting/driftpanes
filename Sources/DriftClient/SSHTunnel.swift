@@ -1,0 +1,101 @@
+import Darwin
+import DriftCore
+import Foundation
+
+/// Reaches the agent through `/usr/bin/ssh`, so the user's own keys, config and known hosts apply.
+final class SSHTunnel {
+    struct Failure: LocalizedError {
+        var errorDescription: String?
+    }
+
+    private let process = Process()
+    private let errors = Pipe()
+    private let localPort: UInt16
+
+    init(destination: String, port: UInt16?, executable: URL = URL(filePath: "/usr/bin/ssh")) throws {
+        localPort = try Self.freePort()
+        process.executableURL = executable
+        process.arguments = try Self.arguments(destination: destination, port: port, localPort: localPort)
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errors
+    }
+
+    static func arguments(destination: String, port: UInt16?, localPort: UInt16) throws -> [String] {
+        // ssh would read a leading dash as an option, and some options run commands.
+        guard !destination.isEmpty, !destination.hasPrefix("-"), !destination.contains(where: \.isWhitespace) else {
+            throw Failure(errorDescription: "“\(destination)” isn't a valid SSH destination.")
+        }
+        var arguments = ["-N", "-T"]
+        let options = [
+            "BatchMode=yes",  // There is no terminal to ask for a password in.
+            "ExitOnForwardFailure=yes", "ConnectTimeout=10", "ServerAliveInterval=5", "ServerAliveCountMax=3",
+            // A shared master connection would own the tunnel, and outlive it.
+            "ControlMaster=no", "ControlPath=none", "RemoteCommand=none",
+        ]
+        for option in options { arguments += ["-o", option] }
+        if let port { arguments += ["-p", String(port)] }
+        return arguments + ["-L", "127.0.0.1:\(localPort):127.0.0.1:\(Service.port.rawValue)", "--", destination]
+    }
+
+    /// Returns the local port that leads to the agent once `ssh` has signed in.
+    func open() async throws -> UInt16 {
+        try process.run()
+        for _ in 0..<150 {
+            guard process.isRunning else { throw failure() }
+            if Self.accepts(localPort) { return localPort }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch {
+                close()
+                throw error
+            }
+        }
+        close()
+        throw Failure(errorDescription: "SSH didn't connect in time.")
+    }
+
+    func close() {
+        if process.isRunning { process.terminate() }
+    }
+
+    private func failure() -> Failure {
+        let output = String(decoding: errors.fileHandleForReading.availableData, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if output.contains("Host key verification failed") {
+            return Failure(errorDescription: "This Mac doesn't know the host yet, or its key changed. Connect once with ssh in Terminal to check it.")
+        }
+        if output.contains("Permission denied") {
+            return Failure(errorDescription: "SSH sign-in was refused. Driftpane needs a key that works without typing a password.")
+        }
+        return Failure(errorDescription: output.isEmpty ? "SSH stopped." : "SSH: \(output)")
+    }
+
+    // MARK: Loopback sockets
+
+    private static func freePort() throws -> UInt16 {
+        try withLoopbackSocket(port: 0) { socket, address, length in
+            var length = length
+            guard bind(socket, address, length) == 0, getsockname(socket, address, &length) == 0 else {
+                throw Failure(errorDescription: "No local port is free.")
+            }
+            return address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt16(bigEndian: $0.pointee.sin_port) }
+        }
+    }
+
+    private static func accepts(_ port: UInt16) -> Bool {
+        (try? withLoopbackSocket(port: port) { connect($0, $1, $2) == 0 }) ?? false
+    }
+
+    private static func withLoopbackSocket<T>(port: UInt16, _ body: (Int32, UnsafeMutablePointer<sockaddr>, socklen_t) throws -> T) throws -> T {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { throw Failure(errorDescription: "Can't open a socket.") }
+        defer { Darwin.close(descriptor) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        return try withUnsafeMutablePointer(to: &address) {
+            try $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { try body(descriptor, $0, length) }
+        }
+    }
+}

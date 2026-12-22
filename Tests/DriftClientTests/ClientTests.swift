@@ -1,0 +1,270 @@
+import AppKit
+import DriftCore
+import Network
+import Testing
+@testable import DriftClient
+
+/// Plays the remote Mac over a real encrypted connection.
+final class FakeAgent {
+    let code = PairingCode.random()
+    private(set) var received: [Message] = []
+    private(set) var peer: PeerConnection?
+    private var listener: NWListener?
+
+    func start() async throws -> NWEndpoint.Port {
+        let listener = try NWListener(using: code.networkParameters(), on: .any)
+        self.listener = listener
+        listener.newConnectionHandler = { [weak self] raw in
+            let peer = PeerConnection(raw)
+            peer.start()
+            Task { @MainActor in
+                self?.peer = peer
+                for await event in peer.events {
+                    if case .packet(.message(let message)) = event { self?.received.append(message) }
+                }
+            }
+        }
+        listener.start(queue: .main)
+        try await eventually { listener.port.map { $0.rawValue > 0 } ?? false }
+        return try #require(listener.port)
+    }
+
+    func stop() {
+        peer?.close()
+        listener?.cancel()
+    }
+}
+
+func eventually(_ condition: () -> Bool) async throws {
+    for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(condition())
+}
+
+func temporaryFile() -> SecretFile<[SavedConnection]> {
+    SecretFile(name: "test-\(UUID().uuidString)", directory: .temporaryDirectory)
+}
+
+@Suite(.serialized, .timeLimit(.minutes(1)))
+struct ClientTests {
+    private let agent = FakeAgent()
+    private let model = ClientModel(file: temporaryFile(),
+                                    clipboard: Clipboard(pasteboard: .withUniqueName()))
+    private let editor = RemoteWindow(id: 1, app: "Editor", title: "Notes", frame: CGRect(x: 50, y: 60, width: 400, height: 300))
+
+    private func connectAndFloat() async throws -> RemoteWindowController {
+        _ = NSApplication.shared
+        let port = try await agent.start()
+        model.connect(to: SavedConnection(name: "Fake", route: .address(host: "127.0.0.1", port: port.rawValue), code: agent.code.formatted))
+        try await eventually { agent.peer != nil && model.phase == .connected("Fake") }
+        agent.peer?.send(.windows([editor]))
+        try await eventually { model.windows == [editor] }
+        model.toggle(editor)
+        try await eventually { agent.received.contains(.startStream(windowID: 1)) }
+        return try #require(model.controllers[1])
+    }
+
+    private func finish() {
+        model.disconnect()
+        agent.stop()
+    }
+
+    private func mouse(_ type: NSEvent.EventType, _ x: Double, _ y: Double, in window: NSWindow) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: type, location: CGPoint(x: x, y: y), modifierFlags: [], timestamp: 0,
+                                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    private func key(_ characters: String, code: UInt16, flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                                      characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+    }
+
+    @Test func floatsAWindowOfTheRemoteSizeAndForwardsClicks() async throws {
+        defer { finish() }
+        let controller = try await connectAndFloat()
+        #expect(controller.window.frame.size == CGSize(width: 400, height: 300))
+        let view = try #require(controller.view(for: 1))
+        // AppKit's origin is bottom-left, the protocol's is top-left.
+        view.mouseDown(with: try mouse(.leftMouseDown, 100, 225, in: controller.window))
+        try await eventually {
+            agent.received.contains(.mouse(MouseInput(windowID: 1, phase: .down, button: 0, position: CGPoint(x: 0.25, y: 0.25), clickCount: 1, modifiers: 0)))
+        }
+    }
+
+    @Test func popupsAttachToTheirWindowAndGoAway() async throws {
+        defer { finish() }
+        let controller = try await connectAndFloat()
+        let menu = Popup(id: 9, parentID: 1, frame: CGRect(x: 80, y: 100, width: 120, height: 90), offset: CGPoint(x: 30, y: 40), isMenu: true)
+        agent.peer?.send(.popups([menu]))
+        try await eventually { controller.popups[9] != nil }
+        let parent = controller.window.frame
+        let popup = try #require(controller.popups[9]).window
+        #expect(popup.frame == CGRect(x: parent.minX + 30, y: parent.maxY - 40 - 90, width: 120, height: 90))
+        #expect(!popup.canBecomeKey)
+        agent.peer?.send(.popups([]))
+        try await eventually { controller.popups.isEmpty }
+        #expect(controller.window.childWindows?.isEmpty ?? true)
+    }
+
+    @Test func titleBarDragMovesTheLocalWindow() async throws {
+        defer { finish() }
+        let controller = try await connectAndFloat()
+        let view = try #require(controller.view(for: 1))
+        let start = controller.window.frame.origin
+        view.mouseDown(with: try mouse(.leftMouseDown, 200, 290, in: controller.window))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, 210, 295, in: controller.window))
+        agent.peer?.send(.windowDragStarted(windowID: 1))
+        try await eventually { controller.window.frame.origin != start }
+        #expect(controller.window.frame.origin == CGPoint(x: start.x + 10, y: start.y + 5))
+        // The rest of the drag stays local.
+        let sent = agent.received.count
+        view.mouseDragged(with: try mouse(.leftMouseDragged, 205, 290, in: controller.window))
+        view.mouseUp(with: try mouse(.leftMouseUp, 200, 290, in: controller.window))
+        #expect(controller.window.frame.origin == CGPoint(x: start.x + 15, y: start.y + 5))
+        #expect(!view.isMouseDown)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!agent.received.dropFirst(sent).contains { if case .mouse = $0 { true } else { false } })
+    }
+
+    @Test func shortcutsCarryTheirLetterAndRelease() async throws {
+        defer { finish() }
+        let controller = try await connectAndFloat()
+        let view = try #require(controller.view(for: 1))
+        controller.window.makeFirstResponder(view)
+        // Command-A on a French keyboard is key 12.
+        #expect(view.performKeyEquivalent(with: try key("a", code: 12, flags: .command)))
+        try await eventually {
+            agent.received.contains { if case .key(let key) = $0 { key.keyCode == 12 && key.isDown && key.characters == "a" } else { false } }
+                && agent.received.contains { if case .key(let key) = $0 { key.keyCode == 12 && !key.isDown } else { false } }
+        }
+    }
+
+    @Test func typedTextIsSentAsTextAndReturnAsAKey() async throws {
+        defer { finish() }
+        let controller = try await connectAndFloat()
+        let view = try #require(controller.view(for: 1))
+        view.insertText("é👍", replacementRange: NSRange(location: NSNotFound, length: 0))
+        view.keyDown(with: try key("\r", code: 36))
+        try await eventually {
+            agent.received.contains { if case .key(let key) = $0 { key.characters == "é👍" } else { false } }
+                && agent.received.contains { if case .key(let key) = $0 { key.keyCode == 36 && key.isDown } else { false } }
+        }
+    }
+
+    @Test func newWindowsOfTheSameAppFloatAndClosedOnesGo() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        let second = RemoteWindow(id: 2, app: "Editor", title: "Alert", frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+        agent.peer?.send(.windows([editor, second]))
+        agent.peer?.send(.windowOpened(windowID: 2))
+        try await eventually { model.floating == [1, 2] }
+        agent.peer?.send(.windows([second]))
+        try await eventually { model.floating == [2] }
+    }
+}
+
+@Suite(.serialized, .timeLimit(.minutes(1)))
+struct ConnectionListTests {
+    @Test func listIsSavedEditedAndDeleted() {
+        let file = temporaryFile()
+        let model = ClientModel(file: file)
+        var office = SavedConnection(name: "Office", route: .ssh(destination: "me@office", port: 2222), code: "A")
+        model.save(office)
+        model.save(SavedConnection(name: "Lab", route: .address(host: "10.0.0.5", port: 47800), code: "B"))
+        office.name = "Office Mac"
+        model.save(office)
+        #expect(ClientModel(file: file).connections.map(\.name) == ["Office Mac", "Lab"])
+        #expect(ClientModel(file: file).connections.first == office)
+        model.delete(office)
+        #expect(ClientModel(file: file).connections.map(\.name) == ["Lab"])
+    }
+
+    @Test func sshArguments() throws {
+        let arguments = try SSHTunnel.arguments(destination: "me@office", port: 2222, localPort: 5000)
+        #expect(arguments.suffix(6) == ["-p", "2222", "-L", "127.0.0.1:5000:127.0.0.1:47800", "--", "me@office"])
+        #expect(try !SSHTunnel.arguments(destination: "office", port: nil, localPort: 5000).contains("-p"))
+    }
+
+    @Test(arguments: ["-oProxyCommand=touch /tmp/x", "", "host extra"])
+    func refusesDestinationsThatCouldBeOptions(destination: String) {
+        #expect(throws: SSHTunnel.Failure.self) { try SSHTunnel.arguments(destination: destination, port: nil, localPort: 1) }
+    }
+
+    /// The real `ssh`, against a port where nothing listens.
+    @Test func reportsWhySSHFailed() async throws {
+        let model = ClientModel(file: temporaryFile())
+        model.connect(to: SavedConnection(name: "Nowhere", route: .ssh(destination: "127.0.0.1", port: 1), code: PairingCode.random().value))
+        try await eventually { model.errorMessage != nil }
+        #expect(model.errorMessage?.contains("Connection refused") == true)
+        #expect(model.phase == .disconnected)
+    }
+
+    /// Stands in for `ssh` with a script that forwards the port the way `-L` does.
+    @Test func connectsThroughATunnelAndClosesIt() async throws {
+        let agent = FakeAgent()
+        let port = try await agent.start()
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let script = folder.appending(path: "ssh")
+        try """
+        #!/usr/bin/python3
+        import os, socket, sys, threading
+        open("\(folder.path)/pid", "w").write(str(os.getpid()))
+        local = int(sys.argv[sys.argv.index("-L") + 1].split(":")[1])
+        def pump(a, b):
+            try:
+                while data := a.recv(65536): b.sendall(data)
+                b.shutdown(socket.SHUT_WR)
+            except OSError: pass
+        server = socket.create_server(("127.0.0.1", local))
+        while True:
+            near = server.accept()[0]
+            far = socket.create_connection(("127.0.0.1", \(port.rawValue)))
+            for pair in ((near, far), (far, near)): threading.Thread(target=pump, args=pair, daemon=True).start()
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+        let model = ClientModel(file: temporaryFile(), sshExecutable: script)
+        model.connect(to: SavedConnection(name: "Tunnel", route: .ssh(destination: "office", port: nil), code: agent.code.value))
+        try await eventually { model.phase == .connected("Tunnel") }
+        let pid = try #require(pid_t(String(contentsOf: folder.appending(path: "pid"), encoding: .utf8)))
+        #expect(kill(pid, 0) == 0)
+        model.disconnect()
+        try await eventually { kill(pid, 0) != 0 }
+        agent.stop()
+    }
+}
+
+struct MenuMirrorTests {
+    private let main: NSMenu = {
+        let menu = NSMenu()
+        for title in ["Driftpane", "Edit"] { menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = NSMenu(title: title) }
+        return menu
+    }()
+    private func entries(canCopy: Bool) -> [MenuEntry] {
+        [MenuEntry(title: "Apple", children: []), MenuEntry(title: "Editor", children: []),
+         MenuEntry(title: "Edit", children: [MenuEntry(title: "Undo"), MenuEntry(title: ""), MenuEntry(title: "Copy", isEnabled: canCopy)])]
+    }
+
+    @Test func showsRemoteMenusThenRestoresLocalOnes() throws {
+        let mirror = MenuMirror(mainMenu: main, keeping: 1)
+        var picked: ([Int], String)?
+        mirror.onPick = { picked = ($0, $1) }
+        mirror.show(entries(canCopy: false))
+        #expect(main.items.map(\.title) == ["Driftpane", "Editor", "Edit"])
+        let edit = try #require(main.items[2].submenu)
+        #expect(edit.items[1].isSeparatorItem)
+        #expect(!edit.items[2].isEnabled)
+
+        mirror.show(entries(canCopy: true))
+        #expect(main.items[2].submenu === edit, "Same structure must update in place")
+        edit.performActionForItem(at: 2)
+        #expect(picked?.0 == [2, 2])
+        #expect(picked?.1 == "Copy")
+
+        mirror.restoreLocalMenus()
+        #expect(main.items.map(\.title) == ["Driftpane", "Edit"])
+        mirror.restoreLocalMenus()
+        #expect(main.items.count == 2)
+    }
+}

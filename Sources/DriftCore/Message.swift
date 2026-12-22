@@ -1,0 +1,179 @@
+import CoreGraphics
+import Foundation
+
+/// A window on the remote Mac. `frame` is in global points, origin top-left.
+public struct RemoteWindow: Codable, Sendable, Hashable, Identifiable {
+    public var id: UInt32
+    public var app: String
+    public var title: String
+    public var frame: CGRect
+    /// False while minimized or on another Space.
+    public var isOnScreen: Bool
+
+    public init(id: UInt32, app: String, title: String, frame: CGRect, isOnScreen: Bool = true) {
+        self.isOnScreen = isOnScreen
+        self.id = id
+        self.app = app
+        self.title = title
+        self.frame = frame
+    }
+}
+
+/// A menu, sheet, alert or tooltip, shown attached to the window it belongs to.
+public struct Popup: Codable, Sendable, Hashable, Identifiable {
+    public var id: UInt32
+    public var parentID: UInt32
+    public var frame: CGRect
+    /// Position relative to the parent, in points, origin top-left.
+    public var offset: CGPoint
+    /// Menus close when the user clicks elsewhere. Sheets and alerts don't.
+    public var isMenu: Bool
+
+    public init(id: UInt32, parentID: UInt32, frame: CGRect, offset: CGPoint, isMenu: Bool = false) {
+        self.isMenu = isMenu
+        self.id = id
+        self.parentID = parentID
+        self.frame = frame
+        self.offset = offset
+    }
+}
+
+/// One entry of a remote menu. An entry with an empty title is a separator.
+public struct MenuEntry: Codable, Sendable, Equatable {
+    public var title: String
+    public var isEnabled: Bool
+    public var isChecked: Bool
+    public var shortcut: String
+    /// `NSEvent.ModifierFlags` raw value.
+    public var shortcutModifiers: UInt
+    /// `nil` for plain items, a list (possibly empty) for submenus.
+    public var children: [MenuEntry]?
+
+    public init(title: String, isEnabled: Bool = true, isChecked: Bool = false, shortcut: String = "",
+                shortcutModifiers: UInt = 0, children: [MenuEntry]? = nil) {
+        self.title = title
+        self.isEnabled = isEnabled
+        self.isChecked = isChecked
+        self.shortcut = shortcut
+        self.shortcutModifiers = shortcutModifiers
+        self.children = children
+    }
+}
+
+public struct AgentStatus: Codable, Sendable, Equatable {
+    public var name: String
+    public var canCapture: Bool
+    public var canControl: Bool
+
+    public init(name: String, canCapture: Bool, canControl: Bool) {
+        self.name = name
+        self.canCapture = canCapture
+        self.canControl = canControl
+    }
+}
+
+public struct MouseInput: Codable, Sendable, Equatable {
+    public enum Phase: String, Codable, Sendable { case move, down, drag, up }
+
+    public var windowID: UInt32
+    public var phase: Phase
+    public var button: Int
+    /// Position inside the window, 0...1 on each axis, origin top-left.
+    public var position: CGPoint
+    public var clickCount: Int
+    public var modifiers: UInt64
+
+    public init(windowID: UInt32, phase: Phase, button: Int, position: CGPoint, clickCount: Int, modifiers: UInt64) {
+        self.windowID = windowID
+        self.phase = phase
+        self.button = button
+        self.position = position
+        self.clickCount = clickCount
+        self.modifiers = modifiers
+    }
+}
+
+public struct ScrollInput: Codable, Sendable, Equatable {
+    public var windowID: UInt32
+    public var position: CGPoint
+    public var deltaX: Double
+    public var deltaY: Double
+    public var modifiers: UInt64
+
+    public init(windowID: UInt32, position: CGPoint, deltaX: Double, deltaY: Double, modifiers: UInt64) {
+        self.windowID = windowID
+        self.position = position
+        self.deltaX = deltaX
+        self.deltaY = deltaY
+        self.modifiers = modifiers
+    }
+}
+
+public struct KeyInput: Codable, Sendable, Equatable {
+    public var windowID: UInt32
+    public var keyCode: UInt16
+    public var isDown: Bool
+    public var modifiers: UInt64
+    /// What the key means in the client's keyboard layout: the text to type,
+    /// or the shortcut letter when Command or Control is held.
+    public var characters: String?
+
+    public init(windowID: UInt32, keyCode: UInt16, isDown: Bool, modifiers: UInt64, characters: String? = nil) {
+        self.characters = characters
+        self.windowID = windowID
+        self.keyCode = keyCode
+        self.isDown = isDown
+        self.modifiers = modifiers
+    }
+}
+
+public enum Message: Codable, Sendable, Equatable {
+    // Agent -> client
+    case status(AgentStatus)
+    case windows([RemoteWindow])
+    case streamFailed(windowID: UInt32, reason: String)
+    /// Codec setup, always sent before the keyframe that needs it.
+    case videoFormat(windowID: UInt32, parameterSets: [Data])
+    case cornerRadius(windowID: UInt32, points: Double)
+    /// Every pop-up currently open. Their streams start without being asked for.
+    case popups([Popup])
+    /// An app with a floating window opened another window.
+    case windowOpened(windowID: UInt32)
+    /// The user is dragging the window by its title bar: the client moves its own window from here on.
+    case windowDragStarted(windowID: UInt32)
+    case menu(windowID: UInt32, entries: [MenuEntry])
+
+    // Client -> agent
+    case startStream(windowID: UInt32)
+    case stopStream(windowID: UInt32)
+    case requestKeyframe(windowID: UInt32)
+    case focus(windowID: UInt32)
+    case resize(windowID: UInt32, size: CGSize)
+    case mouse(MouseInput)
+    case scroll(ScrollInput)
+    case key(KeyInput)
+    case releaseAllInput
+    case requestMenu(windowID: UInt32)
+    /// `path` holds indexes into the menu tree. `title` guards against the menu having changed.
+    case performMenuItem(windowID: UInt32, path: [Int], title: String)
+
+    // Both ways
+    case clipboard(ClipboardContent)
+}
+
+public struct VideoFrame: Sendable, Equatable {
+    public var windowID: UInt32
+    public var isKeyframe: Bool
+    public var data: Data
+
+    public init(windowID: UInt32, isKeyframe: Bool, data: Data) {
+        self.windowID = windowID
+        self.isKeyframe = isKeyframe
+        self.data = data
+    }
+}
+
+public enum Packet: Sendable, Equatable {
+    case message(Message)
+    case video(VideoFrame)
+}

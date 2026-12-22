@@ -1,58 +1,105 @@
 import AppKit
 import DriftCore
-import SwiftUI
+import MPMenuBarKit
 
 @main
 enum Main {
     static func main() {
-        if let report = UserDefaults.standard.string(forKey: "inputTest") {
-            InputTest.run(report: URL(filePath: report))
-        } else {
-            AgentApp.main()
-        }
+        if let report = UserDefaults.standard.string(forKey: "inputTest") { return InputTest.run(report: URL(filePath: report)) }
+        let delegate = AgentDelegate()
+        let app = NSApplication.shared
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        withExtendedLifetime(delegate) { app.run() }
     }
 }
 
-struct AgentApp: App {
-    @State private var server = AgentServer()
+/// The menu bar icon and its menu. While other MP Consulting apps run, they share one icon and the same menu opens under that.
+final class AgentDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let server = AgentServer()
+    private let menu = NSMenu()
+    private lazy var statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private lazy var group = MenuBarGroup(
+        member: MenuBarMember(id: Bundle.main.bundleIdentifier ?? "com.mpconsulting.DriftpaneAgent", name: "Driftpane Agent",
+                              symbol: "macwindow", order: 60, actions: [MenuBarAction(id: "quit", title: "Quit Driftpane Agent")]),
+        onOpen: { [weak self] anchor in
+            // Not from inside the shared menu's own tracking.
+            Task { @MainActor in self?.showMenu(below: anchor) }
+        },
+        onAction: { action in if action == "quit" { NSApp.terminate(nil) } })
 
-    var body: some Scene {
-        MenuBarExtra("Driftpane Agent", systemImage: server.isConnected ? "macwindow.on.rectangle" : "macwindow") {
-            AgentMenu(server: server)
-        }
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        menu.delegate = self
+        menu.autoenablesItems = false
+        statusItem.menu = menu
+        group.start()
+        syncIcon()
     }
-}
 
-private struct AgentMenu: View {
-    let server: AgentServer
+    private func syncIcon() {
+        withObservationTracking { [self] in
+            statusItem.button?.image = NSImage(systemSymbolName: server.isConnected ? "macwindow.on.rectangle" : "macwindow",
+                                               accessibilityDescription: "Driftpane Agent")
+            statusItem.isVisible = !group.hidesOwnIcon
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.syncIcon() }
+        }
+        updateProblem()
+    }
 
-    var body: some View {
-        Text(server.state)
-        Divider()
-        Text("Pairing code: \(server.code.formatted)")
-        Button("Copy Pairing Code") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(server.code.formatted, forType: .string)
-        }
-        Button("New Pairing Code") { server.resetCode() }
-        Button("Port: \(String(server.port))…", action: askForPort)
-        Divider()
-        if Permissions.canCapture {
-            Text("Screen Recording: allowed")
-        } else {
-            Button("Allow Screen Recording…") { Permissions.requestCapture() }
-        }
+    private func updateProblem() {
+        group.update(badge: 0, problem: Permissions.canCapture && Permissions.canControl ? nil : "Needs permission")
+    }
+
+    // MARK: Menu
+
+    private func showMenu(below anchor: NSRect) {
+        menu.popUp(positioning: nil, at: NSPoint(x: anchor.minX, y: anchor.minY - 4), in: nil)
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        updateProblem()
+        menu.removeAllItems()
+        add(server.state)
+        menu.addItem(.separator())
+        add("Pairing code: \(server.code.formatted)")
+        add("Copy Pairing Code", #selector(copyCode))
+        add("New Pairing Code", #selector(resetCode))
+        add("Port: \(String(server.port))…", #selector(askForPort))
+        menu.addItem(.separator())
+        if Permissions.canCapture { add("Screen Recording: allowed") } else { add("Allow Screen Recording…", #selector(allowCapture)) }
         if Permissions.canControl {
-            Text("Accessibility: full access")
+            add("Accessibility: full access")
         } else {
-            Button(Permissions.isControlLimited ? "Accessibility Is Limited: Allow Full Access…" : "Allow Accessibility…") { Permissions.requestControl() }
+            add(Permissions.isControlLimited ? "Accessibility Is Limited: Allow Full Access…" : "Allow Accessibility…", #selector(allowControl))
         }
-        Divider()
-        Button("Quit Driftpane Agent") { NSApp.terminate(nil) }
+        menu.addItem(.separator())
+        add("Share One Icon with MP Consulting Apps", #selector(toggleGroup)).state = group.isEnabled ? .on : .off
+        add("Quit Driftpane Agent", #selector(quit))
     }
+
+    /// Without an action it's a line of text.
+    @discardableResult
+    private func add(_ title: String, _ action: Selector? = nil) -> NSMenuItem {
+        let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.isEnabled = action != nil
+        return item
+    }
+
+    @objc private func copyCode() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(server.code.formatted, forType: .string)
+    }
+
+    @objc private func resetCode() { server.resetCode() }
+    @objc private func allowCapture() { Permissions.requestCapture() }
+    @objc private func allowControl() { Permissions.requestControl() }
+    @objc private func toggleGroup() { group.isEnabled.toggle() }
+    @objc private func quit() { NSApp.terminate(nil) }
 
     /// An alert, because a menu can't hold a text field and one number doesn't need a settings window.
-    private func askForPort() {
+    @objc private func askForPort() {
         let field = NSTextField(string: String(server.port))
         field.placeholderString = String(Service.defaultPort)
         field.frame = NSRect(x: 0, y: 0, width: 120, height: 24)

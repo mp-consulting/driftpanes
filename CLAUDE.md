@@ -1,15 +1,15 @@
 # Driftpane
 
-Shows windows of a remote Mac as separate local windows. Two Swift apps, no dependencies, macOS 14+:
+Shows windows of a remote Mac as separate local windows. Two Swift apps, macOS 14+, one dependency (menubar-kit, the menu bar icon shared with the other MP Consulting apps):
 an agent on the remote Mac and a client on the user's. `README.md` covers features, setup and limits.
 
 ## Layout
 
 | Target | What it is |
 |---|---|
-| `DriftCore` | Shared: messages (`Message.swift`), framing (`Wire`), TLS and pairing (`Pairing`, `PeerConnection`), HEVC (`Video`), clipboard, keyboard layouts, and the pure decisions (`Input`, `WindowRules`) |
-| `DriftAgent` | Menu bar app. `AgentServer` listens; one `Session` per client owns the streams, window list and pop-ups; `WindowStream` captures and encodes; `RemoteControl` replays input; `MenuBridge` reads and presses menus; `Accessibility` wraps the C API |
-| `DriftClient` | AppKit app with SwiftUI views. `ClientModel` is the state; `SavedConnection` and `SSHTunnel` get to the agent; `RemoteWindowController` and `RemoteView` are a floating window; `MenuMirror` swaps the menu bar |
+| `DriftCore` | Shared: messages (`Message.swift`), framing (`Wire`), TLS and pairing (`Pairing`, `PeerConnection`), HEVC (`Video`), sound (`Sound`), clipboard, keyboard layouts, file transfers (`FileTransfer`), and the pure decisions (`Input`, `WindowRules`) |
+| `DriftAgent` | Menu bar app. `AgentServer` listens; one `Session` per client owns the streams, window list and pop-ups; `WindowStream` captures and encodes; `RemoteControl` replays input; `MenuBridge` reads and presses menus; `AgentFiles` and `FileDrop` do file drags; `AppLibrary` lists apps for the launcher; `AppSound` taps the sound of floated apps; `Accessibility` wraps the C API |
+| `DriftClient` | AppKit app with SwiftUI views. `ClientModel` is the state; `SavedConnection` and `SSHTunnel` get to the agent; `RemoteWindowController` and `RemoteView` are a floating window; `FileTransfers` moves dragged files; `LauncherView` opens remote apps, at the Dock icon with `DockPlace`; `SoundPlayer` plays; `ScreenSharing` opens macOS's own; `WindowOverview` is App Exposé for a remote app; `MenuMirror` swaps the menu bar; `DockIcons` runs a helper app per remote app for its Dock icon |
 | `Resources/` | The icons, drawn by `scripts/make-icon.swift` |
 
 ## Commands
@@ -33,13 +33,18 @@ DRIFTPANE_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library/
   trailer and no "Generated with Claude Code" line.
 - **The agent gives full control of a Mac.** Never accept a connection without the pairing code, never log codes, typed
   text, clipboard content or window titles, and let input reach only floated windows and their pop-ups (`Session.target`).
+  A floated whole screen is the exception: its input goes to whatever is there.
 - **Permission prompts only from the agent's menu.** Everything else uses the checks that don't prompt (`Permissions`).
 - **Drop frames before encoding, never after.** Each frame depends on the one before. `WindowStream` keeps the newest
   frame and retries, because a window that stops changing sends no more.
 - **Input stays in order.** `AgentServer.serve` handles one message at a time. Don't start a task per message.
 - Tests never post input, touch the real clipboard or write to Application Support: pass a `SecretFile` directory and a
   unique pasteboard. Client tests talk to `FakeAgent`.
-- Client and agent must speak the same version. Messages the other side doesn't know are skipped, but nothing negotiates versions.
+- Client and agent must speak the same version. Messages the other side doesn't know are skipped. Raise
+  `AgentStatus.currentVersion` whenever a message changes: the client warns when the agent's differs.
+- **Files from the other side are untrusted.** `FileReceiver` refuses paths and links that leave its folder. The client asks
+  for dragged files by drag ID and index, and opens apps by an ID from the agent's list, never by path.
+- Build trial versions with `DIST=~/Library/Caches/Driftpane/trial scripts/bundle.sh`: people run the apps in `dist`.
 - The app targets are main-actor by default. Code called on capture or network queues is marked `nonisolated`.
 - Anything decidable without the system goes in `DriftCore`, with a test.
 - Capture, replayed input and Accessibility changes can't be tested automatically. Check them on two Macs, and say so
@@ -56,6 +61,35 @@ DRIFTPANE_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library/
 - In a login session that isn't on the physical screen (fast user switching, Screen Sharing as another user), events
   posted to `.cghidEventTap` don't even move the pointer; `.cgSessionEventTap` does. `Driftpane Agent.app --args -inputTest <file>`
   tries every route on a window of its own and writes what arrived.
+- In such a session Accessibility shows no windows: each app lists itself as its only window. Menu bars and the Dock still
+  work, so `WindowServer` raises windows by activating the app and pressing the title in its Window menu, restores them from
+  the Dock, and `RemoteControl.resize` drags the edges. `-inputTestWindow <title>` checks all of it on a scratch document.
+- A click lands on whatever window is on top, so `RemoteControl` checks that first and drops it otherwise (`isReachable`).
+- Any capture filter that names a window (`desktopIndependentWindow`, `including:`) makes macOS replace the window's red, yellow
+  and green buttons with a sharing control, a 66×20 window of the same app. Capturing the display minus all apps, with the
+  window as the exception, doesn't, and leaves black around the window (`WindowStream.Aim`).
+- Restarting the encoder for every size makes resizing stutter. While the client resizes, capture covers the whole area
+  the window may grow into, and every `VideoFrame` says how much of it the window fills. That is read from the picture's own
+  pixels: the window server's answer is newer than the picture, which left black or clipped edges.
+- `RemoteView` decodes video itself. `AVSampleBufferDisplayLayer` shows a picture some time after it gets it, so the picture
+  and the layer's frame didn't change together.
+- An edge drag loses its first few points, and apps under load lose more. `RemoteControl.dragEdge` starts inwards, then looks
+  and corrects before letting go. Edges behind the Dock can't be grabbed.
+- A window manager's size may not be possible for the remote app. `RemoteWindowController` then scales the picture into the
+  space given, instead of growing over the Dock.
+- ScreenCaptureKit's sound is silent in a session off the physical screen, and an `including:` filter costs the window
+  buttons. Core Audio process taps work there without another permission. Browsers play through helper processes, matched
+  with `responsibility_get_pid_responsible_for_pid`.
+- Whole screens are listed as windows with IDs from `RemoteWindow.screenID`, which the window server never gives out. They
+  have no menus, sizes or pop-ups of their own, and get a real title bar on the client.
+- Only the app knows if a double-click hit its title bar or a button in it. So the agent watches whether the window changes
+  size, and `windowZoomed` tells the client to fill its own screen. A drag during the app's zoom animation has no effect.
+- macOS's App Exposé shows all of Driftpane's windows together, and ⌃↓ never reaches an app. `Shortcut.overview` is the only
+  shortcut `RemoteView` keeps from the remote app.
+- A file drag shows up as a new `changeCount` on `NSPasteboard(name: .drag)`, sometimes after the last mouse movement.
+  Dropping needs a real drag session, so `FileDrop` starts one from an invisible panel under the pointer.
+- The Dock's Quit sends the helper an ordinary quit event. At logout that event has a `kAEQuitReason`.
+- macOS kills an app whose bundle doesn't match its signature, so `DockIcons` signs each helper on the spot.
 - Accessibility has no public window ID: windows are matched by frame, then title.
 - Reading Finder's whole menu bar (365 items) takes about 0.17 s with `AXUIElementCopyMultipleAttributeValues`.
 - `CGEvent` and `AXPosition` use global points from the top-left; AppKit counts from the bottom-left.

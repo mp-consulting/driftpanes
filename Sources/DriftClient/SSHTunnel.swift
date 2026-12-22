@@ -12,8 +12,9 @@ final class SSHTunnel {
     private let errors = Pipe()
     private let localPort: UInt16
 
-    init(destination: String, port: UInt16?, agentPort: UInt16 = Service.defaultPort, executable: URL = URL(filePath: "/usr/bin/ssh")) throws {
-        localPort = try Self.freePort()
+    init(destination: String, port: UInt16?, agentPort: UInt16 = Service.defaultPort, localPort preferred: UInt16 = 0,
+         executable: URL = URL(filePath: "/usr/bin/ssh")) throws {
+        localPort = try (try? Self.freePort(preferred)) ?? Self.freePort()
         process.executableURL = executable
         process.arguments = try Self.arguments(destination: destination, port: port, agentPort: agentPort, localPort: localPort)
         process.standardInput = FileHandle.nullDevice
@@ -54,6 +55,8 @@ final class SSHTunnel {
         throw Failure(errorDescription: "SSH didn't connect in time.")
     }
 
+    var isOpen: Bool { process.isRunning }
+
     func close() {
         if process.isRunning { process.terminate() }
     }
@@ -72,8 +75,8 @@ final class SSHTunnel {
 
     // MARK: Loopback sockets
 
-    private static func freePort() throws -> UInt16 {
-        try withLoopbackSocket(port: 0) { socket, address, length in
+    private static func freePort(_ port: UInt16 = 0) throws -> UInt16 {
+        try withLoopbackSocket(port: port) { socket, address, length in
             var length = length
             guard bind(socket, address, length) == 0, getsockname(socket, address, &length) == 0 else {
                 throw Failure(errorDescription: "No local port is free.")

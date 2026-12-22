@@ -51,6 +51,11 @@ nonisolated enum Accessibility {
         return matches.first { value(kAXTitleAttribute, of: $0) as? String == title } ?? matches.first
     }
 
+    /// False while this login session isn't on the physical screen: each app then lists itself as its only window.
+    static func showsWindows(pid: pid_t) -> Bool {
+        elements(kAXWindowsAttribute, of: app(pid)).contains { value(kAXRoleAttribute, of: $0) as? String == kAXWindowRole }
+    }
+
     /// Sheets share layer 0 with ordinary windows. They differ in not being in the app's window list,
     /// while one of its windows has a sheet. `nil` means it's too early to tell, such as during an animation.
     static func isSheet(pid: pid_t, frame: CGRect) -> Bool? {

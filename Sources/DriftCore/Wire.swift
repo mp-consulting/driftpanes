@@ -1,18 +1,22 @@
 import Foundation
 
 /// Framing: 4-byte big-endian body length, 1-byte kind, body.
-/// Control messages are JSON. Video is binary, to avoid base64 on every frame.
+/// Control messages are JSON. Video, sound and file contents are binary, to avoid base64.
 public enum Wire {
     public static let headerSize = 5
+    /// Window ID, keyframe flag, and the width and height of the content (0 for all of the picture).
+    private static let videoHeaderSize = 13
     public static let maximumBodySize = 32 * 1024 * 1024
 
-    public enum Kind: UInt8, Sendable { case message = 0, video = 1 }
+    public enum Kind: UInt8, Sendable { case message = 0, video = 1, file = 2, sound = 3 }
 
     public enum WireError: Error, Equatable {
         case malformedHeader
         case unknownKind(UInt8)
         case bodyTooLarge(Int)
         case malformedVideo
+        case malformedFile
+        case malformedSound
     }
 
     public static func encode(_ packet: Packet) throws -> Data {
@@ -24,10 +28,25 @@ public enum Wire {
             body = try JSONEncoder().encode(message)
         case .video(let frame):
             kind = .video
-            var data = Data(capacity: 5 + frame.data.count)
+            var data = Data(capacity: videoHeaderSize + frame.data.count)
             data.append(bigEndian: frame.windowID)
             data.append(frame.isKeyframe ? 1 : 0)
+            data.append(bigEndian: frame.content?.width ?? 0)
+            data.append(bigEndian: frame.content?.height ?? 0)
             data.append(frame.data)
+            body = data
+        case .file(let chunk):
+            kind = .file
+            var data = Data(capacity: 8 + chunk.data.count)
+            data.append(bigEndian: chunk.transferID)
+            data.append(bigEndian: chunk.entry)
+            data.append(chunk.data)
+            body = data
+        case .sound(let sound):
+            kind = .sound
+            var data = Data(capacity: 4 + sound.samples.count)
+            data.append(bigEndian: sound.sampleRate)
+            data.append(sound.samples)
             body = data
         }
         guard body.count <= maximumBodySize else { throw WireError.bodyTooLarge(body.count) }
@@ -53,12 +72,21 @@ public enum Wire {
         case .message:
             return .message(try JSONDecoder().decode(Message.self, from: body))
         case .video:
-            guard body.count > 5 else { throw WireError.malformedVideo }
+            guard body.count > videoHeaderSize else { throw WireError.malformedVideo }
+            let width = body.dropFirst(5).readUInt32(), height = body.dropFirst(9).readUInt32()
             return .video(VideoFrame(
                 windowID: body.readUInt32(),
                 isKeyframe: body[body.startIndex + 4] == 1,
-                data: Data(body.dropFirst(5))
+                content: width > 0 && height > 0 ? .init(width: width, height: height) : nil,
+                data: Data(body.dropFirst(videoHeaderSize))
             ))
+        case .file:
+            guard body.count > 8 else { throw WireError.malformedFile }
+            return .file(FileChunk(transferID: body.readUInt32(), entry: body.dropFirst(4).readUInt32(), data: Data(body.dropFirst(8))))
+        case .sound:
+            guard body.count > 4, (body.count - 4).isMultiple(of: Sound.bytesPerFrame),
+                  Sound.sampleRates.contains(body.readUInt32()) else { throw WireError.malformedSound }
+            return .sound(Sound(sampleRate: body.readUInt32(), samples: Data(body.dropFirst(4))))
         }
     }
 }

@@ -1,0 +1,74 @@
+import Foundation
+import Testing
+@testable import DriftCore
+
+struct FileTransferTests {
+    private let root = URL.temporaryDirectory.appending(path: "driftpane-test-\(UUID().uuidString)")
+
+    private func make(_ path: String, _ text: String) throws -> URL {
+        let url = root.appending(path: path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
+        return url
+    }
+
+    /// Sends every byte straight from the sender's list to a receiver.
+    private func copy(_ items: [URL]) throws -> [URL] {
+        let files = try FileSender.entries(of: items)
+        let receiver = try FileReceiver(entries: files.map(\.entry), folder: root.appending(path: "received"))
+        for (index, file) in files.enumerated() where file.entry.size > 0 {
+            let data = try Data(contentsOf: file.source)
+            let middle = data.count / 2
+            for part in [data.prefix(middle), data.dropFirst(middle)] where !part.isEmpty {
+                try receiver.write(FileChunk(transferID: 1, entry: UInt32(index), data: Data(part)))
+            }
+        }
+        return try receiver.finish()
+    }
+
+    @Test func copiesFilesAndFoldersWithTheSameName() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try make("a/note.txt", "one"), second = try make("b/note.txt", "two")
+        _ = try make("App/bin/tool", "run")
+        _ = try make("App/empty", "")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.appending(path: "App/bin/tool").path)
+        try FileManager.default.createSymbolicLink(atPath: root.appending(path: "App/current").path, withDestinationPath: "bin/tool")
+
+        let copied = try copy([first, second, root.appending(path: "App")])
+        #expect(copied.map(\.lastPathComponent) == ["note.txt", "note.txt", "App"])
+        #expect(try String(contentsOf: copied[0], encoding: .utf8) == "one")
+        #expect(try String(contentsOf: copied[1], encoding: .utf8) == "two")
+        #expect(FileManager.default.isExecutableFile(atPath: copied[2].appending(path: "bin/tool").path))
+        #expect(try String(contentsOf: copied[2].appending(path: "current"), encoding: .utf8) == "run")
+        #expect(FileManager.default.fileExists(atPath: copied[2].appending(path: "empty").path))
+    }
+
+    @Test(arguments: ["../x", "0/../../x", "/etc/x", "0//x", "0/./x", "x", "", "0/a\0b"])
+    func refusesPathsThatLeaveTheFolder(path: String) {
+        defer { try? FileManager.default.removeItem(at: root) }
+        #expect(throws: FileTransferError.unsafePath) {
+            try FileReceiver(entries: [FileEntry(path: path, kind: .file(size: 1))], folder: root)
+        }
+    }
+
+    @Test(arguments: [("bin/tool", true), ("../App/x", false), ("../../x", false), ("/etc/passwd", false), ("a/../../../x", false), ("", false)])
+    func linksStayInside(target: String, isAllowed: Bool) {
+        #expect(FileReceiver.staysInside(target: target, of: "0/App/link") == isAllowed)
+    }
+
+    @Test func refusesMoreOrLessThanAnnounced() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let receiver = try FileReceiver(entries: [FileEntry(path: "0/a", kind: .file(size: 3))], folder: root)
+        #expect(throws: FileTransferError.unexpectedData) { try receiver.write(FileChunk(transferID: 1, entry: 0, data: Data(count: 4))) }
+        #expect(throws: FileTransferError.unexpectedData) { try receiver.write(FileChunk(transferID: 1, entry: 9, data: Data(count: 1))) }
+        try receiver.write(FileChunk(transferID: 1, entry: 0, data: Data(count: 2)))
+        #expect(throws: FileTransferError.incomplete) { try receiver.finish() }
+    }
+
+    @Test func chunksSurviveTheWire() throws {
+        let packet = Packet.file(FileChunk(transferID: 7, entry: 300, data: Data([1, 2, 3])))
+        let data = try Wire.encode(packet)
+        let header = try Wire.decodeHeader(data.prefix(Wire.headerSize))
+        #expect(try Wire.decodeBody(Data(data.dropFirst(Wire.headerSize)), kind: header.kind) == packet)
+    }
+}

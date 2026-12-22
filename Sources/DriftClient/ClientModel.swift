@@ -17,18 +17,55 @@ final class ClientModel {
     /// By app name.
     private(set) var icons: [String: NSImage] = [:]
     private(set) var thumbnails: [UInt32: NSImage] = [:]
+    /// What the launcher can open, and their icons by app ID.
+    private(set) var apps: [InstalledApp] = []
+    private(set) var appIcons: [String: NSImage] = [:]
     /// Thumbnails are only sent while the window list can be seen.
     @ObservationIgnored var isListVisible = false {
-        didSet { if isListVisible != oldValue { peer?.send(.watchThumbnails(isListVisible)) } }
+        didSet { if isListVisible != oldValue { watchThumbnails() } }
     }
+
+    /// In pixels, following the slider above the window list.
+    var thumbnailWidth = ThumbnailSize.pixels(forPoints: 0) {
+        didSet { if isListVisible, thumbnailWidth != oldValue { watchThumbnails() } }
+    }
+
+    /// Its pictures are big, whatever the slider says.
+    @ObservationIgnored var overviewApp: String?
+    @ObservationIgnored var isOverviewShown = false {
+        didSet { if isOverviewShown != oldValue { watchThumbnails() } }
+    }
+
+    private func watchThumbnails() {
+        let width = isOverviewShown ? ThumbnailSize.pixels(forPoints: .infinity) : isListVisible ? thumbnailWidth : nil
+        peer?.send(.watchThumbnails(width: width, app: isOverviewShown ? overviewApp : nil))
+    }
+
+    private static let hearsAppsKey = "hearsApps"
+    /// Plays the sound of the apps with a floating window.
+    var hearsApps = UserDefaults.standard.object(forKey: hearsAppsKey) as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(hearsApps, forKey: Self.hearsAppsKey)
+            peer?.send(.hearApps(hearsApps))
+            if !hearsApps { sound.stop() }
+        }
+    }
+
     var errorMessage: String?
 
     @ObservationIgnored var menus: MenuMirror? { didSet { connectMenus() } }
+    @ObservationIgnored var dock: DockIcons?
+    @ObservationIgnored let files = FileTransfers()
+    @ObservationIgnored private lazy var sound = SoundPlayer()
+    /// Tests listen here instead of making noise.
+    @ObservationIgnored lazy var playSound: (Sound) -> Void = { [weak self] in self?.sound.play($0) }
     @ObservationIgnored private let file: SecretFile<[SavedConnection]>
     @ObservationIgnored private let sshExecutable: URL
     @ObservationIgnored private var tunnel: SSHTunnel?
+    @ObservationIgnored lazy var screenSharing = ScreenSharing(sshExecutable: sshExecutable)
+    @ObservationIgnored private var current: SavedConnection?
     @ObservationIgnored private let clipboard: Clipboard
-    @ObservationIgnored private var focusedID: UInt32?
+    @ObservationIgnored private(set) var focusedID: UInt32?
     @ObservationIgnored private var browser: NWBrowser?
     @ObservationIgnored private var peer: PeerConnection?
     @ObservationIgnored private(set) var controllers: [UInt32: RemoteWindowController] = [:]
@@ -39,6 +76,10 @@ final class ClientModel {
         self.sshExecutable = sshExecutable
         connections = file.load() ?? []
         self.clipboard = clipboard
+        files.onProblem = { [weak self] problem in
+            self?.errorMessage = problem
+            NSSound.beep()
+        }
         browse()
     }
 
@@ -71,6 +112,7 @@ final class ClientModel {
     // MARK: Connecting
 
     func connect(to connection: SavedConnection) {
+        defer { current = connection }
         switch connection.route {
         case .network(let service):
             connect(name: connection.name, code: connection.code,
@@ -80,6 +122,17 @@ final class ClientModel {
                     endpoint: .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? .any))
         case .ssh(let destination, let port, let agentPort):
             connectThroughSSH(connection, destination: destination, port: port, agentPort: agentPort ?? Service.defaultPort)
+        }
+    }
+
+    /// The connected Mac's whole screen, in Screen Sharing.
+    func shareScreen() {
+        guard case .connected(let name) = phase, let current else { return }
+        let found = peer?.remoteEndpoint
+        Task {
+            do { try await screenSharing.show(current, found: found) } catch {
+                errorMessage = "Couldn't open Screen Sharing for \(name). \(error.localizedDescription)"
+            }
         }
     }
 
@@ -135,6 +188,8 @@ final class ClientModel {
         let old = peer
         // Cleared first, so closing the floating windows below sends nothing.
         peer = nil
+        files.use(nil)
+        if old != nil { sound.stop() }
         old?.close()
         tunnel?.close()
         tunnel = nil
@@ -144,8 +199,11 @@ final class ClientModel {
         menus?.restoreLocalMenus()
         floating = []
         windows = []
+        updateDock()
         icons = [:]
         thumbnails = [:]
+        apps = []
+        appIcons = [:]
         status = nil
         phase = .disconnected
     }
@@ -171,9 +229,15 @@ final class ClientModel {
             switch event {
             case .ready:
                 phase = .connected(name)
-                if isListVisible { peer.send(.watchThumbnails(true)) }
+                files.use(peer)
+                peer.send(.hearApps(hearsApps))
+                if isListVisible { watchThumbnails() }
             case .packet(.video(let frame)):
                 view(for: frame.windowID)?.show(frame)
+            case .packet(.file(let chunk)):
+                files.receive(chunk)
+            case .packet(.sound(let moment)):
+                if hearsApps { playSound(moment) }
             case .packet(.message(let message)):
                 handle(message)
             case .closed(let reason):
@@ -199,10 +263,17 @@ final class ClientModel {
             }
         case .appIcon(let app, let png):
             icons[app] = NSImage(data: png)
+            updateDock()
+        case .apps(let installed):
+            apps = installed
+        case .launcherIcon(let id, let png):
+            appIcons[id] = NSImage(data: png)
+        case .appFailed(let name, let reason):
+            errorMessage = "\(name) didn't open. \(reason)"
         case .thumbnail(let id, let jpeg):
             if windows.contains(where: { $0.id == id }) { thumbnails[id] = NSImage(data: jpeg) }
-        case .videoFormat(let id, let sets):
-            view(for: id)?.setParameterSets(sets)
+        case .videoFormat(let id, let sets, let pixelsPerPoint):
+            view(for: id)?.setParameterSets(sets, pixelsPerPoint: pixelsPerPoint)
         case .cornerRadius(let id, let radius):
             controllers.values.first { $0.view(for: id) != nil }?.setCornerRadius(radius, for: id)
         case .popups(let popups):
@@ -211,6 +282,8 @@ final class ClientModel {
             if controllers[id] == nil, let window = windows.first(where: { $0.id == id }) { toggle(window) }
         case .windowDragStarted(let id):
             controllers[id]?.startWindowDrag()
+        case .windowZoomed(let id):
+            controllers[id]?.zoom()
         case .menu(let id, let entries):
             if id == focusedID { menus?.show(entries) }
         case .streamFailed(let id, let reason):
@@ -218,7 +291,15 @@ final class ClientModel {
             errorMessage = "The remote window stopped: \(reason)"
         case .clipboard(let content):
             clipboard.write(content)
-        case .watchThumbnails, .startStream, .stopStream, .requestKeyframe, .focus, .resize, .mouse, .scroll, .key, .releaseAllInput,
+        case .fileDragStarted(let id, let windowID, let dragged):
+            view(for: windowID)?.remoteDragStarted(id, files: dragged)
+        case .filesDropped(let id, let problem):
+            files.dropped(id, problem: problem)
+        case .transferStarted(let id, let entries):
+            files.started(id, entries: entries)
+        case .transferFinished(let id, let problem):
+            files.finished(id, problem: problem)
+        case .takeFileDrag, .requestFile, .dropFiles, .dropDraggedFiles, .watchThumbnails, .startStream, .stopStream, .requestKeyframe, .focus, .resize, .resizing, .hearApps, .requestApps, .openApp, .quitApp, .mouse, .scroll, .key, .releaseAllInput,
              .requestMenu, .performMenuItem:
             break
         }
@@ -226,28 +307,101 @@ final class ClientModel {
 
     // MARK: Floating windows
 
+    /// The windows of one app, as the list shows them.
+    struct WindowGroup: Identifiable, Equatable {
+        var app: String
+        var windows: [RemoteWindow]
+        var id: String { app }
+        var isScreen: Bool { windows.contains(where: \.isScreen) }
+    }
+
+    /// Whole screens first, then the apps by name.
+    var groups: [WindowGroup] {
+        let screens = windows.filter(\.isScreen)
+        let apps = Dictionary(grouping: windows.filter { !$0.isScreen }, by: \.app).map { WindowGroup(app: $0.key, windows: $0.value) }
+            .sorted { $0.app.localizedStandardCompare($1.app) == .orderedAscending }
+        return (screens.isEmpty ? [] : [WindowGroup(app: screens[0].app, windows: screens)]) + apps
+    }
+
+    /// The remote app whose window has the keyboard here.
+    var focusedApp: String? { windows.first { $0.id == focusedID && !$0.isScreen }?.app }
+
+    /// What the overview shows for an app, or for all of them.
+    func overview(of app: String?) -> [RemoteWindow] { groups.filter { !$0.isScreen && (app == nil || $0.app == app) }.flatMap(\.windows) }
+
+    /// Opens it here first if need be.
+    func bringToFront(_ window: RemoteWindow) {
+        if let controller = controllers[window.id] { controller.bringToFront() } else { float(window).show() }
+    }
+
+    /// The remote Mac's main screen in a window here.
+    func showWholeScreen() {
+        if let screen = windows.first(where: \.isScreen) { bringToFront(screen) }
+    }
+
     func toggle(_ window: RemoteWindow) {
-        if let controller = controllers[window.id] { return controller.close() }
+        if let controller = controllers[window.id] { controller.close() } else { float(window).show() }
+    }
+
+    /// For many at once: they open behind the window list, so it stays within reach and the remote Mac doesn't raise each one.
+    func setFloating(_ window: RemoteWindow, _ isFloating: Bool) {
+        guard isFloating != (controllers[window.id] != nil) else { return }
+        if isFloating { float(window).showInBackground(position: controllers.count - 1) } else { controllers[window.id]?.close() }
+    }
+
+    private func float(_ window: RemoteWindow) -> RemoteWindowController {
         let id = window.id
         let controller = RemoteWindowController(
             window,
+            files: files,
             send: { [weak self] in self?.peer?.send($0) },
             onFocus: { [weak self] in self?.focused(id) },
             onClose: { [weak self] in
                 self?.controllers[id] = nil
                 if self?.focusedID == id { self?.unfocus() }
                 self?.floating.remove(id)
+                self?.updateDock()
                 self?.peer?.send(.stopStream(windowID: id))
             })
         controllers[id] = controller
         floating.insert(id)
+        updateDock()
         peer?.send(.startStream(windowID: id))
-        controller.show()
+        return controller
     }
 
     private func view(for id: UInt32) -> RemoteView? {
         controllers[id]?.view(for: id) ?? controllers.values.lazy.compactMap { $0.view(for: id) }.first
     }
+
+    private func controllers(of app: String) -> [RemoteWindowController] {
+        windows.filter { $0.app == app }.compactMap { controllers[$0.id] }
+    }
+
+    private func updateDock() {
+        dock?.show(icons.filter { app, _ in windows.contains { $0.app == app && floating.contains($0.id) } })
+    }
+
+    /// Brings all of an app's windows forward, like a click on its Dock icon. Minimized ones only when there are no others.
+    func activate(app: String) {
+        let all = controllers(of: app)
+        let visible = all.filter { !$0.window.isMiniaturized }
+        for controller in visible.isEmpty ? Array(all.prefix(1)) : visible { controller.bringToFront() }
+    }
+
+    /// Asks each time, since apps come and go. The last list stays visible meanwhile.
+    func loadApps() { peer?.send(.requestApps) }
+
+    func open(_ app: InstalledApp) { peer?.send(.openApp(id: app.id)) }
+
+    /// Quits the app on the remote Mac. Its windows here close when it's really gone: it may ask to save first.
+    func quit(app: String) {
+        guard let window = windows.first(where: { $0.app == app && floating.contains($0.id) }) else { return }
+        peer?.send(.quitApp(windowID: window.id))
+        activate(app: app)
+    }
+
+    func stopMirroring(app: String) { controllers(of: app).forEach { $0.close() } }
 
     var hasFocusedWindow: Bool { focusedID != nil }
 
@@ -264,12 +418,12 @@ final class ClientModel {
         focusedID = id
         // The local clipboard is only sent when the user moves into a remote window.
         if let content = clipboard.newContent() { peer?.send(.clipboard(content)) }
-        peer?.send(.requestMenu(windowID: id))
+        if RemoteWindow.isScreen(id) { menus?.showNone() } else { peer?.send(.requestMenu(windowID: id)) }
     }
 
     private func connectMenus() {
         menus?.onOpen = { [weak self] in
-            if let self, let focusedID { peer?.send(.requestMenu(windowID: focusedID)) }
+            if let self, let focusedID, !RemoteWindow.isScreen(focusedID) { peer?.send(.requestMenu(windowID: focusedID)) }
         }
         menus?.onPick = { [weak self] path, title in
             if let self, let focusedID { peer?.send(.performMenuItem(windowID: focusedID, path: path, title: title)) }

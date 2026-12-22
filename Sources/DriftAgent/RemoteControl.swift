@@ -7,11 +7,23 @@ final class RemoteControl {
     private struct TitleBarDrag {
         var id: CGWindowID
         var start: CGRect
+        var pressedAt: CGPoint
         /// The client moves its own window now, so the rest of the drag is not replayed here.
         var isHandedOver = false
     }
 
+    /// A window following the client's resize. Through Accessibility, or by a corner held with the mouse.
+    private struct LiveResize {
+        var id: CGWindowID
+        var element: AXUIElement?
+        var grip: WindowRules.CornerGrip?
+    }
+
     private(set) var focusedID: CGWindowID?
+    private var live: LiveResize?
+    /// The newest size for `live`. Older ones are skipped when the app is slow.
+    private var liveSize: CGSize?
+    private var liveTask: Task<Void, Never>?
     /// Events go into this login session, not in at the hardware level: that belongs to whoever is on the
     /// physical screen, who may be another user when this session is in the background.
     private static let tap = CGEventTapLocation.cgSessionEventTap
@@ -22,20 +34,39 @@ final class RemoteControl {
     private var heldKeys: [UInt16: UInt16] = [:]
     private var heldButtons: Set<Int> = []
     private var lastPoint = CGPoint.zero
+    /// Where the left button went down.
+    private(set) var pressPoint = CGPoint.zero
 
     // MARK: Mouse
 
     /// Returns true when the user turned out to be dragging the window by its title bar.
     func handle(_ input: MouseInput, in window: WindowTarget) async -> Bool {
-        if input.phase == .down { await focus(window) }
+        if window.screen == nil, input.phase == .down {
+            await focus(window)
+            // Another window may still cover this one, and mustn't get the click.
+            guard let frame = WindowInfo.frame(of: window.id) else { return false }
+            var mapper = mapper
+            let point = mapper.location(for: input, frame: frame)
+            if !window.isPopup, !Self.isOnTop(window, at: point, frame: frame) {
+                await WindowServer.raise(window)
+                guard let frame = WindowInfo.frame(of: window.id),
+                      Self.isReachable(window, at: mapper.location(for: input, frame: frame)) else { return false }
+            }
+        } else if input.phase != .move, input.phase != .down, !heldButtons.contains(input.button) {
+            // Belongs to a press that was never replayed.
+            return false
+        }
         if let drag, drag.isHandedOver, input.phase != .down { return false }
-        guard let frame = WindowInfo.frame(of: window.id) else { return false }
+        guard let frame = window.frame else { return false }
+        // Whatever gets clicked there comes forward, so no window can be counted on to be in front.
+        if window.screen != nil { focusedID = nil }
 
         let point = mapper.location(for: input, frame: frame)
         switch input.phase {
         case .down:
             heldButtons.insert(input.button)
-            drag = input.button == 0 && !window.isPopup ? TitleBarDrag(id: window.id, start: frame) : nil
+            if input.button == 0 { pressPoint = point }
+            drag = input.button == 0 && !window.isPopup && window.screen == nil ? TitleBarDrag(id: window.id, start: frame, pressedAt: point) : nil
         case .up: heldButtons.remove(input.button)
         case .move, .drag: break
         }
@@ -46,19 +77,23 @@ final class RemoteControl {
     /// Puts the remote window back where it was and lets the client move its own window instead.
     /// That way the window isn't confined to the remote screen, and moving it has no lag.
     func handOverDrag(of window: WindowTarget) -> Bool {
-        guard let start = drag?.start, drag?.id == window.id, drag?.isHandedOver == false,
+        guard let start = drag?.start, let pressedAt = drag?.pressedAt, drag?.id == window.id, drag?.isHandedOver == false,
               let current = WindowInfo.frame(of: window.id), WindowRules.isMoved(from: start, to: current) else { return false }
         drag?.isHandedOver = true
         mapper = PointerMapper()
-        if heldButtons.remove(0) != nil { postMouse(.up, button: 0, at: lastPoint, clickCount: 1, modifiers: 0) }
-        if let element = Accessibility.window(pid: window.pid, frame: current, title: window.title) {
-            Accessibility.set(position: start.origin, of: element)
+        let element = Accessibility.window(pid: window.pid, frame: current, title: window.title)
+        if heldButtons.remove(0) != nil {
+            // Without Accessibility, drag it back.
+            if element == nil { postMouse(.drag, button: 0, at: pressedAt, clickCount: 1, modifiers: 0) }
+            postMouse(.up, button: 0, at: lastPoint, clickCount: 1, modifiers: 0)
         }
+        if let element { Accessibility.set(position: start.origin, of: element) }
         return true
     }
 
     func handle(_ input: ScrollInput, in window: WindowTarget) {
-        guard let frame = WindowInfo.frame(of: window.id),
+        guard let frame = window.frame,
+              Self.isReachable(window, at: PointerMapper.point(input.position, in: frame)),
               let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
                                   wheel1: Int32(input.deltaY.rounded().clamped(to: -10_000...10_000)),
                                   wheel2: Int32(input.deltaX.rounded().clamped(to: -10_000...10_000)), wheel3: 0) else { return }
@@ -94,6 +129,8 @@ final class RemoteControl {
         heldButtons = []
         mapper = PointerMapper()
         drag = nil
+        live = nil
+        liveSize = nil
         focusedID = nil
     }
 
@@ -101,29 +138,194 @@ final class RemoteControl {
 
     func focus(_ window: WindowTarget) async {
         // Raising anything would close an open menu.
-        guard !window.isPopup else { return }
+        guard !window.isPopup, window.screen == nil else { return }
         let isInFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid
-        guard focusedID != window.id || !isInFront else { return }
+        // A minimized window can still be the one that had focus last.
+        let isOnScreen = WindowInfo.onScreen().contains { $0.id == window.id }
+        guard focusedID != window.id || !isInFront || !isOnScreen else { return }
         if let element = element(for: window) {
             if Accessibility.value(kAXMinimizedAttribute, of: element) as? Bool == true {
                 Accessibility.set(kAXMinimizedAttribute, of: element, to: kCFBooleanFalse)
             }
             AXUIElementPerformAction(element, kAXRaiseAction as CFString)
             Accessibility.set(kAXMainAttribute, of: element, to: kCFBooleanTrue)
+            Accessibility.set(kAXFrontmostAttribute, of: Accessibility.app(window.pid), to: kCFBooleanTrue)
+        } else {
+            if !isOnScreen { await WindowServer.restore(window) }
+            await WindowServer.raise(window)
         }
-        Accessibility.set(kAXFrontmostAttribute, of: Accessibility.app(window.pid), to: kCFBooleanTrue)
         focusedID = window.id
         // Give the window server time to reorder, or the first click lands on the window that was on top.
         try? await Task.sleep(for: .milliseconds(60))
     }
 
-    func resize(_ window: WindowTarget, to size: CGSize) {
-        guard size.width >= 1, size.height >= 1, let element = element(for: window) else { return }
-        Accessibility.set(size: size, of: element)
+    /// Follows a resize that is still going on. `resize` ends it.
+    func followResize(_ window: WindowTarget, to size: CGSize) async {
+        guard size.width >= 1, size.height >= 1 else { return }
+        if live?.id != window.id {
+            await endLiveResize()
+            guard await beginLiveResize(window) else { return }
+        }
+        guard let live else { return }
+        guard let element = live.element else {
+            guard let grip = live.grip else { return }
+            return mouse(.drag, at: grip.target(for: size))
+        }
+        liveSize = size
+        guard liveTask == nil else { return }
+        liveTask = Task {
+            while let size = liveSize {
+                liveSize = nil
+                Accessibility.set(size: size, of: element)
+                // Lets newer sizes in.
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            liveTask = nil
+        }
+    }
+
+    private func beginLiveResize(_ window: WindowTarget) async -> Bool {
+        await focus(window)
+        guard heldButtons.isEmpty, let frame = WindowInfo.frame(of: window.id) else { return false }
+        var resize = LiveResize(id: window.id, element: element(for: window))
+        if resize.element == nil, let grip = WindowRules.CornerGrip(frame: frame, screen: Self.screen) {
+            let handle = grip.handle, probe = CGPoint(x: handle.x - 8, y: handle.y - 8)
+            // Raising takes a third of a second, so only if needed.
+            if !Self.isOnTop(window, at: probe, frame: frame) { await WindowServer.raise(window) }
+            if Self.isReachable(window, at: probe) {
+                resize.grip = grip
+                mouse(.move, at: handle)
+                try? await Task.sleep(for: .milliseconds(30))
+                heldButtons.insert(0)
+                mouse(.down, at: handle)
+                // Apps count from the first movement, so that one goes nowhere.
+                try? await Task.sleep(for: .milliseconds(15))
+                mouse(.drag, at: handle)
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+        }
+        live = resize
+        return true
+    }
+
+    private func endLiveResize() async {
+        guard let ended = live else { return }
+        live = nil
+        liveSize = nil
+        await liveTask?.value
+        guard ended.grip != nil, heldButtons.remove(0) != nil else { return }
+        try? await Task.sleep(for: .milliseconds(40))
+        mouse(.up, at: lastPoint)
+        try? await Task.sleep(for: .milliseconds(60))
+    }
+
+    /// Without the menu bar and the Dock: an edge below the Dock can't be grabbed, the Dock would get the click.
+    private static var screen: CGRect {
+        guard let main = NSScreen.screens.first else { return CGDisplayBounds(CGMainDisplayID()) }
+        return CGRect(x: main.visibleFrame.minX, y: main.frame.maxY - main.visibleFrame.maxY,
+                      width: main.visibleFrame.width, height: main.visibleFrame.height)
+    }
+
+    func resize(_ window: WindowTarget, to size: CGSize) async {
+        guard size.width >= 1, size.height >= 1 else { return }
+        if live?.id == window.id, live?.grip != nil { await followResize(window, to: size) }
+        await endLiveResize()
+        if let element = element(for: window) { return Accessibility.set(size: size, of: element) }
+        // Following along may already have done it.
+        if let frame = WindowInfo.frame(of: window.id), WindowRules.edgeDrags(from: frame, to: size, screen: Self.screen).isEmpty { return }
+        await focus(window)
+        await WindowServer.raise(window)
+        // A busy app can miss the last movement, so look and correct.
+        var failures = 0
+        for _ in 0..<4 {
+            guard heldButtons.isEmpty, let frame = WindowInfo.frame(of: window.id) else { return }
+            let steps = WindowRules.edgeDrags(from: frame, to: size, screen: Self.screen)
+            for step in steps {
+                guard let now = WindowInfo.frame(of: window.id) else { return }
+                await dragEdge(step, of: now, window: window)
+            }
+            if steps.isEmpty { return }
+            // The app won't go any further, unless it was just too busy to notice.
+            if WindowInfo.frame(of: window.id)?.size == frame.size {
+                failures += 1
+                if failures == 2 { return }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+
+    /// Resizes the way a person would. Slow enough for the app to follow, and it always lets go.
+    private func dragEdge(_ step: WindowRules.EdgeDrag, of frame: CGRect, window: WindowTarget) async {
+        let start = step.handle(of: frame)
+        guard Self.isReachable(window, at: step.probe(of: frame)) else { return }
+        let end = CGPoint(x: start.x + step.offset.dx, y: start.y + step.offset.dy)
+        postMouse(.move, button: 0, at: start, clickCount: 1, modifiers: 0)
+        try? await Task.sleep(for: .milliseconds(60))
+        postMouse(.down, button: 0, at: start, clickCount: 1, modifiers: 0)
+        let first = CGPoint(x: start.x + step.runUp.dx, y: start.y + step.runUp.dy)
+        for index in 0...6 {
+            try? await Task.sleep(for: .milliseconds(15))
+            let part = CGFloat(index) / 6
+            postMouse(.drag, button: 0, at: CGPoint(x: first.x + (end.x - first.x) * part, y: first.y + (end.y - first.y) * part),
+                      clickCount: 1, modifiers: 0)
+        }
+        // Still holding the edge, look where it is and put it right.
+        var point = end
+        for _ in 0..<5 {
+            try? await Task.sleep(for: .milliseconds(80))
+            guard let now = WindowInfo.frame(of: window.id) else { break }
+            let rest = step.correction(from: frame, now: now)
+            let next = CGPoint(x: min(max(point.x + rest.dx, Self.screen.minX), Self.screen.maxX - 1),
+                               y: min(max(point.y + rest.dy, Self.screen.minY), Self.screen.maxY - 1))
+            guard abs(rest.dx) >= 1 || abs(rest.dy) >= 1, next != point else { break }
+            point = next
+            postMouse(.drag, button: 0, at: point, clickCount: 1, modifiers: 0)
+        }
+        postMouse(.up, button: 0, at: point, clickCount: 1, modifiers: 0)
+        try? await Task.sleep(for: .milliseconds(80))
+    }
+
+    /// True when the topmost ordinary window at `point` belongs to the window's app.
+    static func isReachable(_ window: WindowTarget, at point: CGPoint) -> Bool {
+        window.isPopup || window.screen != nil || topWindow(at: point)?.pid == window.pid
+    }
+
+    /// Its own overlays, such as the window buttons, count as part of it.
+    private static func isOnTop(_ window: WindowTarget, at point: CGPoint, frame: CGRect) -> Bool {
+        guard let top = topWindow(at: point) else { return false }
+        return top.id == window.id || (top.pid == window.pid && WindowRules.isOverlay(top.frame, on: frame))
+    }
+
+    private static func topWindow(at point: CGPoint) -> WindowInfo? {
+        WindowInfo.onScreen().first { $0.layer == 0 && $0.alpha > 0 && $0.frame.contains(point) }
     }
 
     private func element(for window: WindowTarget) -> AXUIElement? {
         WindowInfo.frame(of: window.id).flatMap { Accessibility.window(pid: window.pid, frame: $0, title: window.title) }
+    }
+
+    // MARK: File drags
+
+    /// Brings the window forward and returns the global point, or `nil` if something else covers it.
+    func reach(_ window: WindowTarget, at position: CGPoint) async -> CGPoint? {
+        await focus(window)
+        if !window.isPopup, window.screen == nil { await WindowServer.raise(window) }
+        guard let frame = window.frame else { return nil }
+        let point = PointerMapper.point(position, in: frame)
+        return Self.isReachable(window, at: point) ? point : nil
+    }
+
+    /// The left button at a global point, for drags that don't come straight from the client's mouse.
+    func mouse(_ phase: MouseInput.Phase, at point: CGPoint) {
+        postMouse(phase, button: 0, at: point, clickCount: 1, modifiers: 0)
+    }
+
+    /// Escape ends a drag without a drop. The button comes up where the drag began, so nothing else gets it.
+    func cancelDrag(at point: CGPoint) {
+        for isDown in [true, false] { postKey(53, isDown: isDown, modifiers: 0) }
+        postMouse(.drag, button: 0, at: point, clickCount: 1, modifiers: 0)
+        postMouse(.up, button: 0, at: point, clickCount: 1, modifiers: 0)
+        heldButtons.remove(0)
     }
 
     // MARK: Events

@@ -90,6 +90,19 @@ struct Screenshots {
         }
     }
 
+    private func sampleScreen() throws -> Data {
+        let windows = try [1, 5, 2].map { id in
+            try #require(NSImage(data: sampleWindow(RemoteWindow(id: id, app: id == 5 ? "Xcode" : "Notes", title: "", frame: .zero))))
+        }
+        return try picture(512, 288) { bounds in
+            NSGradient(starting: .systemIndigo, ending: .systemTeal)?.draw(in: bounds, angle: 60)
+            NSColor.white.withAlphaComponent(0.6).setFill()
+            NSRect(x: 0, y: 276, width: 512, height: 12).fill()
+            NSBezierPath(roundedRect: NSRect(x: 156, y: 8, width: 200, height: 24), xRadius: 7, yRadius: 7).fill()
+            for (window, place) in zip(windows, [NSRect(x: 30, y: 110, width: 210, height: 131), NSRect(x: 270, y: 130, width: 200, height: 125), NSRect(x: 180, y: 50, width: 190, height: 119)]) { window.draw(in: place) }
+        }
+    }
+
     @Test func windows() async throws {
         let agent = FakeAgent()
         defer { agent.stop() }
@@ -99,7 +112,8 @@ struct Screenshots {
         try await eventually { agent.peer != nil && model.phase == .connected("Studio Mac") }
         let samples = [("Notes", "Trip to Lisbon"), ("Safari", "Apple Developer Documentation"), ("Safari", "Start Page"),
                        ("Terminal", "build — zsh"), ("Xcode", "Driftpane — Session.swift")]
-        let windows = samples.enumerated().map { index, sample in
+        let screen = RemoteWindow(id: RemoteWindow.screenID(0), app: "Whole Screen", title: "Studio Display", frame: CGRect(x: 0, y: 0, width: 512, height: 288))
+        let windows = [screen] + samples.enumerated().map { index, sample in
             RemoteWindow(id: UInt32(index + 1), app: sample.0, title: sample.1, frame: CGRect(x: 0, y: 0, width: 500, height: 320))
         }
         agent.peer?.send(.status(AgentStatus(name: "Studio Mac", canCapture: true, canControl: true)))
@@ -109,11 +123,19 @@ struct Screenshots {
             let icon = NSWorkspace.shared.icon(forFile: URL(filePath: path).resolvingSymlinksInPath().path)
             agent.peer?.send(.appIcon(app: app, png: try picture(64, 64) { icon.draw(in: $0) }))
         }
-        for window in windows { agent.peer?.send(.thumbnail(windowID: window.id, jpeg: try sampleWindow(window))) }
+        for window in windows { agent.peer?.send(.thumbnail(windowID: window.id, jpeg: try window.isScreen ? sampleScreen() : sampleWindow(window))) }
         try await eventually { model.windows.count == windows.count && model.thumbnails.count == windows.count && model.icons.count == 4 }
-        for window in [windows[1], windows[4]] { model.toggle(window) }
+        for window in [windows[2], windows[5]] { model.toggle(window) }
         for controller in model.controllers.values { controller.window.orderOut(nil) }
-        try await capture(MainView(model: model), title: "Driftpane", size: NSSize(width: 420, height: 640), name: "windows")
+        try await capture(MainView(model: model), title: "Driftpane", size: NSSize(width: 640, height: 720), name: "windows")
+        let apps = ["Calculator", "Calendar", "Dictionary", "Mail", "Maps", "Notes", "Photos", "Preview", "Reminders", "TextEdit"]
+        agent.peer?.send(.apps(apps.map { InstalledApp(id: $0, name: $0) }))
+        for app in apps {
+            let icon = NSWorkspace.shared.icon(forFile: "/System/Applications/\(app).app")
+            agent.peer?.send(.launcherIcon(appID: app, png: try picture(64, 64) { icon.draw(in: $0) }))
+        }
+        try await eventually { model.appIcons.count == apps.count }
+        try await capture(LauncherView(model: model), title: "Open App", size: nil, name: "launcher")
         model.disconnect()
     }
 

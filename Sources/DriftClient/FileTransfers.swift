@@ -1,0 +1,139 @@
+import AppKit
+import DriftCore
+import UniformTypeIdentifiers
+
+/// Copies files dropped on a remote window to the agent, and files dragged out of one to this Mac.
+final class FileTransfers {
+    private struct Download {
+        let folder: URL
+        var receiver: FileReceiver?
+        let done: CheckedContinuation<[URL], any Error>
+    }
+
+    private var peer: PeerConnection?
+    private var lastID: UInt32 = 0
+    private var downloads: [UInt32: Download] = [:]
+    private var uploads: [UInt32: (Double?) -> Void] = [:]
+    var onProblem: (String) -> Void = { _ in }
+
+    /// `nil` when disconnected.
+    func use(_ peer: PeerConnection?) {
+        self.peer = peer
+        for id in downloads.keys { fail(id, FileTransferError.disconnected) }
+        uploads.values.forEach { $0(nil) }
+        uploads = [:]
+    }
+
+    // MARK: To the agent
+
+    /// `progress` gets 0...1, and `nil` at the end.
+    func upload(_ files: [URL], to windowID: UInt32, at position: CGPoint, progress: @escaping (Double?) -> Void) {
+        guard let peer else { return }
+        let id = newID()
+        uploads[id] = progress
+        progress(0)
+        Task {
+            let isSent = await FileSender.send(files, transferID: id, over: peer) { part in
+                Task { @MainActor in self.uploads[id]?(part) }
+            }
+            // On failure the agent already knows, and answers with the reason.
+            if isSent { peer.send(.dropFiles(transferID: id, windowID: windowID, position: position)) }
+        }
+    }
+
+    // MARK: From the agent
+
+    /// Fetches one item of a drag that started in a remote window.
+    func download(dragID: UInt32, index: Int, to destination: URL) async throws {
+        guard let peer else { throw FileTransferError.disconnected }
+        let id = newID()
+        // On the destination's volume, so the finished item can simply be moved.
+        let folder = (try? FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true))
+            ?? URL.temporaryDirectory.appending(path: "Driftpane-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let items = try await withCheckedThrowingContinuation { done in
+            downloads[id] = Download(folder: folder.appending(path: "files"), receiver: nil, done: done)
+            peer.send(.requestFile(dragID: dragID, index: index, transferID: id))
+        }
+        guard let item = items.first else { throw FileTransferError.incomplete }
+        try FileManager.default.moveItem(at: item, to: destination)
+    }
+
+    func receive(_ chunk: FileChunk) {
+        do { try downloads[chunk.transferID]?.receiver?.write(chunk) } catch { fail(chunk.transferID, error) }
+    }
+
+    func started(_ id: UInt32, entries: [FileEntry]) {
+        guard let download = downloads[id], download.receiver == nil else { return }
+        do { downloads[id]?.receiver = try FileReceiver(entries: entries, folder: download.folder) } catch { fail(id, error) }
+    }
+
+    func finished(_ id: UInt32, problem: String?) {
+        if let problem { return fail(id, FileTransferError.refused(problem)) }
+        guard let download = downloads[id] else { return }
+        do {
+            guard let receiver = download.receiver else { throw FileTransferError.incomplete }
+            let items = try receiver.finish()
+            downloads[id] = nil
+            download.done.resume(returning: items)
+        } catch { fail(id, error) }
+    }
+
+    func dropped(_ id: UInt32, problem: String?) {
+        uploads.removeValue(forKey: id)?(nil)
+        if let problem { onProblem(problem) }
+    }
+
+    private func fail(_ id: UInt32, _ error: any Error) {
+        guard let download = downloads.removeValue(forKey: id) else { return }
+        download.receiver?.discard()
+        download.done.resume(throwing: error)
+    }
+
+    private func newID() -> UInt32 {
+        lastID &+= 1
+        return lastID
+    }
+}
+
+/// A file on the remote Mac, offered to whatever it's dropped on here. It is copied only then.
+final class RemoteFilePromise: NSObject, NSFilePromiseProviderDelegate {
+    private let dragID: UInt32
+    private let index: Int
+    private let file: DraggedFile
+    private let transfers: FileTransfers
+
+    init(dragID: UInt32, index: Int, file: DraggedFile, transfers: FileTransfers) {
+        self.dragID = dragID
+        self.index = index
+        self.file = file
+        self.transfers = transfers
+    }
+
+    private var type: UTType {
+        if file.isFolder { return .folder }
+        return UTType(filenameExtension: (file.name as NSString).pathExtension) ?? .data
+    }
+
+    var icon: NSImage { NSWorkspace.shared.icon(for: type) }
+
+    func provider() -> NSFilePromiseProvider {
+        let provider = NSFilePromiseProvider(fileType: type.identifier, delegate: self)
+        // The provider doesn't keep its delegate alive.
+        provider.userInfo = self
+        return provider
+    }
+
+    func filePromiseProvider(_ provider: NSFilePromiseProvider, fileNameForType fileType: String) -> String {
+        // The name comes from the other Mac and mustn't lead anywhere else.
+        let name = file.name.replacingOccurrences(of: "/", with: ":")
+        return ["", ".", ".."].contains(name) ? "File" : name
+    }
+
+    func filePromiseProvider(_ provider: NSFilePromiseProvider, writePromiseTo url: URL) async throws {
+        do { try await transfers.download(dragID: dragID, index: index, to: url) } catch {
+            transfers.onProblem("\(file.name) couldn't be copied. \(error.localizedDescription)")
+            throw error
+        }
+    }
+}

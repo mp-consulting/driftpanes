@@ -1,5 +1,6 @@
 import CoreMedia
 import Foundation
+import IOSurface
 import VideoToolbox
 
 public struct VideoError: Error, CustomStringConvertible {
@@ -14,10 +15,10 @@ public final class HEVCEncoder {
     public let width: Int
     public let height: Int
     private let session: VTCompressionSession
-    private let output: @Sendable (_ parameterSets: [Data]?, _ frame: Data) -> Void
+    private let output: @Sendable (_ parameterSets: [Data]?, _ content: VideoFrame.Content?, _ frame: Data) -> Void
 
     public init(width: Int, height: Int,
-                output: @escaping @Sendable (_ parameterSets: [Data]?, _ frame: Data) -> Void) throws {
+                output: @escaping @Sendable (_ parameterSets: [Data]?, _ content: VideoFrame.Content?, _ frame: Data) -> Void) throws {
         var session: VTCompressionSession?
         let status = VTCompressionSessionCreate(
             allocator: nil, width: Int32(width), height: Int32(height),
@@ -46,14 +47,14 @@ public final class HEVCEncoder {
 
     deinit { VTCompressionSessionInvalidate(session) }
 
-    public func encode(_ buffer: CVPixelBuffer, at time: CMTime, forceKeyframe: Bool) throws {
+    public func encode(_ buffer: CVPixelBuffer, content: VideoFrame.Content? = nil, at time: CMTime, forceKeyframe: Bool) throws {
         let options = forceKeyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
         let status = VTCompressionSessionEncodeFrame(
             session, imageBuffer: buffer, presentationTimeStamp: time, duration: .invalid,
             frameProperties: options, infoFlagsOut: nil
         ) { [output] status, _, sample in
             guard status == noErr, let sample, let data = try? sample.dataBuffer?.dataBytes() else { return }
-            output(sample.isKeyframe ? sample.formatDescription?.hevcParameterSets : nil, data)
+            output(sample.isKeyframe ? sample.formatDescription?.hevcParameterSets : nil, content, data)
         }
         guard status == noErr else { throw VideoError(operation: "Encoding frame", status: status) }
     }
@@ -63,13 +64,61 @@ public final class HEVCEncoder {
     }
 }
 
-/// Rebuilds sample buffers that `AVSampleBufferDisplayLayer` can decode and show.
-public struct SampleBuilder {
-    public private(set) var format: CMVideoFormatDescription?
+/// A decoded picture, ready to be a layer's contents.
+///
+/// Unchecked Sendable: nothing writes to it once it is decoded.
+public struct DecodedPicture: @unchecked Sendable {
+    public let buffer: CVPixelBuffer
+    public var surface: IOSurface? { CVPixelBufferGetIOSurface(buffer).map { unsafeBitCast($0.takeUnretainedValue(), to: IOSurface.self) } }
+}
+
+/// Hands over pictures instead of showing them, so that a window can change its size and its picture in the same instant.
+/// Not thread-safe: use it from one thread.
+public final class HEVCDecoder {
+    private var builder = SampleBuilder()
+    private var session: VTDecompressionSession?
+    public var dimensions: CMVideoDimensions? { builder.format?.dimensions }
 
     public init() {}
+    deinit { if let session { VTDecompressionSessionInvalidate(session) } }
 
-    public mutating func setParameterSets(_ sets: [Data]) throws {
+    public func setParameterSets(_ sets: [Data]) throws {
+        try builder.setParameterSets(sets)
+        guard let format = builder.format else { return }
+        if let session {
+            if VTDecompressionSessionCanAcceptFormatDescription(session, formatDescription: format) { return }
+            VTDecompressionSessionWaitForAsynchronousFrames(session)
+            VTDecompressionSessionInvalidate(session)
+            self.session = nil
+        }
+        let attributes: [CFString: Any] = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+                                           kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]]
+        let status = VTDecompressionSessionCreate(allocator: nil, formatDescription: format, decoderSpecification: nil,
+                                                  imageBufferAttributes: attributes as CFDictionary, outputCallback: nil,
+                                                  decompressionSessionOut: &session)
+        guard status == noErr, let session else { throw VideoError(operation: "Creating decoder", status: status) }
+        VTSessionSetProperty(session, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+    }
+
+    /// `output` is called on a VideoToolbox thread, in order, with `nil` for a frame that can't be decoded.
+    public func decode(_ data: Data, output: @escaping @Sendable (DecodedPicture?) -> Void) throws {
+        let sample = try builder.sample(from: data)
+        guard let session else { throw VideoError(operation: "Decoding before format", status: -1) }
+        let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [._EnableAsynchronousDecompression],
+                                                       infoFlagsOut: nil) { status, _, image, _, _ in
+            output(status == noErr ? image.map(DecodedPicture.init) : nil)
+        }
+        guard status == noErr else { throw VideoError(operation: "Decoding frame", status: status) }
+    }
+
+    public func finish() { if let session { VTDecompressionSessionWaitForAsynchronousFrames(session) } }
+}
+
+/// Rebuilds the sample buffers that a decoder takes.
+struct SampleBuilder {
+    private(set) var format: CMVideoFormatDescription?
+
+    mutating func setParameterSets(_ sets: [Data]) throws {
         let arrays = sets.map { [UInt8]($0) }
         let storage = arrays.map { array in
             let pointer = UnsafeMutablePointer<UInt8>.allocate(capacity: max(array.count, 1))
@@ -86,7 +135,7 @@ public struct SampleBuilder {
         format = result
     }
 
-    public func sample(from data: Data) throws -> CMSampleBuffer {
+    func sample(from data: Data) throws -> CMSampleBuffer {
         guard let format else { throw VideoError(operation: "Decoding before format", status: -1) }
         var block: CMBlockBuffer?
         var status = CMBlockBufferCreateWithMemoryBlock(
@@ -107,10 +156,6 @@ public struct SampleBuilder {
             sampleTimingEntryCount: 1, sampleTimingArray: &timing,
             sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample)
         guard status == noErr, let sample else { throw VideoError(operation: "Creating sample", status: status) }
-
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary] {
-            attachments.first?[kCMSampleAttachmentKey_DisplayImmediately] = true
-        }
         return sample
     }
 }

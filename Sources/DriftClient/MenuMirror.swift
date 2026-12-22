@@ -38,6 +38,12 @@ final class MenuMirror: NSObject {
         for (index, entry) in shown.enumerated() { mainMenu.addItem(item(for: entry, path: [index + 1])) }
     }
 
+    /// For a whole screen, whose menu bar is in the picture. Local menus would only get in the way of its shortcuts.
+    func showNone() {
+        waiting = nil
+        removeRemoteMenus()
+    }
+
     func restoreLocalMenus() {
         waiting = nil
         removeRemoteMenus()

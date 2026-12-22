@@ -5,11 +5,12 @@
 #                   Screen Recording and Accessibility grants follow it, so keep to one.
 #   NOTARY_PROFILE  a `notarytool store-credentials` profile. When set, both apps are notarized and stapled.
 #   VERSION         default 0.1.0
+#   DIST            where the apps go; use another folder for trial builds
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CACHE="$HOME/Library/Caches/Driftpane"
-DIST="$CACHE/dist"
+DIST="${DIST:-$CACHE/dist}"
 VERSION="${VERSION:-0.1.0}"
 
 identity() { security find-identity -v -p codesigning | awk -v kind="$1" 'index($0, kind) {print $2; exit}'; }

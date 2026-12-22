@@ -8,6 +8,7 @@ import Testing
 final class FakeAgent {
     let code = PairingCode.random()
     private(set) var received: [Message] = []
+    private(set) var chunks: [FileChunk] = []
     private(set) var peer: PeerConnection?
     private var listener: NWListener?
 
@@ -21,6 +22,7 @@ final class FakeAgent {
                 self?.peer = peer
                 for await event in peer.events {
                     if case .packet(.message(let message)) = event { self?.received.append(message) }
+                    if case .packet(.file(let chunk)) = event { self?.chunks.append(chunk) }
                 }
             }
         }
@@ -153,9 +155,9 @@ struct ClientTests {
     @Test func iconsAndThumbnailsArriveOnlyWhileTheListIsVisible() async throws {
         defer { finish() }
         _ = try await connectAndFloat()
-        #expect(!agent.received.contains(.watchThumbnails(true)))
+        #expect(!agent.received.contains { if case .watchThumbnails(.some, _) = $0 { true } else { false } })
         model.isListVisible = true
-        try await eventually { agent.received.contains(.watchThumbnails(true)) }
+        try await eventually { agent.received.contains { if case .watchThumbnails(.some, _) = $0 { true } else { false } } }
 
         let picture = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
                                                     hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)?
@@ -168,7 +170,234 @@ struct ClientTests {
         try await eventually { model.thumbnails.isEmpty }
 
         model.isListVisible = false
-        try await eventually { agent.received.contains(.watchThumbnails(false)) }
+        try await eventually { agent.received.contains(.watchThumbnails(width: nil)) }
+    }
+
+    /// The video layer doesn't clip itself, so black corners would show without the mask.
+    @Test func pictureAndCornerMaskFollowTheWindow() async throws {
+        defer { finish() }
+        let controller = try await connectAndFloat()
+        let layer = try #require(controller.view(for: 1)?.layer)
+        agent.peer?.send(.cornerRadius(windowID: 1, points: 16))
+        controller.window.setContentSize(CGSize(width: 300, height: 200))
+        let bounds = CGRect(x: 0, y: 0, width: 300, height: 200)
+        func path() -> CGPath? { (layer.mask as? CAShapeLayer)?.path }
+        try await eventually { path()?.boundingBox == bounds && path()?.contains(CGPoint(x: 1, y: 1)) == false }
+        #expect(layer.sublayers?.first?.frame == bounds)
+        #expect(path()?.contains(CGPoint(x: 150, y: 1)) == true)
+    }
+
+    @Test func selectsAllWindowsAndNone() async throws {
+        defer { finish() }
+        let controller = try await connectAndFloat()
+        let second = RemoteWindow(id: 2, app: "Notes", title: "List", frame: CGRect(x: 0, y: 0, width: 300, height: 200), isOnScreen: true)
+        agent.peer?.send(.windows(model.windows + [second]))
+        try await eventually { model.windows.count == 2 }
+        for window in model.windows { model.setFloating(window, true) }
+        #expect(model.floating == Set(model.windows.map(\.id)))
+        // The one that was open already stays as it is.
+        #expect(model.controllers[1] === controller)
+        for window in model.windows { model.setFloating(window, false) }
+        #expect(model.floating.isEmpty)
+    }
+
+    @Test func quitsTheRemoteAppAndKeepsItsWindowUntilItIsGone() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        model.quit(app: model.windows[0].app)
+        try await eventually { agent.received.contains(.quitApp(windowID: 1)) }
+        #expect(model.floating == [1])
+        agent.peer?.send(.windows([]))
+        try await eventually { model.floating.isEmpty }
+    }
+
+    @Test func asksForSharperPicturesOnlyWhileTheListIsVisible() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        model.isListVisible = false
+        model.thumbnailWidth = 512
+        model.isListVisible = true
+        try await eventually { agent.received.contains(.watchThumbnails(width: 512)) }
+        model.thumbnailWidth = 768
+        try await eventually { agent.received.contains(.watchThumbnails(width: 768)) }
+        model.isListVisible = false
+        try await eventually { agent.received.last == .watchThumbnails(width: nil) }
+    }
+
+    @Test func playsSoundOnlyWhileItIsOn() async throws {
+        defer { finish() }
+        var heard: [Sound] = []
+        let sound = Sound(sampleRate: 48_000, samples: Data([1, 2, 3, 4]))
+        model.playSound = { heard.append($0) }
+        _ = try await connectAndFloat()
+        try await eventually { agent.received.contains(.hearApps(true)) }
+        agent.peer?.send(.sound(sound))
+        try await eventually { heard == [sound] }
+        model.hearsApps = false
+        defer { model.hearsApps = true }
+        try await eventually { agent.received.contains(.hearApps(false)) }
+        // Still on its way when sound was turned off.
+        agent.peer?.send(.sound(sound))
+        agent.peer?.send(.windows([]))
+        try await eventually { model.windows.isEmpty }
+        #expect(heard.count == 1)
+    }
+
+    @Test func opensAnAppAndShowsItsWindow() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        model.loadApps()
+        try await eventually { agent.received.contains(.requestApps) }
+        let app = InstalledApp(id: "com.example.notes", name: "Notes")
+        agent.peer?.send(.apps([app]))
+        try await eventually { model.apps == [app] }
+        model.open(app)
+        try await eventually { agent.received.contains(.openApp(id: app.id)) }
+        let window = RemoteWindow(id: 2, app: "Notes", title: "", frame: CGRect(x: 0, y: 0, width: 300, height: 200), isOnScreen: true)
+        agent.peer?.send(.windows(model.windows + [window]))
+        agent.peer?.send(.windowOpened(windowID: 2))
+        try await eventually { model.floating == [1, 2] }
+    }
+
+    @Test func droppedFilesAreSentBeforeTheDrop() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        let file = URL.temporaryDirectory.appending(path: "driftpane-\(UUID().uuidString).txt")
+        // More than one chunk.
+        let content = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0) })
+        try content.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        var progress: [Double?] = []
+        model.files.upload([file], to: 1, at: CGPoint(x: 0.5, y: 0.25)) { progress.append($0) }
+        try await eventually { agent.received.contains(.dropFiles(transferID: 1, windowID: 1, position: CGPoint(x: 0.5, y: 0.25))) }
+        #expect(agent.received.contains(.transferStarted(id: 1, entries: [
+            FileEntry(path: "0/\(file.lastPathComponent)", kind: .file(size: 300_000), permissions: 0o644)])))
+        #expect(agent.chunks.reduce(Data()) { $0 + $1.data } == content)
+
+        agent.peer?.send(.filesDropped(transferID: 1, problem: "The window didn't accept the files."))
+        try await eventually { model.errorMessage != nil && progress.last == .some(nil) }
+    }
+
+    @Test func fetchesADraggedRemoteFile() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        let destination = URL.temporaryDirectory.appending(path: "driftpane-\(UUID().uuidString).txt")
+        defer { try? FileManager.default.removeItem(at: destination) }
+        async let result: Void = model.files.download(dragID: 4, index: 0, to: destination)
+        try await eventually { agent.received.contains(.requestFile(dragID: 4, index: 0, transferID: 1)) }
+        agent.peer?.send(.transferStarted(id: 1, entries: [FileEntry(path: "0/remote.txt", kind: .file(size: 5))]))
+        agent.peer?.send(.file(FileChunk(transferID: 1, entry: 0, data: Data("hello".utf8))))
+        agent.peer?.send(.transferFinished(id: 1, problem: nil))
+        try await result
+        #expect(try String(contentsOf: destination, encoding: .utf8) == "hello")
+    }
+
+    @Test func aLostConnectionEndsADownload() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        let destination = URL.temporaryDirectory.appending(path: "driftpane-\(UUID().uuidString).txt")
+        let result = Task { try await model.files.download(dragID: 4, index: 0, to: destination) }
+        try await eventually { agent.received.contains(.requestFile(dragID: 4, index: 0, transferID: 1)) }
+        model.disconnect()
+        await #expect(throws: FileTransferError.disconnected) { try await result.value }
+    }
+
+    /// What window managers such as Panes do: a new size without a drag.
+    @Test func resizingWithoutADragReachesTheAgentOnce() async throws {
+        defer { finish() }
+        let controller = try await connectAndFloat()
+        controller.window.setContentSize(CGSize(width: 300, height: 200))
+        controller.window.setContentSize(CGSize(width: 320, height: 240))
+        func sizes() -> [CGSize] { agent.received.compactMap { if case .resize(_, let size) = $0 { size } else { nil } } }
+        try await eventually { !sizes().isEmpty }
+        #expect(sizes() == [CGSize(width: 320, height: 240)])
+    }
+
+    @Test func staysInTheSpaceAWindowManagerGaveIt() async throws {
+        defer { finish() }
+        let window = try await connectAndFloat().window
+        window.setContentSize(CGSize(width: 300, height: 200))
+        try await eventually { agent.received.contains(.resize(windowID: 1, size: CGSize(width: 300, height: 200))) }
+        // The app doesn't go below 400 × 250.
+        var editor = editor
+        editor.frame.size = CGSize(width: 400, height: 250)
+        agent.peer?.send(.windows([editor]))
+        try await eventually { model.windows == [editor] }
+        #expect(window.frame.size == CGSize(width: 300, height: 187.5) || window.frame.size == CGSize(width: 300, height: 188))
+        // Given enough space, it's back to its real size.
+        window.setContentSize(CGSize(width: 500, height: 300))
+        try await eventually { agent.received.contains(.resize(windowID: 1, size: CGSize(width: 500, height: 300))) }
+        editor.frame.size = CGSize(width: 500, height: 300)
+        agent.peer?.send(.windows([editor]))
+        try await eventually { model.windows == [editor] }
+        #expect(window.frame.size == CGSize(width: 500, height: 300))
+    }
+
+    @Test func overviewShowsTheAppsWindowsAndOpensOne() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        let second = RemoteWindow(id: 2, app: "Editor", title: "Draft", frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+        let other = RemoteWindow(id: 3, app: "Browser", title: "Page", frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+        let screen = RemoteWindow(id: RemoteWindow.screenID(0), app: "Whole Screen", title: "", frame: CGRect(x: 0, y: 0, width: 1600, height: 900))
+        agent.peer?.send(.windows([screen, editor, second, other]))
+        try await eventually { model.windows.count == 4 }
+        #expect(model.overview(of: "Editor").map(\.id) == [1, 2])
+        #expect(model.overview(of: nil).map(\.id) == [3, 1, 2])
+        model.overviewApp = "Editor"
+        model.isOverviewShown = true
+        try await eventually { agent.received.contains(.watchThumbnails(width: 768, app: "Editor")) }
+        model.isOverviewShown = false
+        try await eventually { agent.received.contains(.watchThumbnails(width: nil)) }
+        model.bringToFront(second)
+        #expect(model.floating == [1, 2])
+    }
+
+    @Test func overviewShortcutStaysHere() async throws {
+        defer { finish() }
+        let window = try await connectAndFloat().window
+        func press(_ flags: NSEvent.ModifierFlags) throws -> Bool {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
+                                                      context: nil, characters: "\u{F701}", charactersIgnoringModifiers: "\u{F701}", isARepeat: false, keyCode: 125))
+            return window.contentView!.performKeyEquivalent(with: event)
+        }
+        #expect(try !press([.control, .option, .function, .numericPad]))
+        #expect(try press([.command, .function, .numericPad]))
+    }
+
+    @Test func zoomFillsTheScreenAndGoesBack() async throws {
+        defer { finish() }
+        let window = try await connectAndFloat().window
+        let before = window.frame, usable = try #require(window.screen ?? .main).visibleFrame
+        agent.peer?.send(.windowZoomed(windowID: 1))
+        try await eventually { window.frame == usable }
+        try await eventually { agent.received.contains(.resize(windowID: 1, size: usable.size)) }
+        // The app stops a little short.
+        var editor = editor
+        editor.frame.size = CGSize(width: usable.width - 7, height: usable.height - 2)
+        agent.peer?.send(.windows([editor]))
+        try await eventually { window.frame.size == editor.frame.size }
+        agent.peer?.send(.windowZoomed(windowID: 1))
+        try await eventually { window.frame == before }
+    }
+
+    @Test func wholeScreenKeepsItsShapeAndIsNeverResized() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        let screen = RemoteWindow(id: RemoteWindow.screenID(0), app: "Whole Screen", title: "Display", frame: CGRect(x: 0, y: 0, width: 1600, height: 900))
+        let other = RemoteWindow(id: 9, app: "browser", title: "Page", frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        agent.peer?.send(.windows([editor, screen, other]))
+        try await eventually { model.groups.map(\.app) == ["Whole Screen", "browser", "Editor"] }
+        model.showWholeScreen()
+        let controller = try #require(model.controllers[screen.id])
+        #expect(controller.window.styleMask.contains(.titled))
+        controller.window.setContentSize(CGSize(width: 800, height: 600))
+        controller.window.contentView?.layoutSubtreeIfNeeded()
+        #expect(controller.view(for: screen.id)?.frame == CGRect(x: 0, y: 75, width: 800, height: 450))
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!agent.received.contains { if case .resize = $0 { true } else { false } })
+        // Its menus are in the picture.
+        #expect(!agent.received.contains(.requestMenu(windowID: screen.id)))
     }
 
     @Test func newWindowsOfTheSameAppFloatAndClosedOnesGo() async throws {
@@ -204,6 +433,11 @@ struct ConnectionListTests {
         #expect(arguments.suffix(6) == ["-p", "2222", "-L", "127.0.0.1:5000:127.0.0.1:47800", "--", "me@office"])
         #expect(try !SSHTunnel.arguments(destination: "office", port: nil, localPort: 5000).contains("-p"))
         #expect(try SSHTunnel.arguments(destination: "office", port: nil, agentPort: 50000, localPort: 5000).contains("127.0.0.1:5000:127.0.0.1:50000"))
+    }
+
+    @Test func screenSharingAddresses() throws {
+        #expect(try ScreenSharing.url(host: "10.0.0.5").absoluteString == "vnc://10.0.0.5")
+        #expect(try ScreenSharing.url(host: "fd00::1").absoluteString == "vnc://[fd00::1]")
     }
 
     @Test func editorKeepsTheAgentPort() throws {
@@ -249,6 +483,44 @@ struct ConnectionListTests {
         print("LIVE phase=\(model.phase) status=\(String(describing: model.status)) windows=\(model.windows.count) (on screen \(model.windows.count { $0.isOnScreen })) thumbnails=\(model.thumbnails.count) icons=\(model.icons.count) error=\(model.errorMessage ?? "none")")
         #expect(model.phase == .connected(name))
         model.disconnect()
+    }
+
+    @Test(arguments: [("WhatsApp", "WhatsApp"), ("\u{200E}WhatsApp", "WhatsApp"), ("../../x", "x"), ("../..", "Remote App"), ("", "Remote App")])
+    func dockIconNamesStayInTheirFolder(app: String, name: String) {
+        #expect(DockIcons.fileName(for: app) == name)
+    }
+
+    /// Opt-in: puts a real icon in the Dock and clicks it. Needs Accessibility and the path of a built client.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DRIFTPANE_DOCK"] != nil))
+    func dockIconReportsClicksAndLeaves() async throws {
+        let dockPID = try #require(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first).processIdentifier
+        var clicked: [String] = [], quit: [String] = []
+        let dock = DockIcons(executable: URL(filePath: ProcessInfo.processInfo.environment["DRIFTPANE_DOCK"]!)) { clicked.append($0) } onQuit: { quit.append($0) } onStop: { _ in }
+        func item() -> AXUIElement? {
+            func children(_ element: AXUIElement) -> [AXUIElement] {
+                var value: CFTypeRef?
+                AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value)
+                return value as? [AXUIElement] ?? []
+            }
+            return children(AXUIElementCreateApplication(dockPID)).flatMap(children).first {
+                var title: CFTypeRef?
+                AXUIElementCopyAttributeValue($0, kAXTitleAttribute as CFString, &title)
+                return title as? String == "Driftpane Dock Test"
+            }
+        }
+        dock.show(["Driftpane Dock Test": NSWorkspace.shared.icon(forFile: "/System/Applications/Notes.app")])
+        try await eventually { item() != nil }
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(clicked.isEmpty)
+        AXUIElementPerformAction(try #require(item()), kAXPressAction as CFString)
+        try await eventually { clicked.contains("Driftpane Dock Test") }
+        // Quitting is up to the remote app, so the icon stays.
+        let helper = try #require(NSWorkspace.shared.runningApplications.first { $0.localizedName == "Driftpane Dock Test" })
+        helper.terminate()
+        try await eventually { quit == ["Driftpane Dock Test"] }
+        #expect(!helper.isTerminated)
+        dock.show([:])
+        try await eventually { item() == nil }
     }
 
     /// Opt-in: clicks into the window whose title contains DRIFTPANE_TYPE_INTO, types a line and saves with Command-S.
@@ -334,6 +606,15 @@ struct ConnectionListTests {
         try await eventually { model.phase == .connected("Tunnel") }
         let pid = try #require(pid_t(String(contentsOf: folder.appending(path: "pid"), encoding: .utf8)))
         #expect(kill(pid, 0) == 0)
+        // Screen Sharing gets a tunnel of its own, always on the same port, and only one.
+        var opened: [URL] = []
+        let sharing = ScreenSharing(sshExecutable: script) { opened.append($0) }
+        let connection = SavedConnection(name: "Tunnel", route: .ssh(destination: "me@office", port: nil), code: "")
+        try await sharing.show(connection, found: nil)
+        try await sharing.show(connection, found: nil)
+        let expected = "vnc://me@127.0.0.1:\(ScreenSharing.localPort(for: connection.id))"
+        #expect(opened.map(\.absoluteString) == [expected, expected])
+        sharing.stop()
         model.disconnect()
         try await eventually { kill(pid, 0) != 0 }
         agent.stop()
@@ -371,5 +652,23 @@ struct MenuMirrorTests {
         #expect(main.items.map(\.title) == ["Driftpane", "Edit"])
         mirror.restoreLocalMenus()
         #expect(main.items.count == 2)
+    }
+}
+
+@Suite struct DockPlaceTests {
+    private let screen = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+
+    @Test func pointsAwayFromTheDockOnEverySide() {
+        let bottom = DockPlace(pointer: CGPoint(x: 800, y: 30), screen: screen, usable: CGRect(x: 0, y: 80, width: 1600, height: 890))
+        #expect(bottom.edge == .maxY && bottom.point == CGPoint(x: 800, y: 80))
+        let left = DockPlace(pointer: CGPoint(x: 30, y: 500), screen: screen, usable: CGRect(x: 80, y: 0, width: 1520, height: 970))
+        #expect(left.edge == .maxX && left.point == CGPoint(x: 80, y: 500))
+        let right = DockPlace(pointer: CGPoint(x: 1570, y: 500), screen: screen, usable: CGRect(x: 0, y: 0, width: 1520, height: 970))
+        #expect(right.edge == .minX && right.point == CGPoint(x: 1520, y: 500))
+    }
+
+    @Test func guessesTheNearestSideWhenTheDockHides() {
+        let place = DockPlace(pointer: CGPoint(x: 700, y: 25), screen: screen, usable: CGRect(x: 0, y: 0, width: 1600, height: 970))
+        #expect(place.edge == .maxY && place.point == CGPoint(x: 700, y: 70))
     }
 }

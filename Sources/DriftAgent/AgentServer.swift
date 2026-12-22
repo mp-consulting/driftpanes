@@ -92,7 +92,9 @@ final class AgentServer {
             case .packet(.message(let message)):
                 guard let session, session.peer === peer else { return }
                 await session.handle(message)
-            case .packet(.video):
+            case .packet(.file(let chunk)):
+                if session?.peer === peer { session?.files.receive(chunk) }
+            case .packet(.video), .packet(.sound):
                 break
             case .closed(let reason):
                 if let reason { log.notice("Connection closed: \(reason, privacy: .public)") }

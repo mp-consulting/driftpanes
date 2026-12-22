@@ -8,15 +8,21 @@ struct WindowTarget {
     var pid: pid_t
     var title: String
     var isPopup: Bool
+    /// Set for a whole screen, where input goes to whatever is there.
+    var screen: CGRect?
+
+    var frame: CGRect? { screen ?? WindowInfo.frame(of: id) }
 }
 
 /// One entry of the window server's list. Much cheaper to get than `SCShareableContent`.
-struct WindowInfo {
+nonisolated struct WindowInfo {
     var id: CGWindowID
     var pid: pid_t
     var layer: Int
     var alpha: Double
     var frame: CGRect
+    /// Empty without Screen Recording.
+    var title = ""
 
     static func onScreen() -> [WindowInfo] { list(.optionOnScreenOnly, relativeTo: kCGNullWindowID) }
 
@@ -30,7 +36,8 @@ struct WindowInfo {
                   let layer = entry[kCGWindowLayer] as? Int,
                   let bounds = entry[kCGWindowBounds] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
-            return WindowInfo(id: id, pid: pid, layer: layer, alpha: entry[kCGWindowAlpha] as? Double ?? 1, frame: frame)
+            return WindowInfo(id: id, pid: pid, layer: layer, alpha: entry[kCGWindowAlpha] as? Double ?? 1, frame: frame,
+                              title: entry[kCGWindowName] as? String ?? "")
         }
     }
 }
@@ -40,22 +47,36 @@ struct WindowCatalog {
     private(set) var all: [CGWindowID: SCWindow] = [:]
     /// The ones offered to the client.
     private(set) var listed: [RemoteWindow] = []
+    /// The main one first.
+    private(set) var displays: [SCDisplay] = []
+    /// Everything that can put something on the screen, the desktop included.
+    private(set) var apps: [SCRunningApplication] = []
+
+    func display(_ id: UInt32) -> SCDisplay? { displays.enumerated().first { RemoteWindow.screenID($0.offset) == id }?.element }
 
     /// `floating` windows stay listed while minimized or on another Space. `attached` ones are never listed.
     static func load(floating: Set<CGWindowID>, attached: Set<CGWindowID>) async throws -> WindowCatalog {
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         let ownID = ProcessInfo.processInfo.processIdentifier
         let listed = content.windows.filter { window in
             if floating.contains(window.windowID) { return true }
             guard !attached.contains(window.windowID),
                   let app = window.owningApplication, app.processID != ownID, !app.applicationName.isEmpty else { return false }
-            return window.isOnScreen && window.windowLayer == 0 && window.frame.width >= 80 && window.frame.height >= 60
+            return window.isOnScreen && window.windowLayer == 0 && WindowRules.isListable(window.frame.size)
+        }
+        let displays = content.displays.sorted { ($0.displayID == CGMainDisplayID() ? 0 : 1, $0.displayID) < ($1.displayID == CGMainDisplayID() ? 0 : 1, $1.displayID) }
+        let screens = displays.enumerated().map { index, display in
+            let screen = NSScreen.screens.first { $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID == display.displayID }
+            // An AirPlay or virtual display can have an empty name, with only its kind behind it.
+            let name = screen.map(\.localizedName).flatMap { $0.isEmpty || $0.hasPrefix(" ") ? nil : $0 } ?? "Screen \(index + 1)"
+            return RemoteWindow(id: RemoteWindow.screenID(index), app: "Whole Screen", title: name, frame: display.frame)
         }
         return WindowCatalog(
             all: Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first }),
-            listed: listed.map {
+            listed: screens + listed.map {
                 RemoteWindow(id: $0.windowID, app: $0.owningApplication?.applicationName ?? "", title: $0.title ?? "",
                              frame: $0.frame, isOnScreen: $0.isOnScreen)
-            }.sorted { ($0.app, $0.title, $0.id) < ($1.app, $1.title, $1.id) })
+            }.sorted { ($0.app, $0.title, $0.id) < ($1.app, $1.title, $1.id) },
+            displays: displays, apps: content.applications)
     }
 }

@@ -16,6 +16,7 @@ public final class PeerConnection: Sendable {
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "driftpane.connection", qos: .userInteractive)
     private let unsent = OSAllocatedUnfairLock(initialState: 0)
+    private let closed = OSAllocatedUnfairLock(initialState: false)
 
     public init(_ connection: NWConnection) {
         self.connection = connection
@@ -25,6 +26,11 @@ public final class PeerConnection: Sendable {
     /// Bytes handed to the network stack but not yet accepted by it.
     /// The video path uses this to skip frames when the link is slow.
     public var unsentBytes: Int { unsent.withLock { $0 } }
+
+    /// Where the other side is, once connected.
+    public var remoteEndpoint: NWEndpoint? { connection.currentPath?.remoteEndpoint }
+
+    public var isClosed: Bool { closed.withLock { $0 } }
 
     public func start() {
         connection.stateUpdateHandler = { [weak self] state in
@@ -59,6 +65,7 @@ public final class PeerConnection: Sendable {
     }
 
     public func close(reason: String? = nil) {
+        closed.withLock { $0 = true }
         continuation.yield(.closed(reason))
         continuation.finish()
         connection.cancel()

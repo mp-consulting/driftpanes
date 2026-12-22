@@ -12,21 +12,33 @@ One window per app window, instead of a whole remote desktop in a box.</p>
 Screen Sharing shows the other Mac's entire screen in one window. Driftpane shows only the windows you pick, each as
 its own window on your desktop, with its menus in your menu bar.
 
-> **Status: early.** Window capture between two Macs hasn't been tested end to end yet. See [Development](#development)
-> for what the tests cover.
+> **Status: early.** It works between two Macs, but few apps have been tried. See [Development](#development) for what
+> the tests cover.
 
 <table>
   <tr>
     <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/connections-dark.png"><img src="docs/screenshots/connections.png" width="400" alt="The connection list: Studio Mac on the local network, Build Server over SSH, Lab Mac mini by address, and one Mac found on the network"></picture></td>
-    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/windows-dark.png"><img src="docs/screenshots/windows.png" width="400" alt="The window list of a connected Mac, grouped by app with icons and live pictures, with two windows ticked to float"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/windows-dark.png"><img src="docs/screenshots/windows.png" width="400" alt="The window grid of a connected Mac with live pictures grouped by app, the whole screen on top, and a size slider, with two windows selected to float"></picture></td>
   </tr>
 </table>
 
 ## Features
 
-- **One local window per remote window.** Move, resize, minimize and layer it like any other. There is no extra title
+- **One local window per remote window.** Move, resize, minimize and layer it like any other, also with
+  window managers. Each remote app gets its own Dock icon, marked with a small screen. There is no extra title
   bar: you drag the window by its own, and it isn't confined to the remote screen.
-- **Pick by sight.** The window list shows each app's icon and a live picture of every window.
+- **Sound.** You hear the apps whose windows you have open, and the other Mac stays quiet meanwhile. The speaker button
+  under the window grid turns it off.
+- **Pick by sight.** A grid shows a live picture of every window, grouped by app; a slider sets the size. Click them one
+  by one, or tick an app or "All windows".
+- **Fill the screen.** Double-click an empty part of a remote title bar, and again to go back.
+- **All windows of an app at once.** ⌃⌥↓ spreads out the windows of the remote app you're in, like App Exposé, including
+  the ones you haven't opened here.
+- **The whole screen.** It's in the list too, and opens in a window of its own. The display button, or ⇧⌘S in the window list,
+  opens macOS's Screen Sharing instead, through an SSH tunnel if that's how you connect. Quitting Driftpane closes that tunnel.
+- **Launcher.** Click Driftpane's Dock icon, or "Open App…". It lists the apps on the other Mac and opens one
+  there, with its window here. Quit in a remote app's Dock menu quits it on the other Mac; "Stop Mirroring" only closes its windows here.
+- **Drag files both ways.** Drop files or folders on a remote window, or drag them out of one to the Finder or an app.
 - **Menus, dropdowns, sheets and alerts** open attached to their window. New windows of an app that is already floating
   float too.
 - **Remote menus in your menu bar.** The focused app's menus are rebuilt as native menus.
@@ -37,6 +49,8 @@ its own window on your desktop, with its menus in your menu bar.
 - **Connection list** with Macs on the local network, by address, or over SSH.
 - **Encrypted.** A pairing code secures every connection. Without it, nobody gets past the handshake.
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/launcher-dark.png"><img src="docs/screenshots/launcher.png" width="320" alt="The launcher: a search field above the apps of the other Mac"></picture>
+
 ## Install
 
 Both Macs need macOS 14 or later.
@@ -45,8 +59,9 @@ Both Macs need macOS 14 or later.
 2. Copy `Driftpane Agent.zip` to the Mac you want to see windows from, unzip it and open the app.
 3. From its menu bar icon, allow **Screen Recording** and **Accessibility**, then quit and reopen it. Give it
    full Accessibility access: access to selected apps only isn't enough for clicks and typing.
+   If other MP Consulting menu bar apps are running, look under their shared MP icon.
 4. Open `Driftpane.app` on your own Mac, add the other Mac with the pairing code from the agent's menu, and connect.
-5. Tick a window.
+5. Click a window. If other MP Consulting menu bar apps are running, their shared MP icon also brings up the window list.
 
 ## Connections
 
@@ -67,15 +82,27 @@ password, and you need to have connected to the host once in Terminal to accept 
   running the agent.** "New Pairing Code" in the agent's menu revokes it and disconnects whoever is using it.
 - The agent listens on TCP port 47800 on all interfaces; its menu changes the port. Don't forward that port to the internet: use SSH or a VPN.
 - Codes are stored in `~/Library/Application Support/Driftpane/`, in files only your account can read.
-- Input only reaches windows you have floated, and their pop-ups.
+- Input only reaches windows you have floated, and their pop-ups. Floating the whole screen opens up all of it.
 
 ## Limits
 
+- When the remote session isn't on that Mac's physical screen, windows are resized by dragging their edges, so they
+  can't grow beyond the remote screen, and sheets are recognized by having no title.
 - Clicks use the remote Mac's real pointer and focus. macOS has one of each, so someone sitting at it sees them move.
 - The remote Mac must be logged in and unlocked, and needs a display, real or virtual. The agent keeps it awake while
   you're connected.
-- Files can't be copied through the clipboard.
-- There is no sound.
+- Files can be dragged but not copied through the clipboard. Only drags of real files can leave a remote window, not
+  pictures from a web page, for example.
+- Files dropped on a remote window are stored in `~/Library/Application Support/Driftpane/Dropped` on that Mac, since the
+  app may keep using them there. They are removed a week after they were last changed.
+- While a window hangs off the edge of the remote screen, macOS shows a sharing symbol instead of its red, yellow and green
+  buttons.
+- Both Macs need the same version of Driftpane.
+- Sound needs macOS 14.2 on the other Mac. It is sent uncompressed, about 1.5 Mbit/s while something plays.
+- Password prompts may show up blank, because macOS can keep them out of recordings. Answer them on the other Mac, or through
+  the Screen Sharing button. Screen Sharing has to be turned on there, in System Settings → General → Sharing.
+- A double-click only fills the screen when the remote app treats it as one on its title bar. On the title text it may not.
+- When an app won't take the size a window manager asks for, its picture is shrunk to fit.
 - One client at a time. A new one replaces the old one.
 
 ## Development

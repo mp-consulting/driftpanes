@@ -12,7 +12,7 @@ struct WireTests {
 
     @Test(arguments: [
         Message.windows([RemoteWindow(id: 7, app: "Café", title: "日本", frame: CGRect(x: -10, y: 5, width: 800, height: 600))]),
-        .videoFormat(windowID: 1, parameterSets: [Data([1, 2]), Data()]),
+        .videoFormat(windowID: 1, parameterSets: [Data([1, 2]), Data()], pixelsPerPoint: 2),
         .mouse(MouseInput(windowID: 3, phase: .down, button: 1, position: CGPoint(x: 0.5, y: 1), clickCount: 2, modifiers: 1 << 20)),
         .releaseAllInput,
         .clipboard(ClipboardContent(text: "hello")),
@@ -26,6 +26,8 @@ struct WireTests {
     @Test func videoRoundTrips() throws {
         let packet = Packet.video(VideoFrame(windowID: 0xDEAD_BEEF, isKeyframe: true, data: Data([0, 255, 3])))
         #expect(try roundTrip(packet) == packet)
+        let roomy = Packet.video(VideoFrame(windowID: 1, isKeyframe: false, content: .init(width: 1433, height: 805), data: Data([7])))
+        #expect(try roundTrip(roomy) == roomy)
     }
 
     @Test func rejectsHostileHeaders() {

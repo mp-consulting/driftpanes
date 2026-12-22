@@ -10,6 +10,12 @@ public struct RemoteWindow: Codable, Sendable, Hashable, Identifiable {
     /// False while minimized or on another Space.
     public var isOnScreen: Bool
 
+    /// A whole screen is listed like a window. The window server numbers real ones from 1, so these IDs are never theirs.
+    private static let firstScreenID = UInt32.max - 255
+    public static func screenID(_ index: Int) -> UInt32 { firstScreenID + UInt32(clamping: min(max(index, 0), 255)) }
+    public static func isScreen(_ id: UInt32) -> Bool { id >= firstScreenID }
+    public var isScreen: Bool { Self.isScreen(id) }
+
     public init(id: UInt32, app: String, title: String, frame: CGRect, isOnScreen: Bool = true) {
         self.isOnScreen = isOnScreen
         self.id = id
@@ -35,6 +41,17 @@ public struct Popup: Codable, Sendable, Hashable, Identifiable {
         self.parentID = parentID
         self.frame = frame
         self.offset = offset
+    }
+}
+
+/// An app the launcher can open. `id` is its bundle identifier.
+public struct InstalledApp: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
     }
 }
 
@@ -64,11 +81,17 @@ public struct AgentStatus: Codable, Sendable, Equatable {
     public var name: String
     public var canCapture: Bool
     public var canControl: Bool
+    /// `nil` from agents older than this field.
+    public var version: Int?
 
-    public init(name: String, canCapture: Bool, canControl: Bool) {
+    /// Raise it whenever a message changes: client and agent only understand their own version.
+    public static let currentVersion = 5
+
+    public init(name: String, canCapture: Bool, canControl: Bool, version: Int? = currentVersion) {
         self.name = name
         self.canCapture = canCapture
         self.canControl = canControl
+        self.version = version
     }
 }
 
@@ -137,7 +160,9 @@ public enum Message: Codable, Sendable, Equatable {
     case thumbnail(windowID: UInt32, jpeg: Data)
     case streamFailed(windowID: UInt32, reason: String)
     /// Codec setup, always sent before the keyframe that needs it.
-    case videoFormat(windowID: UInt32, parameterSets: [Data])
+    case videoFormat(windowID: UInt32, parameterSets: [Data], pixelsPerPoint: Double)
+    /// A double-click made the app zoom its window. The client fills its own screen instead, or goes back to the size before.
+    case windowZoomed(windowID: UInt32)
     case cornerRadius(windowID: UInt32, points: Double)
     /// Every pop-up currently open. Their streams start without being asked for.
     case popups([Popup])
@@ -146,15 +171,32 @@ public enum Message: Codable, Sendable, Equatable {
     /// The user is dragging the window by its title bar: the client moves its own window from here on.
     case windowDragStarted(windowID: UInt32)
     case menu(windowID: UInt32, entries: [MenuEntry])
+    case apps([InstalledApp])
+    case launcherIcon(appID: String, png: Data)
+    case appFailed(name: String, reason: String)
+    /// The user is dragging files inside a floating window. Only these can be asked for.
+    case fileDragStarted(id: UInt32, windowID: UInt32, files: [DraggedFile])
+    /// Answers `dropFiles` and `dropDraggedFiles`.
+    case filesDropped(transferID: UInt32, problem: String?)
 
     // Client -> agent
     /// True while the window list is visible.
-    case watchThumbnails(Bool)
+    /// How wide the window pictures should be, in pixels. `nil` stops them.
+    case watchThumbnails(width: Int?, app: String? = nil)
     case startStream(windowID: UInt32)
     case stopStream(windowID: UInt32)
     case requestKeyframe(windowID: UInt32)
     case focus(windowID: UInt32)
     case resize(windowID: UInt32, size: CGSize)
+    case requestApps
+    /// Whether to send what the floating windows' apps play. Off until asked for.
+    case hearApps(Bool)
+    /// Answered with `windowOpened` once the app has a window.
+    case openApp(id: String)
+    /// Quits the app the window belongs to, the polite way: it may ask to save first.
+    case quitApp(windowID: UInt32)
+    /// The size so far while the user is still dragging. `resize` follows at the end.
+    case resizing(windowID: UInt32, size: CGSize)
     case mouse(MouseInput)
     case scroll(ScrollInput)
     case key(KeyInput)
@@ -163,18 +205,44 @@ public enum Message: Codable, Sendable, Equatable {
     /// `path` holds indexes into the menu tree. `title` guards against the menu having changed.
     case performMenuItem(windowID: UInt32, path: [Int], title: String)
 
+    /// Lets go of the files where they were: the drag goes on in the client.
+    case takeFileDrag(id: UInt32)
+    /// One item of a file drag, sent as transfer `transferID`.
+    case requestFile(dragID: UInt32, index: Int, transferID: UInt32)
+    /// Drops a finished transfer. The position is like `MouseInput`'s.
+    case dropFiles(transferID: UInt32, windowID: UInt32, position: CGPoint)
+    /// The files of a remote drag were dropped on another remote window.
+    case dropDraggedFiles(dragID: UInt32, windowID: UInt32, position: CGPoint)
+
     // Both ways
+    /// Followed by file packets, entry by entry. The client chooses all transfer IDs.
+    case transferStarted(id: UInt32, entries: [FileEntry])
+    case transferFinished(id: UInt32, problem: String?)
     case clipboard(ClipboardContent)
 }
 
 public struct VideoFrame: Sendable, Equatable {
+    /// The part of a picture the window fills, from the top left, in pixels.
+    public struct Content: Sendable, Equatable {
+        public var width: UInt32
+        public var height: UInt32
+
+        public init(width: UInt32, height: UInt32) {
+            self.width = width
+            self.height = height
+        }
+    }
+
     public var windowID: UInt32
     public var isKeyframe: Bool
+    /// Set while the picture has room around the window. Travels with the picture, or the two would never match during a resize.
+    public var content: Content?
     public var data: Data
 
-    public init(windowID: UInt32, isKeyframe: Bool, data: Data) {
+    public init(windowID: UInt32, isKeyframe: Bool, content: Content? = nil, data: Data) {
         self.windowID = windowID
         self.isKeyframe = isKeyframe
+        self.content = content
         self.data = data
     }
 }
@@ -182,4 +250,6 @@ public struct VideoFrame: Sendable, Equatable {
 public enum Packet: Sendable, Equatable {
     case message(Message)
     case video(VideoFrame)
+    case file(FileChunk)
+    case sound(Sound)
 }

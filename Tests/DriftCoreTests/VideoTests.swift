@@ -20,7 +20,7 @@ struct VideoTests {
         CVPixelBufferUnlockBaseAddress(buffer, [])
 
         let encoded = OSAllocatedUnfairLock(initialState: [(sets: [Data]?, frame: Data)]())
-        let encoder = try HEVCEncoder(width: width, height: height) { sets, frame in
+        let encoder = try HEVCEncoder(width: width, height: height) { sets, _, frame in
             encoded.withLock { $0.append((sets, frame)) }
         }
         try encoder.encode(buffer, at: CMTime(value: 0, timescale: 60), forceKeyframe: true)
@@ -31,28 +31,23 @@ struct VideoTests {
         try #require(frames.count == 2)
         #expect(frames[1].sets == nil)
 
-        var builder = SampleBuilder()
-        try builder.setParameterSets(try #require(frames[0].sets))
-        let format = try #require(builder.format)
-        var session: VTDecompressionSession?
-        VTDecompressionSessionCreate(allocator: nil, formatDescription: format, decoderSpecification: nil,
-                                     imageBufferAttributes: [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange] as CFDictionary,
-                                     outputCallback: nil, decompressionSessionOut: &session)
-        let decoder = try #require(session)
+        let decoder = HEVCDecoder()
+        try decoder.setParameterSets(try #require(frames[0].sets))
+        #expect(decoder.dimensions?.width == 640)
         for frame in frames {
-            let luma = OSAllocatedUnfairLock<Int?>(initialState: nil)
-            VTDecompressionSessionDecodeFrame(decoder, sampleBuffer: try builder.sample(from: frame.frame), flags: [], infoFlagsOut: nil) { _, _, image, _, _ in
-                guard let image else { return }
+            let gray = OSAllocatedUnfairLock<Int?>(initialState: nil)
+            try decoder.decode(frame.frame) { picture in
+                guard let image = picture?.buffer, picture?.surface != nil else { return }
                 CVPixelBufferLockBaseAddress(image, .readOnly)
                 defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
-                let base = CVPixelBufferGetBaseAddressOfPlane(image, 0)!
-                let offset = CVPixelBufferGetBytesPerRowOfPlane(image, 0) * 240 + 320
-                let value = Int(base.load(fromByteOffset: offset, as: UInt8.self))
-                luma.withLock { $0 = value }
+                let offset = CVPixelBufferGetBytesPerRow(image) * 240 + 320 * 4
+                let value = Int(CVPixelBufferGetBaseAddress(image)!.load(fromByteOffset: offset, as: UInt8.self))
+                gray.withLock { $0 = value }
             }
-            VTDecompressionSessionWaitForAsynchronousFrames(decoder)
-            let value = try #require(luma.withLock { $0 })
-            #expect(abs(value - 180) <= 3)
+            decoder.finish()
+            // 180 in video, where black is 16 and white 235.
+            let value = try #require(gray.withLock { $0 })
+            #expect(abs(value - 191) <= 4)
         }
     }
 }

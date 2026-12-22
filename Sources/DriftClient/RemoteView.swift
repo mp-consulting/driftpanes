@@ -1,14 +1,31 @@
 import AppKit
-import AVFoundation
+import CoreVideo
 import DriftCore
 
 /// Shows one remote window's video and reports input over it.
 final class RemoteView: NSView {
     private let windowID: UInt32
     private let isPopup: Bool
+    private let files: FileTransfers
     private let send: (Message) -> Void
-    private let videoLayer = AVSampleBufferDisplayLayer()
-    private var builder = SampleBuilder()
+    private let progressLabel = CATextLayer()
+    /// Files being dragged inside the remote window. They become a drag of this Mac once the pointer leaves it.
+    private var remoteDrag: (id: UInt32, files: [DraggedFile])?
+    private var takenDragID: UInt32?
+    private let videoLayer = CALayer()
+    private let cornerMask = CAShapeLayer()
+    private var cornerRadius: CGFloat = 0
+    /// Local points per remote point.
+    var scale: CGFloat { didSet { if scale != oldValue { placeVideo() } } }
+    /// The size of the current video in remote points, like the next two.
+    private var pictureSize: CGSize?
+    private var pixelsPerPoint = 1.0
+    /// The part of the picture the remote window fills, while it is being resized.
+    private var contentSize: CGSize?
+    var isResizing = false { didSet { if isResizing != oldValue { placeVideo() } } }
+    private let decoder = HEVCDecoder()
+    /// Kept, or the decoder would draw the next picture into it.
+    private var shownPicture: DecodedPicture?
     private var isWaitingForKeyframe = true
     private var modifiers = ModifierTracker()
     private var pressedButtons: Set<Int> = []
@@ -22,17 +39,29 @@ final class RemoteView: NSView {
 
     var isMouseDown: Bool { !pressedButtons.isEmpty }
 
-    init(windowID: UInt32, isPopup: Bool = false, send: @escaping (Message) -> Void) {
+    init(windowID: UInt32, isPopup: Bool = false, scale: CGFloat, files: FileTransfers, send: @escaping (Message) -> Void) {
         self.windowID = windowID
         self.isPopup = isPopup
+        self.scale = scale
+        self.files = files
         self.send = send
         super.init(frame: .zero)
-        videoLayer.videoGravity = .resize
+        videoLayer.contentsGravity = .resize
         videoLayer.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        videoLayer.cornerCurve = .continuous
-        videoLayer.masksToBounds = true
-        layer = videoLayer
+        let host = CALayer()
+        host.addSublayer(videoLayer)
+        host.mask = cornerMask
+        host.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        layer = host
         wantsLayer = true
+        progressLabel.isHidden = true
+        progressLabel.fontSize = 13
+        progressLabel.alignmentMode = .center
+        progressLabel.foregroundColor = .white
+        progressLabel.backgroundColor = CGColor(gray: 0.1, alpha: 0.85)
+        progressLabel.cornerRadius = 11
+        host.addSublayer(progressLabel)
+        registerForDraggedTypes([.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
         // Pop-ups never become key, but menus need the pointer to highlight their items.
         let activity: NSTrackingArea.Options = isPopup ? .activeInActiveApp : .activeInKeyWindow
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .inVisibleRect, activity], owner: self))
@@ -43,23 +72,43 @@ final class RemoteView: NSView {
 
     // MARK: Video
 
-    func setParameterSets(_ sets: [Data]) {
-        do { try builder.setParameterSets(sets) } catch { recover() }
+    func setParameterSets(_ sets: [Data], pixelsPerPoint: Double) {
+        do {
+            try decoder.setParameterSets(sets)
+            self.pixelsPerPoint = max(pixelsPerPoint, 0.1)
+        } catch { recover() }
     }
 
     func show(_ frame: VideoFrame) {
-        let renderer = videoLayer.sampleBufferRenderer
-        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
-            renderer.flush()
-            if !frame.isKeyframe { return recover() }
-        }
         guard frame.isKeyframe || !isWaitingForKeyframe else { return }
         do {
-            renderer.enqueue(try builder.sample(from: frame.data))
+            let content = frame.content, pixelsPerPoint = pixelsPerPoint
+            try decoder.decode(frame.data) { [weak self] picture in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        guard let picture else { return self.recover() }
+                        self.show(picture, content: content, pixelsPerPoint: pixelsPerPoint)
+                    }
+                }
+            }
             isWaitingForKeyframe = false
         } catch {
             recover()
         }
+    }
+
+    private func show(_ picture: DecodedPicture, content: VideoFrame.Content?, pixelsPerPoint: Double) {
+        func points(_ width: Int, _ height: Int) -> CGSize { CGSize(width: Double(width) / pixelsPerPoint, height: Double(height) / pixelsPerPoint) }
+        shownPicture = picture
+        pictureSize = points(CVPixelBufferGetWidth(picture.buffer), CVPixelBufferGetHeight(picture.buffer))
+        contentSize = content.map { points(Int($0.width), Int($0.height)) }
+        // The picture and its place change together, or edges would flicker while resizing.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        videoLayer.contents = picture.surface
+        placeVideo()
+        CATransaction.commit()
     }
 
     private func recover() {
@@ -75,7 +124,34 @@ final class RemoteView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { isPopup }
 
     func setCornerRadius(_ radius: CGFloat) {
-        videoLayer.cornerRadius = radius
+        cornerRadius = radius
+        needsLayout = true
+    }
+
+    /// While the user resizes, the picture always fills the window: the remote one is only a moment behind, so it hardly stretches.
+    /// After a window manager's jump it can be far off for a second. Then the picture keeps its size.
+    private func placeVideo() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard let pictureSize else { return videoLayer.frame = bounds }
+        let isFollowing = contentSize != nil || isResizing
+        let picture = CGRect(origin: .zero, size: CGSize(width: pictureSize.width * scale, height: pictureSize.height * scale))
+        videoLayer.frame = isFollowing || picture.isClose(to: bounds)
+            ? WindowRules.placement(of: pictureSize, showing: contentSize ?? pictureSize, in: bounds.size) : picture
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        placeVideo()
+        progressLabel.contentsScale = window?.backingScaleFactor ?? 2
+        progressLabel.frame = CGRect(x: bounds.midX - 80, y: bounds.maxY - 40, width: 160, height: 22)
+        cornerMask.frame = bounds
+        let radius = min(cornerRadius, bounds.width / 2, bounds.height / 2)
+        cornerMask.path = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        CATransaction.commit()
         window?.invalidateShadow()
     }
 
@@ -132,6 +208,8 @@ final class RemoteView: NSView {
 
     private func mouse(_ phase: MouseInput.Phase, _ event: NSEvent) {
         if trackWindowDrag(phase, event) { return }
+        if phase == .drag, beginLocalDrag(event) { return }
+        if phase == .down || phase == .up { remoteDrag = nil }
         let position = normalized(event)
         // Moves outside the picture would steer the remote cursor onto other windows.
         if phase == .move, !(0...1).contains(position.x) || !(0...1).contains(position.y) { return }
@@ -182,6 +260,8 @@ final class RemoteView: NSView {
 
     /// Runs before the local menus, so Command shortcuts (Command-Q included) go to the remote app.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // Left to this app's own menu.
+        if Shortcut.isOverview(event) { return false }
         guard event.type == .keyDown, window?.firstResponder === self,
               !event.modifierFlags.isDisjoint(with: [.command, .control]) else { return false }
         sendShortcut(event)
@@ -207,6 +287,69 @@ final class RemoteView: NSView {
     /// `NSEvent` and `CGEvent` use the same bits for these flags.
     private func flags(_ event: NSEvent) -> UInt64 {
         UInt64(event.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue)
+    }
+}
+
+// MARK: Dragging files
+
+extension RemoteView: NSDraggingSource {
+    func remoteDragStarted(_ id: UInt32, files: [DraggedFile]) {
+        if isMouseDown { remoteDrag = (id, files) }
+    }
+
+    /// Returns true once the drag belongs to this Mac.
+    private func beginLocalDrag(_ event: NSEvent) -> Bool {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let drag = remoteDrag, event.buttonNumber == 0, !bounds.contains(point) else { return false }
+        remoteDrag = nil
+        pressedButtons.remove(0)
+        takenDragID = drag.id
+        send(.takeFileDrag(id: drag.id))
+        let items = drag.files.enumerated().map { index, file in
+            let promise = RemoteFilePromise(dragID: drag.id, index: index, file: file, transfers: files)
+            let item = NSDraggingItem(pasteboardWriter: promise.provider())
+            item.setDraggingFrame(CGRect(x: point.x - 16 + CGFloat(index * 4), y: point.y - 16 + CGFloat(index * 4), width: 32, height: 32),
+                                  contents: promise.icon)
+            return item
+        }
+        beginDraggingSession(with: items, event: event, source: self)
+        return true
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) { takenDragID = nil }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        (sender.draggingSource as? RemoteView)?.takenDragID != nil || !localFiles(sender).isEmpty ? .copy : []
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { .copy }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let point = convert(sender.draggingLocation, from: nil)
+        let position = CGPoint(x: point.x / max(bounds.width, 1), y: point.y / max(bounds.height, 1))
+        // From one remote window to another: the files are already there.
+        if let dragID = (sender.draggingSource as? RemoteView)?.takenDragID {
+            send(.dropDraggedFiles(dragID: dragID, windowID: windowID, position: position))
+            return true
+        }
+        let dropped = localFiles(sender)
+        guard !dropped.isEmpty else { return false }
+        files.upload(dropped, to: windowID, at: position) { [weak self] in self?.showProgress($0) }
+        return true
+    }
+
+    private func localFiles(_ sender: any NSDraggingInfo) -> [URL] {
+        sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+
+    private func showProgress(_ part: Double?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        progressLabel.isHidden = part == nil
+        if let part { progressLabel.string = part < 1 ? "Copying… \(Int(part * 100))%" : "Dropping…" }
+        CATransaction.commit()
     }
 }
 
@@ -243,4 +386,9 @@ extension RemoteView: @preconcurrency NSTextInputClient {
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         NSRect(origin: NSEvent.mouseLocation, size: NSSize(width: 1, height: 16))
     }
+}
+
+extension CGRect {
+    /// Video has even dimensions, so a point or two is no difference.
+    fileprivate func isClose(to other: CGRect) -> Bool { abs(width - other.width) <= 2 && abs(height - other.height) <= 2 }
 }

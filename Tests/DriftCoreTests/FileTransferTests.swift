@@ -1,4 +1,6 @@
 import Foundation
+import Network
+import os
 import Testing
 @testable import DriftCore
 
@@ -85,6 +87,28 @@ struct FileTransferTests {
         #expect(throws: FileTransferError.unexpectedData) { try receiver.write(FileChunk(transferID: 1, entry: 9, data: Data(count: 1))) }
         try receiver.write(FileChunk(transferID: 1, entry: 0, data: Data(count: 2)))
         #expect(throws: FileTransferError.incomplete) { try receiver.finish() }
+    }
+
+    @Test func theInboxWritesInOrderAndReportsAProblemOnce() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let peer = PeerConnection(NWConnection(host: "127.0.0.1", port: 9, using: .tcp)), inbox = FileInbox()
+        let folder = root.appending(path: "in")
+        inbox.start(1, entries: [FileEntry(path: "0/a", kind: .file(size: 1000))], folder: folder.appending(path: "1"))
+        for number in 0..<100 { inbox.receive(FileChunk(transferID: 1, entry: 0, data: Data(repeating: UInt8(number), count: 10)), from: peer) }
+        let files = try await inbox.finish(1)
+        #expect(try Data(contentsOf: files[0]) == Data((0..<1000).map { UInt8($0 / 10) }))
+
+        let problems = OSAllocatedUnfairLock(initialState: 0)
+        inbox.start(2, entries: [FileEntry(path: "0/a", kind: .file(size: 1))], folder: folder.appending(path: "2"), onProblem: { _ in problems.withLock { $0 += 1 } })
+        for _ in 0..<3 { inbox.receive(FileChunk(transferID: 2, entry: 0, data: Data([1, 2])), from: peer) }
+        await #expect(throws: (any Error).self) { try await inbox.finish(2) }
+        #expect(problems.withLock { $0 } == 1)
+
+        inbox.start(3, entries: [FileEntry(path: "0/a", kind: .file(size: 2))], folder: folder.appending(path: "3"))
+        inbox.receive(FileChunk(transferID: 3, entry: 0, data: Data([1])), from: peer)
+        inbox.discard(3)
+        await #expect(throws: FileTransferError.incomplete) { try await inbox.finish(3) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["1"])
     }
 
     @Test func chunksSurviveTheWire() throws {

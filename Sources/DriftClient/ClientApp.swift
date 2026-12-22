@@ -43,7 +43,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     /// An entry under the icon the other MP Consulting apps share. Without them there's no icon: this app is in the Dock.
     private lazy var group = MenuBarGroup(
         member: MenuBarMember(id: Bundle.main.bundleIdentifier ?? DockIconApp.parentID, name: "Driftpanes",
-                              symbol: "macwindow.on.rectangle", order: 50, actions: [MenuBarAction(id: "quit", title: "Quit Driftpanes")]),
+                              symbol: "macwindow.on.rectangle", order: 50, actions: [MenuBarAction(id: "settings", title: "Driftpanes Settings…"),
+                                                                                           MenuBarAction(id: "quit", title: "Quit Driftpanes")]),
         onOpen: { [weak self] _ in
             // Not from inside the shared menu's own tracking.
             Task { @MainActor in
@@ -51,7 +52,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
                 self?.showWindowList()
             }
         },
-        onAction: { action in if action == "quit" { NSApp.terminate(nil) } })
+        onAction: { [weak self] action in
+            switch action {
+            case "settings": Task { @MainActor in self?.showSettings() }
+            case "quit": NSApp.terminate(nil)
+            default: break
+            }
+        })
+    private(set) lazy var settings = SettingsWindow(title: "Driftpanes Settings", onKey: { [macs] in macs.unfocus() }) { [updater, group, weak self] in
+        SettingsView(updater: updater, group: group, checkNow: { self?.checkForUpdates() }, showConnections: { self?.showConnections() })
+    }
     private lazy var overview = WindowOverview(macs: macs)
     private var launcher: NSPopover?
     private var launcherClosedAt = ContinuousClock.now - .seconds(1)
@@ -71,7 +81,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         return window
     }()
 
-    init(macs: Macs = Macs()) { self.macs = macs }
+    private lazy var activityWindow = ActivityView.window(for: macs.activity)
+
+    init(macs: Macs = Macs(activity: ActivityLog(file: SecretFile(name: "client-activity")))) { self.macs = macs }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Task.detached(priority: .background) { CopiedFiles.removeOld(in: FileTransfers.defaultCopiesFolder) }
@@ -138,6 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     /// Also ends the SSH tunnels, which would otherwise outlive the app.
     func applicationWillTerminate(_ notification: Notification) {
         macs.disconnectAll()
+        macs.activity.flush()
     }
 
     func windowDidBecomeKey(_ notification: Notification) { macs.unfocus() }
@@ -179,36 +192,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         macs.isChoosing = true
         showWindowList()
     }
-    @objc private func toggleLogin() { LoginItem.toggle() }
+    @objc private func showActivity() { activityWindow.makeKeyAndOrderFront(nil) }
+    @objc private func showSettings() { settings.show() }
     @objc private func checkForUpdates() {
         showWindowList()
         Task { await updater.checkAndTell() }
     }
-    @objc private func toggleDailyChecks() { updater.checksDaily.toggle() }
-    @objc private func toggleGroup() { group.isEnabled.toggle() }
     @objc private func showOverview() { overview.toggle() }
     @objc private func showWholeScreen() { macs.target?.showWholeScreen() }
     @objc private func shareScreen() { macs.target?.shareScreen() }
     @objc private func stopMirroring() { macs.stopMirroringFocused() }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(toggleLogin) { item.state = LoginItem.state }
-        if item.action == #selector(toggleDailyChecks) { item.state = updater.checksDaily ? .on : .off }
         // Builds without the team's signature can't be replaced safely.
-        if item.action == #selector(checkForUpdates) || item.action == #selector(toggleDailyChecks) { return updater.isEnabled }
-        if item.action == #selector(toggleGroup) { item.state = group.isEnabled ? .on : .off }
+        if item.action == #selector(checkForUpdates) { return updater.isEnabled }
         if item.action == #selector(shareScreen) || item.action == #selector(showOverview) || item.action == #selector(showWholeScreen) { return macs.target != nil }
         return item.action != #selector(stopMirroring) || macs.hasFocusedWindow
     }
 
     /// The first menu stays while a remote app's menus are shown. It has the only ways back, since shortcuts go to the remote app.
-    private func makeMainMenu() -> NSMenu {
+    func makeMainMenu() -> NSMenu {
         let app = NSMenu()
         app.addItem(withTitle: "About Driftpanes", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "").target = self
         app.addItem(.separator())
+        app.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        app.addItem(.separator())
         app.addItem(withTitle: "Show Window List", action: #selector(showWindowList), keyEquivalent: "").target = self
         app.addItem(withTitle: "Connections…", action: #selector(showConnections), keyEquivalent: "").target = self
+        app.addItem(withTitle: "Activity…", action: #selector(showActivity), keyEquivalent: "").target = self
         let overview = app.addItem(withTitle: "Show All Windows of the App", action: #selector(showOverview), keyEquivalent: String(Shortcut.overview.key))
         overview.keyEquivalentModifierMask = Shortcut.overview.modifiers
         overview.target = self
@@ -217,10 +229,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         share.keyEquivalentModifierMask = [.command, .shift]
         share.target = self
         app.addItem(withTitle: "Stop Mirroring This Window", action: #selector(stopMirroring), keyEquivalent: "").target = self
-        app.addItem(.separator())
-        app.addItem(withTitle: LoginItem.title, action: #selector(toggleLogin), keyEquivalent: "").target = self
-        app.addItem(withTitle: "Check for Updates Every Day", action: #selector(toggleDailyChecks), keyEquivalent: "").target = self
-        app.addItem(withTitle: "Show in the MP Menu Bar Icon", action: #selector(toggleGroup), keyEquivalent: "").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Driftpanes", action: #selector(NSApplication.hide), keyEquivalent: "h")
         app.addItem(withTitle: "Quit Driftpanes", action: #selector(NSApplication.terminate), keyEquivalent: "q")

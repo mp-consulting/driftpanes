@@ -46,17 +46,33 @@ nonisolated struct WindowInfo {
     }
 }
 
-/// The capturable windows at one moment.
+/// The capturable windows at one moment. ScreenCaptureKit's own descriptions come along for capturing. Tests can't make those.
 struct WindowCatalog {
-    private(set) var all: [CGWindowID: SCWindow] = [:]
-    /// The ones offered to the client.
-    private(set) var listed: [RemoteWindow] = []
-    /// The main one first.
-    private(set) var displays: [SCDisplay] = []
-    /// Everything that can put something on the screen, the desktop included.
-    private(set) var apps: [SCRunningApplication] = []
+    struct Window {
+        var id: CGWindowID
+        /// `nil` for the system's own.
+        var pid: pid_t?
+        var title: String
+        var frame: CGRect
+        var isOnScreen: Bool
+        var source: SCWindow?
+    }
 
-    func display(_ id: UInt32) -> SCDisplay? { displays.enumerated().first { RemoteWindow.screenID($0.offset) == id }?.element }
+    struct Display {
+        var id: CGDirectDisplayID
+        var frame: CGRect
+        var source: SCDisplay?
+    }
+
+    var all: [CGWindowID: Window] = [:]
+    /// The ones offered to the client.
+    var listed: [RemoteWindow] = []
+    /// The main one first.
+    var displays: [Display] = []
+    /// Everything that can put something on the screen, the desktop included.
+    var apps: [SCRunningApplication] = []
+
+    func display(_ id: UInt32) -> Display? { displays.enumerated().first { RemoteWindow.screenID($0.offset) == id }?.element }
 
     /// `floating` windows stay listed while minimized or on another Space. `attached` ones are never listed.
     static func load(floating: Set<CGWindowID>, attached: Set<CGWindowID>) async throws -> WindowCatalog {
@@ -76,11 +92,13 @@ struct WindowCatalog {
             return RemoteWindow(id: RemoteWindow.screenID(index), app: "Whole Screen", title: name, frame: display.frame)
         }
         return WindowCatalog(
-            all: Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first }),
+            all: Dictionary(content.windows.map {
+                ($0.windowID, Window(id: $0.windowID, pid: $0.owningApplication?.processID, title: $0.title ?? "", frame: $0.frame, isOnScreen: $0.isOnScreen, source: $0))
+            }, uniquingKeysWith: { first, _ in first }),
             listed: screens + listed.map {
                 RemoteWindow(id: $0.windowID, app: $0.owningApplication?.applicationName ?? "", title: $0.title ?? "",
                              frame: $0.frame, isOnScreen: $0.isOnScreen)
             }.sorted { ($0.app, $0.title, $0.id) < ($1.app, $1.title, $1.id) },
-            displays: displays, apps: content.applications)
+            displays: displays.map { Display(id: $0.displayID, frame: $0.frame, source: $0) }, apps: content.applications)
     }
 }

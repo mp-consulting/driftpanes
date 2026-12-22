@@ -95,6 +95,15 @@ struct RulesTests {
         #expect(placed == CGRect(x: 0, y: 0, width: 1540, height: 900))
     }
 
+    @Test func whatWillNotShrinkTakesTheShapeOfItsSpace() {
+        let space = CGSize(width: 411, height: 799)
+        #expect(WindowRules.size(shapedLike: space, for: CGSize(width: 600, height: 804)) == CGSize(width: 600, height: 1166))
+        #expect(WindowRules.size(shapedLike: space, for: CGSize(width: 411, height: 804)) == nil)
+        #expect(WindowRules.size(shapedLike: space, for: CGSize(width: 300, height: 200)) == nil)
+        // It fills the space then.
+        #expect(abs(WindowRules.scale(for: CGSize(width: 600, height: 1166), in: space, full: 1) * 1166 - space.height) < 1)
+    }
+
     @Test func shrinksOnlyWhatDoesNotFit() {
         let space = CGSize(width: 1440, height: 806)
         #expect(WindowRules.scale(for: CGSize(width: 1440, height: 806), in: space, full: 1) == 1)
@@ -108,6 +117,13 @@ struct RulesTests {
         #expect(WindowRules.isMoved(from: start, to: start.offsetBy(dx: 0, dy: 3)))
         #expect(!WindowRules.isMoved(from: start, to: start))
         #expect(!WindowRules.isMoved(from: start, to: CGRect(x: 5, y: 10, width: 305, height: 200)))
+    }
+
+    @Test func cornersOnBlack() {
+        #expect(WindowRules.alpha(ofRowOnBlack: [0, 0, 6, 30, 40, 40, 40, 30, 6, 0]) == [0, 0, 38, 191, 255, 255, 255, 191, 38, 0])
+        // A black window has no corners to see.
+        #expect(WindowRules.cornerRadius(topRowAlpha: WindowRules.alpha(ofRowOnBlack: [0, 0, 4, 4, 0])) == 0)
+        #expect(WindowRules.alpha(ofRowOnBlack: []).isEmpty)
     }
 
     @Test func cornerRadiusFromAlpha() {

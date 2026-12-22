@@ -15,7 +15,7 @@ enum Permissions {
     static var isOnScreen: Bool { session["kCGSSessionOnConsoleKey"] as? Bool != false }
     private static var session: [String: Any] { CGSessionCopyCurrentDictionary() as? [String: Any] ?? [:] }
 
-    /// These show the system prompt the first time, so they only run from the menu.
+    /// These show the system prompt the first time, so they only run from the menu and the settings.
     static func requestCapture() {
         if !CGRequestScreenCaptureAccess() { openSettings("Privacy_ScreenCapture") }
     }

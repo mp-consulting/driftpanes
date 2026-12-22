@@ -9,13 +9,14 @@ import Testing
 /// Plays the remote Mac over a real encrypted connection.
 final class FakeAgent {
     let code = PairingCode.random()
-    private(set) var received: [Message] = []
+    private(set) var received: [ClientMessage] = []
+    private(set) var shared: [SharedMessage] = []
     private(set) var chunks: [FileChunk] = []
     private(set) var peer: PeerConnection?
     private var listener: NWListener?
 
     func start() async throws -> NWEndpoint.Port {
-        let listener = try NWListener(using: code.networkParameters(), on: .any)
+        let listener = try NWListener(using: PeerKey.accepting([code.key]), on: .any)
         self.listener = listener
         listener.newConnectionHandler = { [weak self] raw in
             let peer = PeerConnection(raw)
@@ -23,8 +24,12 @@ final class FakeAgent {
             Task { @MainActor in
                 self?.peer = peer
                 for await event in peer.events {
-                    if case .packet(.message(let message)) = event { self?.received.append(message) }
-                    if case .packet(.file(let chunk)) = event { self?.chunks.append(chunk) }
+                    if case .packet(.message(.client(let message))) = event { self?.received.append(message) }
+                    if case .packet(.message(.shared(let message))) = event { self?.shared.append(message) }
+                    if case .packet(.file(let chunk)) = event {
+                        self?.chunks.append(chunk)
+                        peer.handled(chunk)
+                    }
                 }
             }
         }
@@ -114,6 +119,13 @@ struct ClientTests {
         #expect(controller.window.childWindows ?? [] == [controller.halo])
     }
 
+    @Test func theHaloKnowsWhereItCannotBeSeen() {
+        let screen = CGRect(x: 0, y: 0, width: 1600, height: 1000), usable = CGRect(x: 0, y: 80, width: 1600, height: 890)
+        #expect(CoveredSides(of: usable, on: screen, usable: usable) == [.top, .left, .right])
+        #expect(CoveredSides(of: CGRect(x: 0, y: 0, width: 800, height: 970), on: screen, usable: usable) == [.top, .bottom, .left])
+        #expect(CoveredSides(of: usable.insetBy(dx: 10, dy: 10), on: screen, usable: usable) == [])
+    }
+
     @Test func aHaloInTheColorOfTheConnectionFollowsTheWindow() async throws {
         defer { finish() }
         let macs = Macs(store: model.store)
@@ -127,6 +139,10 @@ struct ClientTests {
         #expect(halo.frame == window.frame.insetBy(dx: -reach, dy: -reach))
         window.setFrameOrigin(CGPoint(x: window.frame.minX + 30, y: window.frame.minY))
         #expect(halo.frame == window.frame.insetBy(dx: -reach, dy: -reach))
+        #expect(halo.covered == [])
+        let screen = try #require(window.screen)
+        window.setFrameOrigin(CGPoint(x: window.frame.minX, y: screen.visibleFrame.maxY - window.frame.height))
+        #expect(halo.covered == .top)
         // The editor's changes show at once.
         var connection = SavedConnection(id: try #require(model.id), name: "Fake", route: .address(host: "127.0.0.1", port: 1), code: agent.code.value, color: .purple)
         model.store.save(connection)
@@ -409,6 +425,18 @@ struct ClientTests {
         try await eventually { agent.received.contains(.watchThumbnails(width: width)) }
     }
 
+    @Test func settingsOpenOnceWithTheUsualShortcut() throws {
+        let delegate = AppDelegate(macs: Macs(store: model.store))
+        let item = try #require(delegate.makeMainMenu().items.first?.submenu?.items.first { $0.title == "Settings…" })
+        #expect(item.keyEquivalent == "," && item.keyEquivalentModifierMask == .command && item.target === delegate)
+        delegate.settings.show()
+        let window = try #require(delegate.settings.window)
+        delegate.settings.show()
+        #expect(delegate.settings.window === window && window.isVisible)
+        window.close()
+        #expect(delegate.settings.window == nil)
+    }
+
     @Test func windowListMakesRoomForTheSidebar() async throws {
         defer { finish() }
         let macs = Macs(store: model.store)
@@ -460,6 +488,68 @@ struct ClientTests {
         #expect(model.store.connections.first?.quality == .standard && model.quality == .highPerformance)
     }
 
+    @Test func exchangesTheCodeForAKeyOfItsOwn() async throws {
+        defer { finish() }
+        let port = try await agent.start()
+        let connection = SavedConnection(name: "Fake", route: .address(host: "127.0.0.1", port: port.rawValue), code: agent.code.value)
+        model.store.save(connection)
+        // The same Mac by another way, and a different one.
+        model.store.save(SavedConnection(name: "Fake SSH", route: .ssh(destination: "fake", port: nil, agentPort: nil), code: agent.code.formatted))
+        model.store.save(SavedConnection(name: "Other", route: .network(serviceName: "Other"), code: PairingCode.random().value))
+        model.connect(to: connection)
+        try await eventually { agent.peer != nil && model.isConnected }
+        // Nobody asked for one yet.
+        agent.peer?.send(.paired(key: Data(count: 32)))
+        agent.peer?.send(.status(AgentStatus(name: "Fake", canCapture: true, canControl: true)))
+        try await eventually { agent.received.contains { if case .pair(connection.id, _, agent.code.value) = $0 { true } else { false } } }
+        #expect(model.store.connections[0].key == nil)
+        let secret = PeerKey.randomSecret()
+        agent.peer?.send(.paired(key: secret))
+        try await eventually { agent.received.contains(.usesKey(id: connection.id)) }
+        let key = SavedConnection.Key(id: connection.id, secret: secret)
+        #expect(model.store.connections.map(\.key) == [key, key, nil])
+
+        // The editor keeps the key, unless there is another code.
+        var draft = ConnectionDraft(model.store.connections[0])
+        #expect(draft.isPaired && draft.code.isEmpty)
+        draft.name = "Renamed"
+        model.store.saveEdited(try #require(draft.connection))
+        #expect(model.store.connections[0].key == key && model.store.connections[0].name == "Renamed")
+        draft.code = PairingCode.random().formatted
+        model.store.saveEdited(try #require(draft.connection))
+        #expect(model.store.connections[0].key == nil)
+    }
+
+    /// Or it would be used once, and lost with the code already changed.
+    @Test func aKeyThatCannotBeSavedIsNotUsed() throws {
+        let folder = URL.temporaryDirectory.appending(path: "driftpanes-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ConnectionStore(file: SecretFile(name: "list", directory: folder)), code = PairingCode.random().value
+        let connection = SavedConnection(name: "Fake", route: .network(serviceName: "Fake"), code: code)
+        #expect(store.save(connection))
+        // A file where the folder was.
+        try FileManager.default.removeItem(at: folder.appending(path: "Driftpane"))
+        try Data().write(to: folder.appending(path: "Driftpane"))
+        let settings = ConnectionSettings(store: store)
+        settings.use(connection)
+        #expect(!settings.pair(with: PeerKey.randomSecret()))
+        #expect(settings.current?.key == nil && store.connections[0].key == nil && store.errorMessage != nil)
+    }
+
+    @Test func tellsWhichSideIsOlder() {
+        func problem(_ version: Int?, _ app: String?, client: String? = "0.2.0") -> ClientModel.VersionProblem? {
+            var status = AgentStatus(name: "", canCapture: true, canControl: true, appVersion: app)
+            status.version = version
+            return ClientModel.versionProblem(of: status, client: client)
+        }
+        let current = AgentStatus.currentVersion
+        #expect(problem(current, "0.2.0") == nil && problem(current, "0.3.0") == nil && problem(current, nil) == nil && problem(current, "0.1.0", client: nil) == nil)
+        #expect(problem(current, "0.1.9") == .agentIsOlder)
+        #expect(problem(nil, nil) == .agentIsOlder && problem(current - 1, "0.2.0") == .agentIsOlder)
+        #expect(problem(current + 1, "0.3.0") == .clientIsOlder)
+    }
+
     @Test func droppedFilesAreSentBeforeTheDrop() async throws {
         defer { finish() }
         _ = try await connectAndFloat()
@@ -472,7 +562,7 @@ struct ClientTests {
         var progress: [Double?] = []
         model.files.upload([file], to: 1, at: CGPoint(x: 0.5, y: 0.25)) { progress.append($0) }
         try await eventually { agent.received.contains(.dropFiles(transferID: 1, windowID: 1, position: CGPoint(x: 0.5, y: 0.25))) }
-        #expect(agent.received.contains(.transferStarted(id: 1, entries: [
+        #expect(agent.shared.contains(.transferStarted(id: 1, entries: [
             FileEntry(path: "0/\(file.lastPathComponent)", kind: .file(size: 300_000), permissions: 0o644)])))
         #expect(agent.chunks.reduce(Data()) { $0 + $1.data } == content)
 
@@ -508,7 +598,7 @@ struct ClientTests {
 
     private func enterWindow() { model.controllers[1]?.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification)) }
 
-    private func isPaste(_ message: Message) -> Bool { if case .key(let key) = message { key.isDown && key.characters == "v" } else { false } }
+    private func isPaste(_ message: ClientMessage) -> Bool { if case .key(let key) = message { key.isDown && key.characters == "v" } else { false } }
 
     @Test func aSmallCopiedFileGoesAlongAndPasteWaitsForIt() async throws {
         defer { finish() }
@@ -533,7 +623,7 @@ struct ClientTests {
         let (view, file) = try await copyFile(size: Int(CopiedFiles.smallSize) + 1)
         defer { try? FileManager.default.removeItem(at: file) }
         enterWindow()
-        try await eventually { agent.received.contains(.clipboard(ClipboardContent(text: file.lastPathComponent))) }
+        try await eventually { agent.shared.contains(.clipboard(ClipboardContent(text: file.lastPathComponent))) }
         try await Task.sleep(for: .milliseconds(300))
         #expect(agent.chunks.isEmpty)
         view.keyDown(with: try key("v", code: 9, flags: .command))
@@ -624,7 +714,7 @@ struct ClientTests {
         // They don't go back to where they came from.
         enterWindow()
         try await eventually { agent.received.contains(.focus(windowID: 1)) }
-        #expect(!agent.received.contains { if case .clipboard = $0 { true } else { false } })
+        #expect(!agent.shared.contains { if case .clipboard = $0 { true } else { false } })
 
         // What the user copies here meanwhile stays, and nothing is left behind.
         agent.peer?.send(.filesCopied(id: 4, names: ["a.txt", "b"], size: 5))
@@ -666,7 +756,7 @@ struct ClientTests {
         let controller = try await connectAndFloat()
         controller.window.setContentSize(CGSize(width: 300, height: 200))
         controller.window.setContentSize(CGSize(width: 320, height: 240))
-        func sizes() -> [CGSize] { agent.received.compactMap { if case .resize(_, let size) = $0 { size } else { nil } } }
+        func sizes() -> [CGSize] { agent.received.compactMap { if case .resize(_, let size, _) = $0 { size } else { nil } } }
         try await eventually { !sizes().isEmpty }
         #expect(sizes() == [CGSize(width: 320, height: 240)])
     }
@@ -675,7 +765,7 @@ struct ClientTests {
         defer { finish() }
         let window = try await connectAndFloat().window
         window.setContentSize(CGSize(width: 300, height: 200))
-        try await eventually { agent.received.contains(.resize(windowID: 1, size: CGSize(width: 300, height: 200))) }
+        try await eventually { agent.received.contains(.resize(windowID: 1, size: CGSize(width: 300, height: 200), fills: true)) }
         // The app doesn't go below 400 × 250.
         var editor = editor
         editor.frame.size = CGSize(width: 400, height: 250)
@@ -684,7 +774,7 @@ struct ClientTests {
         #expect(window.frame.size == CGSize(width: 300, height: 187.5) || window.frame.size == CGSize(width: 300, height: 188))
         // Given enough space, it's back to its real size.
         window.setContentSize(CGSize(width: 500, height: 300))
-        try await eventually { agent.received.contains(.resize(windowID: 1, size: CGSize(width: 500, height: 300))) }
+        try await eventually { agent.received.contains(.resize(windowID: 1, size: CGSize(width: 500, height: 300), fills: true)) }
         editor.frame.size = CGSize(width: 500, height: 300)
         agent.peer?.send(.windows([editor]))
         try await eventually { model.windows == [editor] }
@@ -816,7 +906,7 @@ struct ClientTests {
         var sent: [CGSize] = []
         let wide = CGSize(width: 5120, height: 1410)
         var remote = RemoteWindow(id: 1, app: "Test", title: "", frame: CGRect(origin: .zero, size: wide))
-        let controller = RemoteWindowController(remote, files: FileTransfers(), send: { if case .resize(_, let size) = $0 { sent.append(size) } }, onFocus: {}, onClose: {})
+        let controller = RemoteWindowController(remote, files: FileTransfers(), send: { if case .resize(_, let size, _) = $0 { sent.append(size) } }, onFocus: {}, onClose: {})
         defer { controller.close() }
         controller.answerTime = .milliseconds(100)
         let start = controller.window.frame.size
@@ -876,7 +966,7 @@ struct ClientTests {
         let before = window.frame, usable = try #require(window.screen ?? .main).visibleFrame
         agent.peer?.send(.windowZoomed(windowID: 1))
         try await eventually { window.frame == usable }
-        try await eventually { agent.received.contains(.resize(windowID: 1, size: usable.size)) }
+        try await eventually { agent.received.contains(.resize(windowID: 1, size: usable.size, fills: true)) }
         // The app stops a little short.
         var editor = editor
         editor.frame.size = CGSize(width: usable.width - 7, height: usable.height - 2)
@@ -1016,7 +1106,7 @@ struct SeveralMacsTests {
         defer { finish() }
         let first = try await connect(one, "One"), second = try await connect(other, "Other")
         func focus(_ model: ClientModel) { model.controllers[1]?.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification)) }
-        func got(_ agent: FakeAgent, _ text: String) -> Bool { agent.received.contains(.clipboard(ClipboardContent(text: text))) }
+        func got(_ agent: FakeAgent, _ text: String) -> Bool { agent.shared.contains(.clipboard(ClipboardContent(text: text))) }
         pasteboard.clearContents()
         pasteboard.setString("copied", forType: .string)
         focus(first)
@@ -1137,6 +1227,7 @@ struct ConnectionListTests {
             connection.route = .ssh(destination: destination, port: port, agentPort: agentPort)
         }
         model.isListVisible = true
+        model.pairs = false
         model.connect(to: connection)
         for _ in 0..<300 where model.status == nil && model.errorMessage == nil { try await Task.sleep(for: .milliseconds(100)) }
         try await Task.sleep(for: .seconds(5))
@@ -1151,7 +1242,10 @@ struct ConnectionListTests {
         let names = try #require(ProcessInfo.processInfo.environment["DRIFTPANES_CONNECT_ALL"]).split(separator: ",").map(String.init)
         let macs = Macs { Clipboard(pasteboard: .withUniqueName()) }
         defer { macs.disconnectAll() }
-        for name in names { macs.connect(to: try #require(macs.store.connections.first { $0.name == name })) }
+        for name in names {
+            macs.connect(to: try #require(macs.store.connections.first { $0.name == name }))
+            macs.shown?.pairs = false
+        }
         for _ in 0..<400 where macs.connected.count < names.count || macs.connected.contains(where: \.windows.isEmpty) { try await Task.sleep(for: .milliseconds(100)) }
         try await Task.sleep(for: .seconds(8))
         for mac in macs.connected {
@@ -1214,6 +1308,7 @@ struct ConnectionListTests {
         }
         let model = ClientModel(clipboard: Clipboard(pasteboard: .withUniqueName()))
         defer { model.disconnect() }
+        model.pairs = false
         model.connect(to: connection)
         for _ in 0..<200 where !model.windows.contains(where: { $0.title.contains(title) }) { try await Task.sleep(for: .milliseconds(100)) }
         print("LIVE status=\(String(describing: model.status)) windows=\(model.windows.count) error=\(model.errorMessage ?? "none")")
@@ -1352,16 +1447,16 @@ struct MenuMirrorTests {
 
     @Test func pointsAwayFromTheDockOnEverySide() {
         let bottom = DockPlace(pointer: CGPoint(x: 800, y: 30), screen: screen, usable: CGRect(x: 0, y: 80, width: 1600, height: 890))
-        #expect(bottom.edge == .maxY && bottom.point == CGPoint(x: 800, y: 80))
+        #expect(bottom.edge == .maxY && bottom.point == CGPoint(x: 800, y: 80 + DockPlace.label.height))
         let left = DockPlace(pointer: CGPoint(x: 30, y: 500), screen: screen, usable: CGRect(x: 80, y: 0, width: 1520, height: 970))
-        #expect(left.edge == .maxX && left.point == CGPoint(x: 80, y: 500))
+        #expect(left.edge == .maxX && left.point == CGPoint(x: 80 + DockPlace.label.width, y: 500))
         let right = DockPlace(pointer: CGPoint(x: 1570, y: 500), screen: screen, usable: CGRect(x: 0, y: 0, width: 1520, height: 970))
-        #expect(right.edge == .minX && right.point == CGPoint(x: 1520, y: 500))
+        #expect(right.edge == .minX && right.point == CGPoint(x: 1520 - DockPlace.label.width, y: 500))
     }
 
     @Test func guessesTheNearestSideWhenTheDockHides() {
         let place = DockPlace(pointer: CGPoint(x: 700, y: 25), screen: screen, usable: CGRect(x: 0, y: 0, width: 1600, height: 970))
-        #expect(place.edge == .maxY && place.point == CGPoint(x: 700, y: 70))
+        #expect(place.edge == .maxY && place.point == CGPoint(x: 700, y: 70 + DockPlace.label.height))
     }
 }
 

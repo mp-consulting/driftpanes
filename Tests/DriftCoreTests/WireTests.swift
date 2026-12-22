@@ -11,13 +11,14 @@ struct WireTests {
     }
 
     @Test(arguments: [
-        Message.windows([RemoteWindow(id: 7, app: "Café", title: "日本", frame: CGRect(x: -10, y: 5, width: 800, height: 600))]),
-        .videoFormat(windowID: 1, parameterSets: [Data([1, 2]), Data()], pixelsPerPoint: 2),
-        .mouse(MouseInput(windowID: 3, phase: .down, button: 1, position: CGPoint(x: 0.5, y: 1), clickCount: 2, modifiers: 1 << 20)),
-        .releaseAllInput,
-        .clipboard(ClipboardContent(text: "hello")),
-        .menu(windowID: 1, entries: [MenuEntry(title: "File", children: [MenuEntry(title: "Open", shortcut: "o", shortcutModifiers: 1 << 20)])]),
-        .popups([Popup(id: 2, parentID: 1, frame: CGRect(x: 1, y: 2, width: 3, height: 4), offset: CGPoint(x: -5, y: 6))]),
+        Message.agent(.windows([RemoteWindow(id: 7, app: "Café", title: "日本", frame: CGRect(x: -10, y: 5, width: 800, height: 600))])),
+        .agent(.videoFormat(windowID: 1, parameterSets: [Data([1, 2]), Data()], pixelsPerPoint: 2)),
+        .client(.mouse(MouseInput(windowID: 3, phase: .down, button: 1, position: CGPoint(x: 0.5, y: 1), clickCount: 2, modifiers: 1 << 20))),
+        .client(.releaseAllInput),
+        .link(.ping),
+        .shared(.clipboard(ClipboardContent(text: "hello"))),
+        .agent(.menu(windowID: 1, entries: [MenuEntry(title: "File", children: [MenuEntry(title: "Open", shortcut: "o", shortcutModifiers: 1 << 20)])])),
+        .agent(.popups([Popup(id: 2, parentID: 1, frame: CGRect(x: 1, y: 2, width: 3, height: 4), offset: CGPoint(x: -5, y: 6))])),
     ])
     func messagesRoundTrip(message: Message) throws {
         #expect(try roundTrip(.message(message)) == .message(message))

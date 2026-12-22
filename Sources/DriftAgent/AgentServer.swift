@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import DriftCore
 import Network
 import Observation
@@ -10,28 +10,112 @@ final class AgentServer {
     private(set) var isConnected = false
     private(set) var code: PairingCode
     private(set) var port: UInt16
+    /// The Macs that have a key of their own.
+    private(set) var clients: [PairedClient]
 
     @ObservationIgnored private let log = Logger(subsystem: "com.mpconsulting.DriftpaneAgent", category: "server")
-    @ObservationIgnored private let codeFile = SecretFile<String>(name: "agent-code")
+    @ObservationIgnored private let codeFile: SecretFile<String>
+    @ObservationIgnored private let clientsFile: SecretFile<[PairedClient]>
+    @ObservationIgnored private let system: AgentSystem
+    @ObservationIgnored let activity: ActivityLog
     @ObservationIgnored private var listener: NWListener?
+    @ObservationIgnored private var isRestarting = false
     @ObservationIgnored private var session: Session?
+    @ObservationIgnored private var visitor = Visitor()
 
+    /// Who is connected, for the log. One per session, since some of its work ends after the next one has begun.
+    private final class Visitor {
+        var name: String?
+        var event: UUID?
+    }
+    /// Goes up when a code or key stops being valid.
+    @ObservationIgnored private var lockChanges = 0
+    /// Off in tests.
+    @ObservationIgnored private let isAnnounced: Bool
+
+    private static let unconfirmedLimit = 5
     private static let portKey = "port"
     private static let name = Host.current().localizedName ?? "Mac"
+    static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
 
-    init() {
-        port = UserDefaults.standard.string(forKey: Self.portKey).flatMap { Service.listeningPort(from: $0) } ?? Service.defaultPort
+    /// Tests give a folder and a port of their own.
+    init(directory: URL = .applicationSupportDirectory, port: UInt16? = nil, isAnnounced: Bool = true, activity: ActivityLog = ActivityLog(), system: AgentSystem = AgentSystem()) {
+        self.activity = activity
+        self.system = system
+        self.isAnnounced = isAnnounced
+        codeFile = SecretFile(name: "agent-code", directory: directory)
+        clientsFile = SecretFile(name: "agent-clients", directory: directory)
+        clients = clientsFile.load() ?? []
+        self.port = port ?? UserDefaults.standard.string(forKey: Self.portKey).flatMap { Service.listeningPort(from: $0) } ?? Service.defaultPort
         code = codeFile.load().flatMap { PairingCode($0) } ?? .random()
         saveCode()
         listen()
     }
 
-    /// Also disconnects whoever is connected with the old code.
-    func resetCode() {
+    func copyCode() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(code.formatted, forType: .string)
+    }
+
+    /// For the user. Also disconnects whoever is connected, maybe with the old code. Paired Macs can come back.
+    /// Returns whether it lasts: if it couldn't be saved, the old code is back after a restart.
+    @discardableResult
+    func resetCode() -> Bool {
+        activity.add(.pairing, "New pairing code")
+        defer { endSession() }
+        return changeCode()
+    }
+
+    @discardableResult
+    private func changeCode() -> Bool {
         code = .random()
-        saveCode()
-        session?.peer.close()
+        lockChanges += 1
+        defer { listen() }
+        return saveCode()
+    }
+
+    /// Its key opens nothing any more. macOS doesn't say which key a connection came with, so the current one ends in any case.
+    /// Returns whether it lasts: if it couldn't be saved, the Mac may be back after a restart.
+    func remove(_ client: PairedClient) -> Bool {
+        let left = clients.filter { $0.id != client.id }
+        let isSaved = saveClients(left)
+        clients = left
+        activity.add(.pairing, "Removed, its key no longer works", mac: client.name)
+        defer { endSession() }
+        // It may know the code, too.
+        return changeCode() && isSaved
+    }
+
+    // MARK: Pairing
+
+    /// The code proves that the user gave it to this client: one that was let in with its own key doesn't know it.
+    private func pair(_ id: UUID, name: String, code entered: String, on peer: PeerConnection) {
+        guard PairingCode(entered) == code else { return }
+        let client = PairedClient(id: id, name: name)
+        // The others may have saved a key without having come back to say so. Only a few, or they would pile up.
+        let others = clients.filter { $0.id != id }, unconfirmed = others.filter { !$0.isConfirmed }.dropLast(Self.unconfirmedLimit - 1).map(\.id)
+        guard saveClients(others.filter { !unconfirmed.contains($0.id) } + [client]) else { return }
         listen()
+        peer.send(.paired(key: client.secret))
+    }
+
+    /// Only now is it safe to give up the code: the client can come back without it.
+    private func confirm(_ id: UUID) {
+        guard let index = clients.firstIndex(where: { $0.id == id && !$0.isConfirmed }) else { return }
+        var confirmed = clients
+        confirmed[index].isConfirmed = true
+        guard saveClients(confirmed) else { return }
+        activity.add(.pairing, "Paired, and the pairing code changed", mac: confirmed[index].name)
+        changeCode()
+    }
+
+    private func saveClients(_ new: [PairedClient]) -> Bool {
+        do { try clientsFile.save(new) } catch {
+            log.error("Could not save the paired Macs: \(error)")
+            return false
+        }
+        clients = new
+        return true
     }
 
     /// Whoever is connected stays connected. New connections use the new port.
@@ -42,35 +126,62 @@ final class AgentServer {
         listen()
     }
 
-    private func saveCode() {
+    @discardableResult
+    private func saveCode() -> Bool {
         do { try codeFile.save(code.value) } catch {
             log.error("Could not save the pairing code: \(error)")
+            return false
         }
+        return true
     }
 
     // MARK: Connections
 
+    /// Differs from `port` only if that is 0, for any.
+    var listeningPort: UInt16? { listener?.port?.rawValue }
+
+    /// Starts anew with the current port and keys. The old one has to be gone first: until then macOS says the port is in use.
     private func listen() {
-        listener?.cancel()
+        guard !isRestarting else { return }
+        guard let old = listener else { return startListener() }
+        isRestarting = true
+        listener = nil
+        old.stateUpdateHandler = { [weak self] state in
+            guard case .cancelled = state else { return }
+            Task { @MainActor in
+                guard let self, self.isRestarting else { return }
+                self.isRestarting = false
+                self.startListener()
+            }
+        }
+        old.cancel()
+    }
+
+    private func startListener() {
         do {
-            let parameters = code.networkParameters()
+            let parameters = PeerKey.accepting([code.key] + clients.map(\.key))
             parameters.allowLocalEndpointReuse = true
             let listener = try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: port) ?? .any)
-            listener.service = NWListener.Service(name: Self.name, type: Service.bonjourType)
+            if isAnnounced { listener.service = NWListener.Service(name: Self.name, type: Service.bonjourType) }
             listener.stateUpdateHandler = { [weak self, weak listener] state in
                 Task { @MainActor in
                     guard let self, let listener, listener === self.listener else { return }
                     switch state {
                     case .ready: if !self.isConnected { self.state = "Waiting for a connection" }
-                    case .waiting(let error), .failed(let error): self.state = "Can't listen on port \(self.port): \(error.localizedDescription)"
+                    case .waiting(let error): self.state = "Can't listen on port \(self.port): \(error.localizedDescription)"
+                    case .failed(let error):
+                        self.state = "Can't listen on port \(self.port): \(error.localizedDescription)"
+                        // Nobody may be near to do it by hand.
+                        try? await Task.sleep(for: .seconds(5))
+                        if listener === self.listener { self.listen() }
                     default: break
                     }
                 }
             }
-            listener.newConnectionHandler = { [weak self] connection in
+            listener.newConnectionHandler = { [weak self, lockChanges] connection in
                 let peer = PeerConnection(connection, answersDirectOffers: true)
                 peer.start()
-                Task { @MainActor in await self?.serve(peer) }
+                Task { @MainActor in await self?.serve(peer, lockChanges: lockChanges) }
             }
             self.listener = listener
             listener.start(queue: .main)
@@ -79,39 +190,76 @@ final class AgentServer {
         }
     }
 
-    /// Events are handled strictly one after another, so input keeps its order.
-    private func serve(_ peer: PeerConnection) async {
+    /// Events are handled in order. `Session` lets input wait for input, and nothing else.
+    /// `lockChanges` is as of when the listener that let it in was started.
+    private func serve(_ peer: PeerConnection, lockChanges: Int) async {
+        var wasLetIn = false
         for await event in peer.events {
             switch event {
             case .ready:
-                // Only reached by a client that knows the code. The newest one wins,
+                // It was let in with a key that has been taken away since.
+                guard lockChanges == self.lockChanges else { return peer.close() }
+                // Only reached by a client that knows the code or has a key. The newest one wins,
                 // so a client that lost its network can come straight back.
+                wasLetIn = true
                 endSession()
                 beginSession(peer)
-            case .packet(.message(let message)):
+            case .packet(let packet):
                 guard let session, session.peer === peer else { return }
-                await session.handle(message)
-            case .packet(.file(let chunk)):
-                if session?.peer === peer { session?.files.receive(chunk) }
-            case .packet(.video), .packet(.sound):
-                break
+                switch packet {
+                case .message(.client(.pair(let id, let name, let code))): pair(id, name: name, code: code, on: peer)
+                case .message(.client(.usesKey(let id))):
+                    // Only what it says: macOS doesn't tell which key was used. All that have one are trusted alike.
+                    if let name = clients.first(where: { $0.id == id })?.name { identify(name) }
+                    confirm(id)
+                case .message(.client(let message)): session.handle(message)
+                case .message(.shared(let message)): session.handle(message)
+                case .file(let chunk): session.handle(chunk)
+                case .message(.agent), .message(.link), .video, .sound: break
+                }
             case .closed(let reason):
                 if let reason { log.notice("Connection closed: \(reason, privacy: .public)") }
+                if !wasLetIn, !peer.leftWithoutTrying { activity.add(.problem, "Refused a connection \(Self.origin(of: peer))") }
                 if session?.peer === peer { endSession() }
             }
         }
     }
 
     private func beginSession(_ peer: PeerConnection) {
-        session = Session(peer: peer, name: Self.name)
+        let visitor = Visitor()
+        self.visitor = visitor
+        session = Session(peer: peer, name: Self.name, system: system) { [activity] kind, text in activity.add(kind, text, mac: visitor.name) }
+        visitor.event = activity.add(.connection, "Connected \(Self.origin(of: peer))")
         isConnected = true
         state = "Connected"
     }
 
+    private func identify(_ name: String) {
+        guard visitor.name == nil else { return }
+        visitor.name = name
+        if let event = visitor.event { activity.rename(event, mac: name) }
+    }
+
+    /// The address only: the port is a different one each time.
+    private static func origin(of peer: PeerConnection) -> String {
+        guard case .hostPort(let host, _) = peer.remoteEndpoint else { return "from an unknown address" }
+        let address = "\(host)".split(separator: "%").first.map(String.init) ?? "\(host)"
+        return ["127.0.0.1", "::1"].contains(address) ? "through SSH" : "from \(address)"
+    }
+
+    func stop() {
+        isRestarting = false
+        listener?.cancel()
+        listener = nil
+        endSession()
+    }
+
     func endSession() {
-        session?.end()
-        session?.peer.close()
-        session = nil
+        guard let session else { return }
+        activity.add(.connection, "Disconnected", mac: visitor.name)
+        session.end()
+        session.peer.close()
+        self.session = nil
         isConnected = false
         state = "Waiting for a connection"
     }

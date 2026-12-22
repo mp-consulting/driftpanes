@@ -23,7 +23,10 @@ public final class PeerConnection: Sendable {
         /// As far as the other side has confirmed. `nil` until it does.
         var confirmed: UInt64?
         var received: UInt64 = 0
-        var receiptSent: UInt64 = 0
+        /// File contents that arrived but aren't written yet. The other side doesn't hear about them before.
+        var unwritten: UInt64 = 0
+        /// `nil` until the first one: the other side can't count what is under way before it.
+        var receiptSent: UInt64?
         var lastArrival = ContinuousClock.now
         /// Older versions don't, so their silence means nothing.
         var answersPings = false
@@ -32,6 +35,9 @@ public final class PeerConnection: Sendable {
     private static let receiptInterval = 16 * 1024
     private let traffic = OSAllocatedUnfairLock(initialState: Traffic())
     private let closed = OSAllocatedUnfairLock(initialState: false)
+    private let hungUp = OSAllocatedUnfairLock(initialState: false)
+    /// Whether the other side went away without having tried a key, like a client that only looks if its tunnel is open.
+    public var leftWithoutTrying: Bool { hungUp.withLock { $0 } }
 
     /// The direct way. Only touched on `queue`, except `link` itself.
     private struct Direct {
@@ -71,6 +77,9 @@ public final class PeerConnection: Sendable {
         }
     }
 
+    /// The answer ends the `silence`.
+    public func ping() { send(.ping) }
+
     /// How long nothing has arrived. `nil` for a version that doesn't answer pings: it may just have nothing to say.
     public var silence: Duration? { traffic.withLock { $0.answersPings ? .now - $0.lastArrival : nil } }
 
@@ -88,6 +97,10 @@ public final class PeerConnection: Sendable {
                 receiveHeader()
             // Waiting covers "refused" and "no route". Report it rather than retry silently.
             case .waiting(let error), .failed(let error):
+                switch error {
+                case .posix, .tls(errSSLClosedNoNotify), .tls(errSSLClosedAbort): hungUp.withLock { $0 = true }
+                default: break
+                }
                 close(reason: error.localizedDescription)
             case .cancelled:
                 close(reason: nil)
@@ -98,7 +111,10 @@ public final class PeerConnection: Sendable {
         connection.start(queue: queue)
     }
 
-    public func send(_ message: Message) { send(.message(message)) }
+    public func send(_ message: AgentMessage) { send(.message(.agent(message))) }
+    public func send(_ message: ClientMessage) { send(.message(.client(message))) }
+    public func send(_ message: SharedMessage) { send(.message(.shared(message))) }
+    func send(_ message: LinkMessage) { send(.message(.link(message))) }
 
     public func send(_ packet: Packet) {
         switch packet {
@@ -254,7 +270,8 @@ public final class PeerConnection: Sendable {
         receive(count: Wire.headerSize) { [self] data in
             let header = try Wire.decodeHeader(data)
             receive(count: header.length) { [self] body in
-                confirm(Wire.headerSize + body.count)
+                let size = Wire.headerSize + body.count
+                confirm(size, unwritten: header.kind == .file ? size : 0)
                 do {
                     // What only a newer version knows is skipped. Framing is intact, so there's no reason to disconnect.
                     if let kind = header.kind { take(try Wire.decodeBody(body, kind: kind)) }
@@ -266,25 +283,39 @@ public final class PeerConnection: Sendable {
 
     private func take(_ packet: Packet) {
         switch packet {
-        case .message(.received(let total)): traffic.withLock { $0.confirmed = total }
+        case .message(.link(.received(let total))): traffic.withLock { $0.confirmed = total }
         // Not in line with the other messages: a slow click there is no slow network.
-        case .message(.ping): send(.pong)
-        case .message(.pong): traffic.withLock { $0.answersPings = true }
-        case .message(.direct(let offer)): take(offer)
+        case .message(.link(.ping)): send(.pong)
+        case .message(.link(.pong)): traffic.withLock { $0.answersPings = true }
+        case .message(.link(.direct(let offer))): take(offer)
         // Kept for its keyframe: that may turn out to be older than what came directly.
-        case .message(.videoFormat(let id, _, _)): direct.formats[id] = packet
+        case .message(.agent(.videoFormat(let id, _, _))): direct.formats[id] = packet
         case .video(let frame): takeMedia([frame.isKeyframe ? direct.formats.removeValue(forKey: frame.windowID) : nil, packet].compactMap { $0 })
         default: continuation.yield(.packet(packet))
         }
     }
 
-    private func confirm(_ bytes: Int) {
-        let total = traffic.withLock { traffic -> UInt64? in
+    private func confirm(_ bytes: Int, unwritten: Int) {
+        confirm { traffic in
             traffic.received += UInt64(bytes)
+            traffic.unwritten += UInt64(unwritten)
             traffic.lastArrival = .now
-            guard traffic.received - traffic.receiptSent >= Self.receiptInterval else { return nil }
-            traffic.receiptSent = traffic.received
-            return traffic.received
+        }
+    }
+
+    /// Whoever gets a `.file` packet calls this once it's written, or not needed. Without it the other side soon stops sending.
+    public func handled(_ chunk: FileChunk) {
+        confirm { $0.unwritten -= min($0.unwritten, UInt64(Wire.size(of: chunk))) }
+    }
+
+    private func confirm(after change: @Sendable (inout Traffic) -> Void) {
+        let total = traffic.withLock { traffic -> UInt64? in
+            change(&traffic)
+            let done = traffic.received - traffic.unwritten
+            let isDue = if let sent = traffic.receiptSent { done >= sent + UInt64(Self.receiptInterval) } else { traffic.received >= UInt64(Self.receiptInterval) }
+            guard isDue else { return nil }
+            traffic.receiptSent = done
+            return done
         }
         if let total { send(.received(bytes: total)) }
     }

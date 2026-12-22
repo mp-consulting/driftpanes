@@ -9,7 +9,7 @@ final class RemoteView: NSView {
     let windowID: UInt32
     private let isPopup: Bool
     private let files: FileTransfers
-    private let send: (Message) -> Void
+    private let send: (ClientMessage) -> Void
     private let progressLabel = CATextLayer()
     private var noteTimer: Task<Void, Never>?
     /// For tests.
@@ -60,13 +60,13 @@ final class RemoteView: NSView {
     private var markedText = ""
 
     /// Gets a click on the remote window's red or yellow button, to pass on once this window is out of the way.
-    var onButton: ((WindowButton, [Message]) -> Void)?
+    var onButton: ((WindowButton, [ClientMessage]) -> Void)?
     /// The press on one of them, until it's released.
-    private var buttonPress: (button: WindowButton, input: Message)?
+    private var buttonPress: (button: WindowButton, input: ClientMessage)?
 
     var isMouseDown: Bool { !pressedButtons.isEmpty }
 
-    init(windowID: UInt32, isPopup: Bool = false, scale: CGFloat, files: FileTransfers, send: @escaping (Message) -> Void) {
+    init(windowID: UInt32, isPopup: Bool = false, scale: CGFloat, files: FileTransfers, send: @escaping (ClientMessage) -> Void) {
         self.windowID = windowID
         self.isPopup = isPopup
         self.scale = scale
@@ -327,7 +327,7 @@ final class RemoteView: NSView {
         let position = normalized(event)
         // Moves outside the picture would steer the remote cursor onto other windows.
         if phase == .move, !(0...1).contains(position.x) || !(0...1).contains(position.y) { return }
-        let input = Message.mouse(MouseInput(
+        let input = ClientMessage.mouse(MouseInput(
             windowID: windowID, phase: phase, button: phase == .move ? 0 : event.buttonNumber, position: position,
             clickCount: phase == .down || phase == .up ? event.clickCount : 1, modifiers: flags(event)))
         if trackButton(phase, event, input, at: position) { return }
@@ -342,7 +342,7 @@ final class RemoteView: NSView {
 
     /// Returns true for a click on the red or yellow button. Sent right away, this window would show the remote one shrinking
     /// and only then follow it.
-    private func trackButton(_ phase: MouseInput.Phase, _ event: NSEvent, _ input: Message, at position: CGPoint) -> Bool {
+    private func trackButton(_ phase: MouseInput.Phase, _ event: NSEvent, _ input: ClientMessage, at position: CGPoint) -> Bool {
         guard let onButton, event.buttonNumber == 0 else { return false }
         switch phase {
         case .down:

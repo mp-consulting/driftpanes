@@ -1,0 +1,158 @@
+import CoreGraphics
+import DriftCore
+import os
+import ScreenCaptureKit
+
+/// The windows the client shows, their pop-ups included: what there is to capture, and the video of each.
+final class FloatedWindows {
+    private let peer: PeerConnection
+    private let system: AgentSystem
+    private let log = Logger(subsystem: "com.mpconsulting.DriftpaneAgent", category: "session")
+    private var streams: [CGWindowID: any WindowStreaming] = [:]
+    /// What each stream captures.
+    private var aims: [CGWindowID: WindowStream.Aim] = [:]
+    private var quality = StreamQuality.standard
+    private var isEnded = false
+
+    var catalog = WindowCatalog()
+    /// Open right now. Only `PopupTracker` changes them.
+    var popups: [Popup] = []
+    /// The pop-ups that are attached to a window. Also from `PopupTracker`.
+    var sheets: Set<CGWindowID> = []
+    /// While the curtain is there, whole screens are captured without this app.
+    var hidesOwnWindows = false
+    /// Before the first window of an app starts. What is already open there hasn't just opened.
+    var onNewApp: (pid_t) -> Void = { _ in }
+
+    init(peer: PeerConnection, system: AgentSystem) {
+        self.peer = peer
+        self.system = system
+    }
+
+    var isEmpty: Bool { streams.isEmpty }
+    /// Without pop-ups.
+    var floating: Set<CGWindowID> { Set(streams.keys).subtracting(popups.map(\.id)) }
+    func isStreaming(_ id: CGWindowID) -> Bool { streams[id] != nil }
+    func pid(of id: CGWindowID) -> pid_t? { catalog.all[id]?.pid }
+
+    /// Input only ever reaches windows the user has floated, and their pop-ups. Floating a whole screen opens up all of it.
+    func target(_ id: CGWindowID) -> WindowTarget? {
+        guard isStreaming(id) else { return nil }
+        if RemoteWindow.isScreen(id) {
+            return catalog.display(id).map { WindowTarget(id: id, pid: 0, title: "", isPopup: false, screen: $0.frame) }
+        }
+        guard let window = catalog.all[id], let pid = window.pid else { return nil }
+        return WindowTarget(id: id, pid: pid, title: window.title, isPopup: popups.contains { $0.id == id })
+    }
+
+    func end() {
+        isEnded = true
+        streams.values.forEach { $0.stop() }
+        streams = [:]
+    }
+
+    // MARK: Streams
+
+    func start(_ id: CGWindowID, isPopup: Bool = false) async {
+        guard streams[id] == nil else { return }
+        if catalog.all[id] == nil, !RemoteWindow.isScreen(id) {
+            if let loaded = try? await system.loadCatalog(floating, Set(popups.map(\.id))) { catalog = loaded }
+        }
+        // A pop-up that closed already needs no error message.
+        guard !isEnded, streams[id] == nil else { return }
+        let window = catalog.all[id]
+        guard let frame = catalog.display(id)?.frame ?? window?.frame else {
+            if !isPopup { peer.send(.streamFailed(windowID: id, reason: "That window is gone.")) }
+            return
+        }
+        if !isPopup, let pid = window?.pid, !floating.contains(where: { self.pid(of: $0) == pid }) { onNewApp(pid) }
+        let stream = system.makeStream(id, window?.source, quality, peer) { [weak self] reason in
+            Task { @MainActor in self?.stopped(id, reason: reason, isPopup: isPopup) }
+        }
+        streams[id] = stream
+        let aim = currentAim(id, at: system.frame(id) ?? frame)
+        aims[id] = aim
+        // On its own: on a busy Mac this takes seconds, and input to other windows must not wait for it.
+        Task {
+            do {
+                try await stream.start(aim)
+            } catch {
+                if streams[id] === stream { stopped(id, reason: error.localizedDescription, isPopup: isPopup) }
+                return
+            }
+            // It may have been closed while capture was starting.
+            guard streams[id] === stream else { return stream.stop() }
+            // Pop-ups once more when they have finished opening: until then they may be smaller.
+            for _ in 0..<(isPopup ? 2 : 1) {
+                guard streams[id] === stream, let aim = aims[id] else { return }
+                let size = isPopup ? aim.area.size : frame.size
+                // By itself a sheet would come with its window, whose corners differ.
+                let picture = sheets.contains(id) ? aim : WindowStream.Aim(area: CGRect(origin: .zero, size: size))
+                if let radius = await stream.cornerRadius(for: picture), radius > 0 || !isPopup {
+                    peer.send(.cornerRadius(windowID: id, points: radius))
+                }
+                if isPopup { try? await Task.sleep(for: .milliseconds(700)) }
+            }
+        }
+    }
+
+    func stop(_ id: CGWindowID) { streams.removeValue(forKey: id)?.stop() }
+
+    /// Those that are gone from this Mac.
+    func stopClosed() {
+        for id in floating where catalog.all[id] == nil && catalog.display(id) == nil { stop(id) }
+    }
+
+    private func stopped(_ id: CGWindowID, reason: String, isPopup: Bool) {
+        guard streams[id] != nil else { return }
+        stop(id)
+        // A window that simply closed is reported by the window list.
+        if !isPopup, system.frame(id) != nil || catalog.display(id) != nil { peer.send(.streamFailed(windowID: id, reason: reason)) }
+    }
+
+    func requestKeyframe(_ id: CGWindowID) { streams[id]?.requestKeyframe() }
+    func requestKeyframes() { streams.values.forEach { $0.requestKeyframe() } }
+
+    func use(_ quality: StreamQuality) {
+        guard quality != self.quality else { return }
+        self.quality = quality
+        for (id, stream) in streams {
+            Task {
+                guard let aim = aims[id] else { return }
+                do { try await stream.use(quality, for: aim) } catch { log.error("Changing the quality failed: \(error)") }
+            }
+        }
+    }
+
+    // MARK: What to capture
+
+    /// Left out of whole screens.
+    var hiddenApps: [SCRunningApplication] {
+        hidesOwnWindows ? catalog.apps.filter { $0.processID == ProcessInfo.processInfo.processIdentifier } : []
+    }
+
+    private func currentAim(_ id: CGWindowID, at frame: CGRect, withRoom: Bool = false) -> WindowStream.Aim {
+        if let display = catalog.display(id) { return WindowStream.Aim(area: display.frame, display: display.source, hiddenApps: hiddenApps) }
+        // Captured by itself, a sheet comes with the whole window it is attached to, squeezed into its size.
+        let isLoose = popups.contains { $0.id == id } && !sheets.contains(id)
+        if !isLoose, catalog.all[id]?.isOnScreen == true, let display = catalog.displays.first(where: { $0.frame.contains(frame) }) {
+            let room = CGRect(x: frame.minX, y: frame.minY, width: display.frame.maxX - frame.minX, height: display.frame.maxY - frame.minY)
+            return WindowStream.Aim(area: withRoom ? room : frame, display: display.source, hiddenApps: catalog.apps, hasRoom: withRoom)
+        }
+        let screen = CGDisplayBounds(CGMainDisplayID())
+        let room = CGSize(width: max(frame.width, screen.width), height: max(frame.height, screen.height))
+        // Captured by itself, a window's position doesn't matter.
+        return WindowStream.Aim(area: CGRect(origin: .zero, size: withRoom ? room : frame.size), hasRoom: withRoom)
+    }
+
+    /// `withRoom` captures the whole area the window may grow into, so video goes on undisturbed during a resize.
+    func aim(_ id: CGWindowID, at frame: CGRect, withRoom: Bool = false) async {
+        guard let stream = streams[id], let old = aims[id] else { return }
+        let new = currentAim(id, at: frame, withRoom: withRoom)
+        guard !new.isSame(as: old) else { return }
+        aims[id] = new
+        var sameArea = old
+        sameArea.area = new.area
+        do { try await stream.update(new, changesFilter: !new.isSame(as: sameArea)) } catch { log.error("Resizing capture failed: \(error)") }
+    }
+}

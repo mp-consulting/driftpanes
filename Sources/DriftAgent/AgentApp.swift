@@ -16,24 +16,35 @@ enum Main {
 
 /// The menu bar icon and its menu. While other MP Consulting apps run, they share one icon and the same menu opens under that.
 final class AgentDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private let server = AgentServer()
+    private let activity = ActivityLog(file: SecretFile(name: "agent-activity"))
+    private lazy var server = AgentServer(activity: activity)
+    private lazy var activityWindow = ActivityView.window(for: activity)
+    private lazy var settings = SettingsWindow(title: "Driftpanes Agent Settings") { [server, group] in AgentSettingsView(server: server, group: group) }
     private let menu = NSMenu()
     private let quitSignal = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
     private lazy var statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private lazy var group = MenuBarGroup(
         member: MenuBarMember(id: Bundle.main.bundleIdentifier ?? "com.mpconsulting.DriftpaneAgent", name: "Driftpanes Agent",
-                              symbol: "macwindow", order: 60, actions: [MenuBarAction(id: "quit", title: "Quit Driftpanes Agent")]),
+                              symbol: "macwindow", order: 60, actions: [MenuBarAction(id: "settings", title: "Driftpanes Agent Settings…"),
+                                                                                 MenuBarAction(id: "quit", title: "Quit Driftpanes Agent")]),
         onOpen: { [weak self] anchor in
             // Not from inside the shared menu's own tracking.
             Task { @MainActor in self?.showMenu(below: anchor) }
         },
-        onAction: { action in if action == "quit" { NSApp.terminate(nil) } })
+        onAction: { [weak self] action in
+            switch action {
+            case "settings": Task { @MainActor in self?.showSettings() }
+            case "quit": NSApp.terminate(nil)
+            default: break
+            }
+        })
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Otherwise it would be gone at once, without ending its captures.
         signal(SIGTERM, SIG_IGN)
         quitSignal.setEventHandler { MainActor.assumeIsolated { NSApp.terminate(nil) } }
         quitSignal.resume()
+        NSApp.mainMenu = makeMainMenu()
         menu.delegate = self
         menu.autoenablesItems = false
         statusItem.menu = menu
@@ -43,6 +54,7 @@ final class AgentDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         server.endSession()
+        activity.flush()
         WindowStream.waitUntilEnded(seconds: 2)
     }
 
@@ -74,23 +86,15 @@ final class AgentDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         add("Pairing code: \(server.code.formatted)")
         add("Copy Pairing Code", #selector(copyCode))
-        add("New Pairing Code", #selector(resetCode))
-        add("Port: \(String(server.port))…", #selector(askForPort))
         menu.addItem(.separator())
-        if Permissions.canCapture { add("Screen Recording: allowed") } else { add("Allow Screen Recording…", #selector(allowCapture)) }
-        if Permissions.canControl {
-            add("Accessibility: full access")
-        } else {
-            add(Permissions.isControlLimited ? "Accessibility Is Limited: Allow Full Access…" : "Allow Accessibility…", #selector(allowControl))
-        }
-        if Permissions.canReadFolders {
-            add("Desktop, Documents and Downloads: allowed")
-        } else {
-            add("Allow Desktop, Documents and Downloads…", #selector(allowFolders))
-        }
+        // Only what is missing. The settings show all of it.
+        if !Permissions.canCapture { add("Allow Screen Recording…", #selector(allowCapture)) }
+        if !Permissions.canControl { add(Permissions.isControlLimited ? "Accessibility Is Limited: Allow Full Access…" : "Allow Accessibility…", #selector(allowControl)) }
+        if !Permissions.canReadFolders { add("Allow Desktop, Documents and Downloads…", #selector(allowFolders)) }
+        if menu.items.last?.isSeparatorItem == false { menu.addItem(.separator()) }
+        add("Activity…", #selector(showActivity))
+        add("Settings…", #selector(showSettings)).keyEquivalent = ","
         menu.addItem(.separator())
-        add(LoginItem.title, #selector(toggleLogin)).state = LoginItem.state
-        add("Share One Icon with MP Consulting Apps", #selector(toggleGroup)).state = group.isEnabled ? .on : .off
         add("Quit Driftpanes Agent", #selector(quit))
     }
 
@@ -103,35 +107,31 @@ final class AgentDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
-    @objc private func copyCode() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(server.code.formatted, forType: .string)
+    /// Never seen, since the agent has no menu bar of its own, but its windows need the shortcuts. ⌘Q isn't one: it would lock out whoever is far away.
+    private func makeMainMenu() -> NSMenu {
+        let app = NSMenu()
+        app.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        app.addItem(withTitle: "Close", action: #selector(NSWindow.performClose), keyEquivalent: "w")
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll), keyEquivalent: "a")
+        let main = NSMenu()
+        for menu in [app, edit] { main.addItem(withTitle: menu.title, action: nil, keyEquivalent: "").submenu = menu }
+        return main
     }
 
-    @objc private func resetCode() { server.resetCode() }
+    @objc private func copyCode() { server.copyCode() }
+    @objc private func showSettings() { settings.show() }
+
+    @objc private func showActivity() {
+        NSApp.activate()
+        activityWindow.makeKeyAndOrderFront(nil)
+    }
+
     @objc private func allowCapture() { Permissions.requestCapture() }
     @objc private func allowControl() { Permissions.requestControl() }
     @objc private func allowFolders() { Task { await Permissions.requestFolders() } }
-    @objc private func toggleLogin() { LoginItem.toggle() }
-    @objc private func toggleGroup() { group.isEnabled.toggle() }
     @objc private func quit() { NSApp.terminate(nil) }
-
-    /// An alert, because a menu can't hold a text field and one number doesn't need a settings window.
-    @objc private func askForPort() {
-        let field = NSTextField(string: String(server.port))
-        field.placeholderString = String(Service.defaultPort)
-        field.frame = NSRect(x: 0, y: 0, width: 120, height: 24)
-        let alert = NSAlert()
-        alert.messageText = "Port to listen on"
-        alert.informativeText = "From 1024 to 65535. Connections by address or SSH need the same port on the other Mac. Macs on the local network find it themselves."
-        alert.accessoryView = field
-        alert.addButton(withTitle: "Change")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = field
-        NSApp.activate()
-        while alert.runModal() == .alertFirstButtonReturn {
-            if let port = Service.listeningPort(from: field.stringValue) { return server.setPort(port) }
-            NSSound.beep()
-        }
-    }
 }

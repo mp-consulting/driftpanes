@@ -66,14 +66,14 @@ struct DirectSealTests {
 
     private func connect(answers: Bool) async throws -> (agent: PeerConnection, client: PeerConnection, listener: NWListener) {
         let code = PairingCode.random()
-        let listener = try NWListener(using: code.networkParameters(), on: .any)
+        let listener = try NWListener(using: PeerKey.accepting([code.key]), on: .any)
         let (accepted, continuation) = AsyncStream<PeerConnection>.makeStream()
         listener.newConnectionHandler = { continuation.yield(PeerConnection($0, answersDirectOffers: answers)) }
         let (states, state) = AsyncStream<NWListener.State>.makeStream()
         listener.stateUpdateHandler = { state.yield($0) }
         listener.start(queue: .global())
         for await state in states { if case .ready = state { break } }
-        let client = PeerConnection(NWConnection(host: "127.0.0.1", port: try #require(listener.port), using: code.networkParameters()))
+        let client = PeerConnection(NWConnection(host: "127.0.0.1", port: try #require(listener.port), using: code.key.connecting()))
         client.start()
         var peers = accepted.makeAsyncIterator()
         let agent = try #require(await peers.next())
@@ -90,7 +90,7 @@ struct DirectSealTests {
     @Test func videoAndSoundGoDirectly() async throws {
         let (agent, client, listener) = try await connect(answers: true)
         defer { agent.close(); client.close(); listener.cancel() }
-        let format = Packet.message(.videoFormat(windowID: 7, parameterSets: [Data([9])], pixelsPerPoint: 2))
+        let format = Packet.message(.agent(.videoFormat(windowID: 7, parameterSets: [Data([9])], pixelsPerPoint: 2)))
         let way = agent.mediaWay
         agent.sendMedia([format, .video(VideoFrame(windowID: 7, isKeyframe: true, data: Data([0])))])
         client.lookForDirectWay(usesInternet: false)
@@ -111,7 +111,7 @@ struct DirectSealTests {
             switch event {
             case .packet(.video(let frame)): frames.append(frame.data[0])
             case .packet(.sound(let sound)): sounds.append(sound.packet[0])
-            case .packet(.message(.videoFormat)): formats += 1
+            case .packet(.message(.agent(.videoFormat))): formats += 1
             default: break
             }
             if frames.count == 61, sounds.count == 60 { break }

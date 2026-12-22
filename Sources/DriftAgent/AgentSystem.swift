@@ -1,0 +1,48 @@
+import AppKit
+import DriftCore
+import IOKit.pwr_mgt
+import ScreenCaptureKit
+
+/// What a session needs of the Mac it runs on. Tests replace it, because they can't capture or post input.
+struct AgentSystem {
+    struct State {
+        var canCapture: Bool
+        var canControl: Bool
+        var isLocked = false
+        var lockedSince: Date?
+        var user = ""
+    }
+
+    var state: () -> State = {
+        State(canCapture: Permissions.canCapture, canControl: Permissions.canControl, isLocked: Permissions.isLocked,
+              lockedSince: Permissions.lockedSince, user: Users.current)
+    }
+    var mainDisplay: () -> CGDirectDisplayID = { CGMainDisplayID() }
+    /// Returns at once. A big screen takes seconds to come on.
+    var wakeScreen: () -> Void = {
+        var assertion = IOPMAssertionID(0)
+        IOPMAssertionDeclareUserActivity("Driftpanes unlock" as CFString, kIOPMUserActiveLocal, &assertion)
+    }
+    var loadCatalog: (_ floating: Set<CGWindowID>, _ attached: Set<CGWindowID>) async throws -> WindowCatalog = {
+        try await WindowCatalog.load(floating: $0, attached: $1)
+    }
+    /// From front to back.
+    var onScreen: () -> [WindowInfo] = { WindowInfo.onScreen() }
+    var frame: (CGWindowID) -> CGRect? = { WindowInfo.frame(of: $0) }
+    /// `nil` while it's too early to tell.
+    var isSheet: (WindowInfo) -> Bool? = { window in
+        // Sheets have no title. The best there is when Accessibility shows no windows.
+        Accessibility.showsWindows(pid: window.pid) ? Accessibility.isSheet(pid: window.pid, frame: window.frame) : window.title.isEmpty
+    }
+    var makeControl: () -> any InputControl = { RemoteControl() }
+    var makeClipboard: () -> Clipboard = { Clipboard() }
+    var makeStream: (_ id: CGWindowID, _ window: SCWindow?, StreamQuality, PeerConnection, _ onStop: @escaping @Sendable (String) -> Void) -> any WindowStreaming = {
+        WindowStream(id: $0, window: $1, quality: $2, peer: $3, onStop: $4)
+    }
+    /// Drops files at a global point, with `mouse` for the left button.
+    var drop: @MainActor (_ files: [URL], _ point: CGPoint, _ mouse: @MainActor (MouseInput.Phase, CGPoint) -> Void) async -> Bool = {
+        await FileDrop.drop($0, at: $1, mouse: $2)
+    }
+    /// Apps may keep using a dropped file where it is, so it stays for a while after the drop.
+    var droppedFolder = URL.applicationSupportDirectory.appending(path: "Driftpane/Dropped", directoryHint: .isDirectory)
+}

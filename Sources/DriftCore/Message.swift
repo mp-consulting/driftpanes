@@ -97,11 +97,13 @@ public struct AgentStatus: Codable, Sendable, Equatable {
     public var user: String?
     /// `nil` from agents older than this field.
     public var version: Int?
+    /// Of the agent app, such as "0.1.3". `nil` from agents older than this field, and in tests.
+    public var appVersion: String?
 
     /// Raise it whenever a message changes: client and agent only understand their own version.
-    public static let currentVersion = 11
+    public static let currentVersion = 13
 
-    public init(name: String, canCapture: Bool, canControl: Bool, isLocked: Bool? = false, lockedSince: Date? = nil, user: String? = nil, version: Int? = currentVersion) {
+    public init(name: String, canCapture: Bool, canControl: Bool, isLocked: Bool? = false, lockedSince: Date? = nil, user: String? = nil, version: Int? = currentVersion, appVersion: String? = nil) {
         self.name = name
         self.canCapture = canCapture
         self.canControl = canControl
@@ -109,6 +111,7 @@ public struct AgentStatus: Codable, Sendable, Equatable {
         self.lockedSince = lockedSince
         self.user = user
         self.version = version
+        self.appVersion = appVersion
     }
 }
 
@@ -182,8 +185,8 @@ public struct KeyInput: Codable, Sendable, Equatable {
     }
 }
 
-public enum Message: Codable, Sendable, Equatable {
-    // Agent -> client
+/// What only the agent sends.
+public enum AgentMessage: Codable, Sendable, Equatable {
     case status(AgentStatus)
     case windows([RemoteWindow])
     /// Sent once per app and connection. `app` matches `RemoteWindow.app`.
@@ -220,9 +223,18 @@ public enum Message: Codable, Sendable, Equatable {
     case copiedPrivately
     /// Answers `dropFiles`, `dropDraggedFiles` and `copyFiles`.
     case filesDropped(transferID: UInt32, problem: String?)
+    /// Answers `pair`: the key that connects this client from now on. Kept secret like the pairing code.
+    case paired(key: Data)
+}
 
-    // Client -> agent
-    /// True while the window list is visible.
+/// What only the client sends.
+public enum ClientMessage: Codable, Sendable, Equatable {
+    /// Asks for a key of its own, with the pairing code as proof: a client that has a key can't get another one.
+    /// `id` stays the same for a connection, so pairing again replaces the old key.
+    case pair(id: UUID, name: String, code: String)
+    /// Sent once the key is saved, and at the start of every connection with it.
+    case usesKey(id: UUID)
+    /// While the window list is visible.
     /// How wide the window pictures should be, in pixels. `nil` stops them.
     case watchThumbnails(width: Int?, app: String? = nil)
     /// For all windows, from now on. Standard until asked for.
@@ -235,7 +247,8 @@ public enum Message: Codable, Sendable, Equatable {
     case stopStream(windowID: UInt32)
     case requestKeyframe(windowID: UInt32)
     case focus(windowID: UInt32)
-    case resize(windowID: UInt32, size: CGSize)
+    /// `fills` when the window was given a space: if the app won't get that small, it should at least have the same shape.
+    case resize(windowID: UInt32, size: CGSize, fills: Bool)
     case requestApps
     /// Whether to send what the floating windows' apps play. Off until asked for. Clients up to version 5 ask with another
     /// message, and couldn't read this sound.
@@ -267,8 +280,18 @@ public enum Message: Codable, Sendable, Equatable {
     case copyFiles(transferID: UInt32)
     /// All of the copied files, as one transfer.
     case requestCopiedFiles(id: UInt32, transferID: UInt32)
+}
 
-    // Both ways
+/// What both send.
+public enum SharedMessage: Codable, Sendable, Equatable {
+    /// Followed by file packets, entry by entry. The client chooses all transfer IDs.
+    case transferStarted(id: UInt32, entries: [FileEntry])
+    case transferFinished(id: UInt32, problem: String?)
+    case clipboard(ClipboardContent)
+}
+
+/// What the two `PeerConnection`s tell each other. Nobody else sees these.
+public enum LinkMessage: Codable, Sendable, Equatable {
     /// How many bytes have arrived so far. Only `PeerConnection` sees these.
     case received(bytes: UInt64)
     /// Asks for a `pong`, to notice when nothing gets through any more. `PeerConnection` answers by itself.
@@ -276,10 +299,31 @@ public enum Message: Codable, Sendable, Equatable {
     case pong
     /// How to reach each other directly, and the answer to that. `PeerConnection` sees to it.
     case direct(DirectOffer)
-    /// Followed by file packets, entry by entry. The client chooses all transfer IDs.
-    case transferStarted(id: UInt32, entries: [FileEntry])
-    case transferFinished(id: UInt32, problem: String?)
-    case clipboard(ClipboardContent)
+}
+
+/// On the way it's only the message inside, without its direction. So a name may appear in one of the four lists only.
+public enum Message: Codable, Sendable, Equatable {
+    case agent(AgentMessage)
+    case client(ClientMessage)
+    case shared(SharedMessage)
+    case link(LinkMessage)
+
+    public init(from decoder: any Decoder) throws {
+        // Each list refuses names it doesn't have before it looks any further.
+        if let message = try? ClientMessage(from: decoder) { self = .client(message) }
+        else if let message = try? AgentMessage(from: decoder) { self = .agent(message) }
+        else if let message = try? SharedMessage(from: decoder) { self = .shared(message) }
+        else { self = .link(try LinkMessage(from: decoder)) }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        switch self {
+        case .agent(let message): try message.encode(to: encoder)
+        case .client(let message): try message.encode(to: encoder)
+        case .shared(let message): try message.encode(to: encoder)
+        case .link(let message): try message.encode(to: encoder)
+        }
+    }
 }
 
 public struct VideoFrame: Sendable, Equatable {

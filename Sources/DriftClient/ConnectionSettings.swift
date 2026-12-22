@@ -1,0 +1,51 @@
+import DriftCore
+import Foundation
+import Observation
+
+/// What is saved about the connected Mac. Changes made while connected are kept for the next time.
+@Observable
+final class ConnectionSettings {
+    let store: ConnectionStore
+    /// As it was when connecting, with the changes since. Stays after the end.
+    private(set) var current: SavedConnection?
+
+    init(store: ConnectionStore) { self.store = store }
+
+    func use(_ connection: SavedConnection) { current = connection }
+
+    /// Returns whether it was saved. A connection that isn't in the list only changes until the end.
+    @discardableResult
+    func change(_ change: (inout SavedConnection) -> Void) -> Bool {
+        if current != nil { change(&current!) }
+        guard var saved else { return false }
+        change(&saved)
+        return store.save(saved)
+    }
+
+    /// Returns whether it's safe to use.
+    func pair(with secret: Data) -> Bool {
+        guard let paired = current, isSaved else { return false }
+        let key = SavedConnection.Key(id: paired.id, secret: secret)
+        guard store.saveKey(key, code: paired.code) else { return false }
+        current?.key = key
+        return true
+    }
+
+    /// The editor may have changed it since.
+    private var saved: SavedConnection? { store.connections.first { $0.id == id } }
+    var isSaved: Bool { saved != nil }
+
+    var id: UUID? { current?.id }
+    var name: String { current?.name ?? "" }
+    /// Follows the editor, also while connected.
+    var color: ConnectionColor { saved?.color ?? current?.color ?? .blue }
+    /// Around its windows here, `nil` for none. Follows the editor, too.
+    var halo: HaloStyle? {
+        if let preview = store.haloPreview, preview.id == id { return preview.style }
+        return (saved ?? current)?.halo
+    }
+    var quality: StreamQuality { current?.quality ?? .standard }
+    var hearsApps: Bool { current?.hearsApps ?? UserDefaults.standard.object(forKey: "hearsApps") as? Bool ?? true }
+    var hidesScreen: Bool { current.map { $0.hidesScreen ?? true } == true }
+    var isExpanded: Bool { current?.isCollapsed != true }
+}

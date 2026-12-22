@@ -33,7 +33,7 @@ import SwiftUI
     /// `start` (or `checkSignature`) has checked the signature, which hashes the whole bundle.
     private(set) var isEnabled = false
     let currentVersion: AppVersion?
-    /// Whether the user wants daily checks, from the app menu.
+    /// Whether the user wants daily checks, from the settings.
     var checksDaily: Bool = UserDefaults.standard.object(forKey: "checksForUpdates") as? Bool ?? true {
         didSet { UserDefaults.standard.set(checksDaily, forKey: "checksForUpdates") }
     }

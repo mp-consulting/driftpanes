@@ -1,11 +1,29 @@
 import AppKit
 import ApplicationServices
 import DriftCore
-import IOKit.pwr_mgt
 import ScreenCaptureKit
 
+/// What a session does with this Mac's mouse, keyboard and windows. Tests only write it down.
+protocol InputControl: AnyObject {
+    var focusedID: CGWindowID? { get }
+    var pressProblem: ClickProblem? { get }
+    var pressPoint: CGPoint { get }
+    func handle(_ input: MouseInput, in window: WindowTarget) async -> Bool
+    func handle(_ input: ScrollInput, in window: WindowTarget)
+    func handle(_ input: KeyInput, in window: WindowTarget) async
+    func handOverDrag(of window: WindowTarget) -> Bool
+    func focus(_ window: WindowTarget) async
+    func resize(_ window: WindowTarget, to size: CGSize) async
+    func followResize(_ window: WindowTarget, to size: CGSize) async
+    func reach(_ window: WindowTarget, at position: CGPoint) async -> CGPoint?
+    func mouse(_ phase: MouseInput.Phase, at point: CGPoint)
+    func cancelDrag(at point: CGPoint)
+    func unlock(_ user: String, with password: String, on display: WindowCatalog.Display, without apps: [SCRunningApplication]) async -> UnlockProblem?
+    func releaseAll()
+}
+
 /// Replays the client's mouse and keyboard on this Mac, and moves its windows.
-final class RemoteControl {
+final class RemoteControl: InputControl {
     private struct TitleBarDrag {
         var id: CGWindowID
         var start: CGRect
@@ -137,14 +155,12 @@ final class RemoteControl {
     }
 
     /// Types on the lock screen, and nowhere else: whatever is behind it must never get the password.
-    func unlock(_ user: String, with password: String, on display: SCDisplay, without apps: [SCRunningApplication]) async -> UnlockProblem? {
+    func unlock(_ user: String, with password: String, on display: WindowCatalog.Display, without apps: [SCRunningApplication]) async -> UnlockProblem? {
         guard Permissions.canControl, Permissions.canCapture else { return .notAllowed }
         guard Permissions.isLocked else { return nil }
         guard let user = Users.fullName(of: user) else { return .noSuchUser }
         releaseAll()
-        // Wakes the display.
-        var assertion = IOPMAssertionID(0)
-        IOPMAssertionDeclareUserActivity("Driftpanes unlock" as CFString, kIOPMUserActiveLocal, &assertion)
+        guard let display = display.source else { return .notFound }
         guard await showPasswordField(of: user, on: display, without: apps) else { return Permissions.isLocked ? .notFound : nil }
         // Anything left from an earlier try.
         for _ in 0..<40 { guard await lockScreenKey(51) else { return nil } }
@@ -167,7 +183,13 @@ final class RemoteControl {
     private func showPasswordField(of user: String, on display: SCDisplay, without apps: [SCRunningApplication]) async -> Bool {
         var isSure = false
         for _ in 0..<12 {
-            guard !Task.isCancelled, Permissions.isLocked, let picture = await Thumbnail.picture(of: display, without: apps) else { return false }
+            guard !Task.isCancelled, Permissions.isLocked else { return false }
+            guard let picture = await Thumbnail.picture(of: display, without: apps) else {
+                // The screen may still be coming on.
+                isSure = false
+                try? await Task.sleep(for: .milliseconds(1000))
+                continue
+            }
             let step = await Self.nextStep(to: user, among: Users.all.map(\.name), in: picture)
             // Twice in a row: the screen may have been changing.
             if step == .type, isSure { return true }

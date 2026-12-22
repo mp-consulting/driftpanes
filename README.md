@@ -61,12 +61,18 @@ its own window on your desktop, with its menus in your menu bar.
 - **Copy and paste files both ways.** Copy in the Finder on one Mac, press ⌘V on the other. Files up to 20 MB go along when you
   move into a remote window; larger ones are copied when you press ⌘V there, and pasted once they have arrived. Files copied on
   the other Mac come here right away, up to 200 MB and 2000 files.
-- **Updates.** Checks GitHub once a day for a new release and installs it when you say so. The agent comes with it.
+- **Updates.** Checks GitHub once a day for a new release and installs it when you say so. The agent comes with it: when the one on the
+  other Mac is older, **Update Agent** replaces it over SSH.
+- **Activity log** on both Macs: who connected and when, which apps' windows were shown, files copied, and what went wrong. Choose
+  **Activity…** in the Driftpanes menu, or in the agent's. Search it, filter by kind, time or Mac, and drag across its chart to see only that time. It never has codes, typed text, or the names of windows and files.
+- **Settings** in both apps with ⌘,: opening at login, updates and the shared menu bar icon here; the pairing code, port, paired Macs and permissions in the
+  agent. While a remote window has the keyboard, ⌘, opens the remote app's settings instead. **Settings…** in the Driftpanes menu always opens these.
 - **Connection list** with Macs on the local network, by address, or over SSH.
 - **Several Macs at once.** The window list shows each connected Mac with its apps, which you can fold away. Every connection has a color, which marks its
   apps' icons in the Dock. Copy on one Mac and paste on another, or drag files from one to the other.
-  Its windows have a soft halo in that color. A slider in the connection's settings makes it a thin border, a smaller or larger glow, or turns it off.
-- **Encrypted.** A pairing code secures every connection. Without it, nobody gets past the handshake.
+  Its windows have a soft halo in that color. A slider in the connection's settings makes it a thin border, a smaller or larger glow, or turns it off. Where a window touches the menu bar
+  or the edge of the screen, a thin line inside it takes the halo's place.
+- **Encrypted.** You type a pairing code once. After that each Mac has a key of its own, which you can take away again. Without one, nobody gets past the handshake.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/launcher-dark.png"><img src="docs/screenshots/launcher.png" width="320" alt="The launcher: a search field above the apps of the other Mac"></picture>
 
@@ -82,8 +88,10 @@ Both Macs need macOS 14 or later.
    full Accessibility access: access to selected apps only isn't enough for clicks and typing.
    To drag files, also choose **Allow Desktop, Documents and Downloads…**, so macOS doesn't ask in the middle of a drag.
    If other MP Consulting menu bar apps are running, look under their shared MP icon.
-   Turn on **Open at Login** there, so it's back after a restart, once its user has logged in.
-4. Save the connection, with the pairing code from the agent's menu if it isn't filled in, and connect.
+   Turn on **Open at Login** in its **Settings…**, so it's back after a restart, once its user has logged in.
+4. Save the connection, with the pairing code from the agent's menu if it isn't filled in, and connect. A code pairs one Mac, then the
+   agent shows a new one for the next. Other connections on this Mac with the same code are
+   paired along with it.
 5. Click a window. If other MP Consulting menu bar apps are running, their shared MP icon also brings up the window list.
 
 ## Connections
@@ -106,12 +114,16 @@ password, and you need to have connected to the host once in Terminal to accept 
 ## Security
 
 - The pairing code is a 100-bit secret used as the TLS pre-shared key. **Anyone who has it can see and control the Mac
-  running the agent.** "New Pairing Code" in the agent's menu revokes it and disconnects whoever is using it.
-- The agent listens on TCP port 47800 on all interfaces; its menu changes the port. Don't forward that port to the internet: use SSH or a VPN.
+  running the agent.** The first connection exchanges it for a 256-bit key for that Mac only, and the code changes. **New** next to the code
+  in the agent's settings changes it at once and disconnects whoever is connected; paired Macs can come back.
+- **Paired Macs** in the agent's settings lists the Macs with a key. Remove one and it can't connect any more.
+- Every connection also has fresh encryption keys, so someone who records it can't read it later, even with the key. Only versions
+  before this one connect without them.
+- The agent listens on TCP port 47800 on all interfaces; its settings change the port. Don't forward that port to the internet: use SSH or a VPN.
 - Video and sound go straight from one Mac to the other over UDP where the network allows it, encrypted with new keys for every
   connection. Everything else, and video when that fails, stays on the main connection. Over SSH, or for an address on the internet,
   both Macs ask a public STUN server (Cloudflare or Google) for their own address to do this. It sees that address, and nothing else.
-- Codes are stored in `~/Library/Application Support/Driftpane/`, in files only your account can read.
+- Codes, keys and the activity log are stored in `~/Library/Application Support/Driftpane/`, in files only your account can read.
 - Input only reaches windows you have floated, and their pop-ups. Floating the whole screen opens up all of it.
 
 ## Limits
@@ -129,7 +141,7 @@ password, and you need to have connected to the host once in Terminal to accept 
   Files copied there wait in `~/Library/Caches/Driftpane/Copied` on this Mac, just as long.
 - While a window hangs off the edge of the remote screen, macOS shows a sharing symbol instead of its red, yellow and green
   buttons.
-- Both Macs need the same version of Driftpanes.
+- Both Macs need the same version of Driftpanes. With another one they still connect, so that you can update, but some things may not work.
 - Sound needs macOS 14.2 on the other Mac. It is sent as AAC, up to 160 kbit/s. On an uneven network it lags a little more, up to
   1.5 s, instead of breaking up.
 - Password prompts may show up blank, because macOS can keep them out of recordings. Answer them on the other Mac, or through
@@ -145,6 +157,6 @@ swift build --scratch-path ~/Library/Caches/Driftpane/build
 swift test  --scratch-path ~/Library/Caches/Driftpane/build
 ```
 
-The tests run the real client against a fake agent over real encrypted connections, SSH tunnel included, and encode and
-decode video. Screen capture and replayed input need permissions no test can grant itself, so check those by hand on two
+The tests run the real client against a fake agent, and the real agent on a fake Mac, over real encrypted connections, SSH tunnel included,
+and encode and decode video. GitHub runs them on every push. Screen capture and replayed input need permissions no test can grant itself, so check those by hand on two
 Macs. [CLAUDE.md](CLAUDE.md) has the layout, the rules and what we learned about macOS.

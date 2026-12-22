@@ -87,7 +87,7 @@ final class SharedClipboard {
 
     /// Returns true for a ⌘V that has to wait for its files. It goes out once they are there, unless the user has gone on by then:
     /// the paste would end up in the middle of something else.
-    func holds(_ message: Message) -> Bool {
+    func holds(_ message: ClientMessage) -> Bool {
         switch message {
         case .key(let key) where key.isPaste:
             lookForCopy()

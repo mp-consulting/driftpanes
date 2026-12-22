@@ -1,5 +1,6 @@
 import AppKit
 import DriftCore
+import MPMenuBarKit
 import SwiftUI
 import Testing
 @testable import DriftClient
@@ -180,6 +181,27 @@ struct Screenshots {
         try await eventually { model.appIcons.count == apps.count }
         try await capture(LauncherView(model: model), title: "Open App", size: nil, name: "launcher")
         macs.disconnectAll()
+    }
+
+    @Test func activity() async throws {
+        let log = ActivityLog()
+        let day = Calendar.current.startOfDay(for: .now)
+        func add(_ kind: ActivityEvent.Kind, _ text: String, _ mac: String?, _ minutes: Double) { log.add(kind, text, mac: mac, at: day.addingTimeInterval(minutes * 60)) }
+        add(.connection, "Connected through SSH", "Build Server", -400)
+        add(.window, "Showed a window of Terminal", "Build Server", -398)
+        add(.problem, "Lost the connection. No answer.", "Build Server", -310)
+        add(.connection, "Connected", "Studio Mac", 1)
+        add(.pairing, "Paired", "Studio Mac", 1.5)
+        add(.window, "Showed a window of Notes", "Studio Mac", 2)
+        add(.files, "Sent 3 items", "Studio Mac", 4)
+        add(.screen, "Locked", "Studio Mac", 9)
+        add(.screen, "Unlocked", "Studio Mac", 10)
+        try await capture(ActivityView(log: log), title: "Activity", size: NSSize(width: 760, height: 540), name: "activity")
+    }
+
+    @Test func settings() async throws {
+        let group = MenuBarGroup(member: MenuBarMember(id: "test", name: "Test", symbol: "macwindow", order: 0, actions: []), onOpen: { _ in })
+        try await capture(SettingsView(updater: Updater(), group: group, checkNow: {}, showConnections: {}), title: "Driftpanes Settings", size: nil, name: "settings")
     }
 
     @Test func editor() async throws {

@@ -7,6 +7,7 @@ import Observation
 @Observable
 final class Macs {
     let store: ConnectionStore
+    let activity: ActivityLog
     /// Also those that have just ended, until their message was read.
     private var sessions: [ClientModel] = []
     private var picked: ClientModel?
@@ -22,8 +23,9 @@ final class Macs {
     @ObservationIgnored private let makeClipboard: () -> Clipboard
 
     /// Every Mac gets a clipboard reader of its own, so what was copied reaches each of them, also from one to another.
-    init(store: ConnectionStore = ConnectionStore(), sshExecutable: URL = URL(filePath: "/usr/bin/ssh"), makeClipboard: @escaping () -> Clipboard = { Clipboard() }) {
+    init(store: ConnectionStore = ConnectionStore(), sshExecutable: URL = URL(filePath: "/usr/bin/ssh"), activity: ActivityLog = ActivityLog(), makeClipboard: @escaping () -> Clipboard = { Clipboard() }) {
         self.store = store
+        self.activity = activity
         self.sshExecutable = sshExecutable
         self.makeClipboard = makeClipboard
         store.onChange = { [weak self] in
@@ -47,7 +49,7 @@ final class Macs {
     func connect(to connection: SavedConnection) {
         if let open = session(for: connection) { return show(open) }
         sessions.removeAll { $0.phase == .disconnected }
-        let model = ClientModel(store: store, clipboard: makeClipboard(), sshExecutable: sshExecutable)
+        let model = ClientModel(store: store, clipboard: makeClipboard(), sshExecutable: sshExecutable, activity: activity)
         let sharing = screenSharing[connection.id] ?? ScreenSharing(sshExecutable: sshExecutable)
         screenSharing[connection.id] = sharing
         model.screenSharing = sharing

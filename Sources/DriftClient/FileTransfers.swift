@@ -9,13 +9,14 @@ final class FileTransfers {
         /// Nobody asked for it, so it has to stay within limits.
         var isUnasked = false
         var progress: ((Double) -> Void)?
-        var receiver: FileReceiver?
+        var isStarted = false
         let done: CheckedContinuation<[URL], any Error>
     }
 
     private var peer: PeerConnection?
     private var lastID: UInt32 = 0
     private var downloads: [UInt32: Download] = [:]
+    private let inbox = FileInbox()
     private var uploads: [UInt32: (Double?) -> Void] = [:]
     /// Uploads for the clipboard. They get the answer.
     private var copies: [UInt32: (_ problem: String?) -> Void] = [:]
@@ -23,6 +24,9 @@ final class FileTransfers {
     var copiesFolder = FileTransfers.defaultCopiesFolder
     nonisolated static let defaultCopiesFolder = URL.cachesDirectory.appending(path: "Driftpane/Copied", directoryHint: .isDirectory)
     var onProblem: (String) -> Void = { _ in }
+    /// Something arrived there (`isSent`) or here.
+    var onDone: (_ count: Int, _ isSent: Bool) -> Void = { _, _ in }
+    private var counts: [UInt32: Int] = [:]
 
     /// `nil` when disconnected.
     func use(_ peer: PeerConnection?) {
@@ -31,6 +35,7 @@ final class FileTransfers {
         uploads.values.forEach { $0(nil) }
         uploads = [:]
         copies = [:]
+        counts = [:]
     }
 
     // MARK: To the agent
@@ -40,6 +45,7 @@ final class FileTransfers {
         guard let peer else { return progress(nil) }
         let id = newID()
         uploads[id] = progress
+        counts[id] = files.count
         progress(0)
         Task {
             let isSent = await FileSender.send(files, transferID: id, over: peer) { part in
@@ -57,12 +63,13 @@ final class FileTransfers {
         let id = newID()
         uploads[id] = { if let part = $0 { progress(id, part) } }
         copies[id] = { done(id, $0) }
+        counts[id] = files.count
         let task = Task {
             let isSent = await FileSender.send(files, transferID: id, over: peer) { part in
                 Task { @MainActor in self.uploads[id]?(part) }
             }
             guard isSent else { return }
-            peer.send(isWanted(id) ? .copyFiles(transferID: id) : .transferFinished(id: id, problem: "Not needed any more."))
+            if isWanted(id) { peer.send(.copyFiles(transferID: id)) } else { peer.send(.transferFinished(id: id, problem: "Not needed any more.")) }
         }
         return (id, task)
     }
@@ -88,7 +95,7 @@ final class FileTransfers {
             ?? URL.temporaryDirectory.appending(path: "Driftpanes-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let items = try await withCheckedThrowingContinuation { done in
-            downloads[id] = Download(folder: folder.appending(path: "files"), receiver: nil, done: done)
+            downloads[id] = Download(folder: folder.appending(path: "files"), done: done)
             peer.send(.requestFile(dragID: dragID, index: index, transferID: id))
         }
         guard let item = items.first else { throw FileTransferError.incomplete }
@@ -96,42 +103,44 @@ final class FileTransfers {
     }
 
     func receive(_ chunk: FileChunk) {
-        guard let download = downloads[chunk.transferID], let receiver = download.receiver else { return }
-        do {
-            try receiver.write(chunk)
-            download.progress?(receiver.progress)
-        } catch { fail(chunk.transferID, error) }
+        if let peer { inbox.receive(chunk, from: peer) }
     }
 
     func started(_ id: UInt32, entries: [FileEntry]) {
-        guard let download = downloads[id], download.receiver == nil else { return }
-        do {
-            downloads[id]?.receiver = try FileReceiver(entries: entries, folder: download.folder,
-                                                       maximumSize: download.isUnasked ? CopiedFiles.maximumSize : .max,
-                                                       maximumCount: download.isUnasked ? CopiedFiles.maximumCount : .max)
-        } catch { fail(id, error) }
+        guard let download = downloads[id], !download.isStarted else { return }
+        downloads[id]?.isStarted = true
+        inbox.start(id, entries: entries, folder: download.folder, maximumSize: download.isUnasked ? CopiedFiles.maximumSize : .max,
+                    maximumCount: download.isUnasked ? CopiedFiles.maximumCount : .max) { [weak self] part in
+            Task { @MainActor in self?.downloads[id]?.progress?(part) }
+        } onProblem: { [weak self] problem in
+            Task { @MainActor in self?.fail(id, problem) }
+        }
     }
 
     func finished(_ id: UInt32, problem: String?) {
         if let problem { return fail(id, FileTransferError.refused(problem)) }
-        guard let download = downloads[id] else { return }
-        do {
-            guard let receiver = download.receiver else { throw FileTransferError.incomplete }
-            let items = try receiver.finish()
-            downloads[id] = nil
-            download.done.resume(returning: items)
-        } catch { fail(id, error) }
+        guard downloads[id] != nil else { return }
+        Task {
+            do {
+                let items = try await inbox.finish(id)
+                // Disconnected meanwhile: whoever waited has been told.
+                guard let download = downloads.removeValue(forKey: id) else { return CopiedFiles.remove(items) }
+                onDone(items.count, false)
+                download.done.resume(returning: items)
+            } catch { fail(id, error) }
+        }
     }
 
     func dropped(_ id: UInt32, problem: String?) {
         uploads.removeValue(forKey: id)?(nil)
+        if let count = counts.removeValue(forKey: id), problem == nil { onDone(count, true) }
         if let answer = copies.removeValue(forKey: id) { return answer(problem) }
         if let problem { onProblem(problem) }
     }
 
     private func fail(_ id: UInt32, _ error: any Error) {
         guard let download = downloads.removeValue(forKey: id) else { return }
-        download.receiver?.discard()
+        inbox.discard(id)
         download.done.resume(throwing: error)
     }
 

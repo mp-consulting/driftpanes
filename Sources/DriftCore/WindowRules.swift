@@ -105,6 +105,16 @@ public enum WindowRules {
         CGPoint(x: min(frame.minX, max(screen.minX, screen.maxX - size.width)), y: min(frame.minY, max(screen.minY, screen.maxY - size.height)))
     }
 
+    /// What to ask of a window that was to fill `space` but stopped at `size`, because its app won't let it get that small: the
+    /// smallest size in the shape of the space, so its picture can still fill it. `nil` when it isn't too big.
+    public static func size(shapedLike space: CGSize, for size: CGSize) -> CGSize? {
+        guard space.width >= 1, space.height >= 1 else { return nil }
+        let factor = max(size.width / space.width, size.height / space.height)
+        // Apps that count in lines or columns are always a little off.
+        guard factor > 1.02 else { return nil }
+        return CGSize(width: (space.width * factor).rounded(), height: (space.height * factor).rounded())
+    }
+
     /// The drags that give a window a new size. Right and bottom edges first, then left and top for what doesn't fit the screen.
     /// Edges off the screen can't be grabbed, so the result may fall short.
     public static func edgeDrags(from frame: CGRect, to size: CGSize, screen: CGRect) -> [EdgeDrag] {
@@ -169,6 +179,15 @@ public enum WindowRules {
         // Rounding on the way there and back isn't worth a blurry picture.
         return min(full, (space.width + 1) / size.width >= full ? full : space.width / size.width,
                    (space.height + 1) / size.height >= full ? full : space.height / size.height)
+    }
+
+    /// The same as alpha values for a row cut out of the screen, where black is what surrounds the window. `brightness` is each pixel's brightest channel.
+    public static func alpha(ofRowOnBlack brightness: [UInt8]) -> [UInt8] {
+        guard !brightness.isEmpty else { return [] }
+        let solid = Int(brightness[brightness.count / 2])
+        // Too dark to tell from what surrounds it.
+        guard solid >= 12 else { return brightness.map { _ in 255 } }
+        return brightness.map { UInt8(min(255, Int($0) * 255 / solid)) }
     }
 
     /// Corner radius in pixels, from the alpha values of an image's top row: the clear run before the first solid pixel.

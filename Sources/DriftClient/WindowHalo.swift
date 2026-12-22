@@ -26,6 +26,24 @@ enum HaloSize: Int, Codable, CaseIterable {
     }
 }
 
+/// The sides of a window where nothing can be seen around it: the menu bar covers the top, and the others end with the screen.
+struct CoveredSides: OptionSet {
+    let rawValue: Int
+    static let top = CoveredSides(rawValue: 1), bottom = CoveredSides(rawValue: 2), left = CoveredSides(rawValue: 4), right = CoveredSides(rawValue: 8)
+
+    init(rawValue: Int) { self.rawValue = rawValue }
+
+    /// The Dock covers only part of its side, so it doesn't count.
+    init(of window: CGRect, on screen: CGRect, usable: CGRect) {
+        let least: CGFloat = 2
+        self = []
+        if usable.maxY - window.maxY < least { insert(.top) }
+        if window.minY - screen.minY < least { insert(.bottom) }
+        if window.minX - screen.minX < least { insert(.left) }
+        if screen.maxX - window.maxX < least { insert(.right) }
+    }
+}
+
 struct HaloStyle: Equatable {
     var color: ConnectionColor
     var size = HaloSize.medium
@@ -74,12 +92,26 @@ final class WindowHalo: NSWindow {
         set { glow.isFocused = newValue }
     }
 
-    func surround(_ frame: CGRect) { setFrame(frame.insetBy(dx: -reach, dy: -reach), display: true) }
+    func surround(_ frame: CGRect, on screen: NSScreen?) {
+        setFrame(frame.insetBy(dx: -reach, dy: -reach), display: true)
+        look(at: frame, on: screen)
+    }
+
+    /// After a move, which takes this window along.
+    func look(at frame: CGRect, on screen: NSScreen?) {
+        glow.covered = screen.map { CoveredSides(of: frame, on: $0.frame, usable: $0.visibleFrame) } ?? []
+    }
+
+    var covered: CoveredSides { glow.covered }
 }
 
 /// Draws the glow once, as a small picture whose corners stay while its middle stretches. So resizing a window costs nothing.
 private final class GlowView: NSView {
     private let isHollow: Bool
+    /// Just inside the window, on the sides where the glow can't be seen.
+    private let line = CAShapeLayer()
+    private let lineSides = CAShapeLayer()
+    var covered: CoveredSides = [] { didSet { if covered != oldValue { redrawLine() } } }
     var style = HaloStyle(color: .blue) { didSet { if style != oldValue { redraw() } } }
     var reach: CGFloat { style.size.reach }
     private var pictureSize = CGSize.zero
@@ -92,6 +124,9 @@ private final class GlowView: NSView {
         layer = CALayer()
         wantsLayer = true
         layerContentsRedrawPolicy = .never
+        line.fillRule = .evenOdd
+        line.mask = lineSides
+        layer?.addSublayer(line)
         redraw()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(redraw), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
     }
@@ -107,6 +142,7 @@ private final class GlowView: NSView {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         if neededSize != pictureSize { redraw() }
+        redrawLine()
     }
 
     /// The glow of a corner reaches as far along the edges as it does outwards. Around a small window there's nothing left to stretch.
@@ -115,7 +151,33 @@ private final class GlowView: NSView {
         return CGSize(width: min(side, bounds.width).rounded(), height: min(side, bounds.height).rounded())
     }
 
+    private func redrawLine() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let window = bounds.insetBy(dx: reach, dy: reach), width: CGFloat = 2
+        // Behind a real title bar it couldn't be seen.
+        line.isHidden = !isHollow || covered.isEmpty || window.width <= width * 2 || window.height <= width * 2
+        guard !line.isHidden else { return }
+        let path = CGMutablePath(), sides = CGMutablePath()
+        for inset in [0, width] {
+            let place = window.insetBy(dx: inset, dy: inset), radius = min(max(radius - inset, 0), place.width / 2, place.height / 2)
+            path.addRoundedRect(in: place, cornerWidth: radius, cornerHeight: radius)
+        }
+        // With the corners at its ends.
+        let depth = max(radius, width)
+        if covered.contains(.top) { sides.addRect(CGRect(x: window.minX, y: window.maxY - depth, width: window.width, height: depth)) }
+        if covered.contains(.bottom) { sides.addRect(CGRect(x: window.minX, y: window.minY, width: window.width, height: depth)) }
+        if covered.contains(.left) { sides.addRect(CGRect(x: window.minX, y: window.minY, width: depth, height: window.height)) }
+        if covered.contains(.right) { sides.addRect(CGRect(x: window.maxX - depth, y: window.minY, width: depth, height: window.height)) }
+        line.path = path
+        lineSides.path = sides
+        effectiveAppearance.performAsCurrentDrawingAppearance { line.fillColor = style.color.nsColor.cgColor }
+        line.opacity = isFocused || style.size == .border ? 1 : 0.6
+    }
+
     @objc private func redraw() {
+        redrawLine()
         let scale: CGFloat = 2, size = neededSize
         pictureSize = size
         guard size.width > reach * 2, size.height > reach * 2 else { return }

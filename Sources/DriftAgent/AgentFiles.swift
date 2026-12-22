@@ -9,71 +9,64 @@ final class AgentFiles {
     }
 
     private let peer: PeerConnection
-    private let control: RemoteControl
-    private var receivers: [UInt32: FileReceiver] = [:]
-    private var problems: [UInt32: String] = [:]
+    private let control: any InputControl
+    private let system: AgentSystem
+    private let note: (ActivityEvent.Kind, String) -> Void
+    private let inbox = FileInbox()
     /// Recent drags. The client can fetch these files and no others.
     private var drags: [Drag] = []
     private var lastDragID: UInt32 = 0
     /// Files copied on this Mac lately, unless something else was copied after them. The client can fetch these too.
     private var copies: [Drag] = []
+    /// Counts what was copied, here and there, to notice when files arrive too late for the clipboard.
+    private var copyCount = 0
     /// Where the left button is held.
     private var pressedWindow: CGWindowID?
     private var seenChange = NSPasteboard(name: .drag).changeCount
 
-    /// Apps may keep using a dropped file where it is, so it stays for a while after the drop.
-    private static let folder = URL.applicationSupportDirectory.appending(path: "Driftpane/Dropped", directoryHint: .isDirectory)
-
-    init(peer: PeerConnection, control: RemoteControl) {
+    init(peer: PeerConnection, control: any InputControl, system: AgentSystem, note: @escaping (ActivityEvent.Kind, String) -> Void) {
+        self.note = note
         self.peer = peer
         self.control = control
-        CopiedFiles.removeOld(in: Self.folder)
+        self.system = system
+        let folder = system.droppedFolder
+        Task.detached(priority: .utility) { CopiedFiles.removeOld(in: folder) }
     }
 
     func end() {
         pressedWindow = nil
-        receivers.values.forEach { $0.discard() }
-        receivers = [:]
+        inbox.discardAll()
     }
 
-    // MARK: Files dropped on a remote window
+    // MARK: Files from the client
 
     func started(_ id: UInt32, entries: [FileEntry]) {
-        guard receivers[id] == nil else { return }
-        do {
-            receivers[id] = try FileReceiver(entries: entries, folder: Self.folder.appending(path: UUID().uuidString))
-        } catch { fail(id, error.localizedDescription) }
+        inbox.start(id, entries: entries, folder: system.droppedFolder.appending(path: UUID().uuidString))
     }
 
-    func receive(_ chunk: FileChunk) {
-        do { try receivers[chunk.transferID]?.write(chunk) } catch { fail(chunk.transferID, error.localizedDescription) }
-    }
+    func receive(_ chunk: FileChunk) { inbox.receive(chunk, from: peer) }
 
+    /// Only a transfer that failed is answered at once. Otherwise the client says next what to do with the files.
     func finished(_ id: UInt32, problem: String?) {
         guard let problem else { return }
-        fail(id, problem)
-        answer(id)
+        inbox.discard(id)
+        peer.send(.filesDropped(transferID: id, problem: problem))
     }
 
-    /// The answer waits for the client's request to drop, so that each drop gets exactly one.
-    private func fail(_ id: UInt32, _ problem: String) {
-        receivers.removeValue(forKey: id)?.discard()
-        problems[id] = problem
+    /// Hands over the files once all are written, and tells the client how it went.
+    func arrive(_ id: UInt32, then take: @escaping ([URL]) async -> Bool) {
+        Task { await arrive(id, problem: "The window didn't accept the files.", take) }
     }
 
-    func drop(_ id: UInt32, on window: WindowTarget?, at position: CGPoint) async {
-        guard let receiver = receivers.removeValue(forKey: id) else { return answer(id) }
+    private func arrive(_ id: UInt32, problem: String, _ take: ([URL]) async -> Bool) async {
         do {
-            let files = try receiver.finish()
-            if await !drop(files, on: window, at: position) {
-                problems[id] = "The window didn't accept the files."
-                receiver.discard()
-            }
+            let files = try await inbox.finish(id)
+            let isTaken = await take(files)
+            if isTaken { note(.files, "Received \(ActivityEvent.items(files.count))") } else { CopiedFiles.remove(files) }
+            peer.send(.filesDropped(transferID: id, problem: isTaken ? nil : problem))
         } catch {
-            problems[id] = error.localizedDescription
-            receiver.discard()
+            peer.send(.filesDropped(transferID: id, problem: error.localizedDescription))
         }
-        answer(id)
     }
 
     func dropDragged(_ dragID: UInt32, on window: WindowTarget?, at position: CGPoint) async {
@@ -82,32 +75,41 @@ final class AgentFiles {
         peer.send(.filesDropped(transferID: 0, problem: isAccepted ? nil : "The window didn't accept the files."))
     }
 
-    private func drop(_ files: [URL], on window: WindowTarget?, at position: CGPoint) async -> Bool {
+    func drop(_ files: [URL], on window: WindowTarget?, at position: CGPoint) async -> Bool {
         guard let window, let point = await control.reach(window, at: position) else { return false }
-        let isAccepted = await FileDrop.drop(files, at: point) { control.mouse($0, at: $1) }
+        let isAccepted = await system.drop(files, point) { control.mouse($0, at: $1) }
         // Its own drag isn't one the user started.
         seenChange = NSPasteboard(name: .drag).changeCount
         return isAccepted
     }
 
-    private func answer(_ id: UInt32) { peer.send(.filesDropped(transferID: id, problem: problems.removeValue(forKey: id))) }
-
     // MARK: Copy and paste
 
-    /// Puts the client's files on the clipboard with `write`.
-    func copy(_ id: UInt32, write: ([URL]) -> Void) {
-        if let receiver = receivers.removeValue(forKey: id) {
-            do { write(try receiver.finish()) } catch {
-                problems[id] = error.localizedDescription
-                receiver.discard()
+    /// Puts them on the clipboard, in line with everything else the client does.
+    func copy(_ id: UInt32, to clipboard: Clipboard, in lane: InputLane) {
+        // The files themselves are what was copied last.
+        somethingElseCopied()
+        let count = copyCount
+        Task {
+            await arrive(id, problem: "Something else was copied meanwhile.") { files in
+                await lane.ask { [self] in
+                    guard copyCount == count else { return false }
+                    clipboard.write(files)
+                    return true
+                }
             }
         }
-        answer(id)
     }
 
-    /// Something was copied on this Mac. `nil` if it wasn't files.
-    func offer(_ files: [URL]?) {
-        guard let files else { return copies = [] }
+    /// On this Mac or by the client.
+    func somethingElseCopied() {
+        copyCount += 1
+        copies = []
+    }
+
+    /// Files were copied on this Mac.
+    func offer(_ files: [URL]) {
+        copyCount += 1
         lastDragID += 1
         let id = lastDragID
         // The client may still be asking for the one before.
@@ -123,7 +125,9 @@ final class AgentFiles {
         guard let copied = copies.first(where: { $0.id == id }) else {
             return peer.send(.transferFinished(id: transferID, problem: "Something else was copied meanwhile."))
         }
-        Task { [peer] in _ = await FileSender.send(copied.files, transferID: transferID, over: peer) }
+        Task { [peer, note] in
+            if await FileSender.send(copied.files, transferID: transferID, over: peer) { note(.files, "Sent \(ActivityEvent.items(copied.files.count))") }
+        }
     }
 
     // MARK: Files dragged out of a remote window

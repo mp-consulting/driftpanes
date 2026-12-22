@@ -52,9 +52,9 @@ private final class ScreenFrame: NSView {
 final class RemoteWindowController: NSObject, NSWindowDelegate {
     let window: NSWindow
     private let view: RemoteView
-    private let id: UInt32
+    let id: UInt32
     private let files: FileTransfers
-    private let send: (Message) -> Void
+    private let send: (ClientMessage) -> Void
     private let onFocus: () -> Void
     private let onClose: () -> Void
     /// Local points per remote point. `fullScale`, or less when the remote window is too big for the space it was given.
@@ -81,7 +81,7 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
     private var earlierScale: CGFloat?
     private var remote: RemoteWindow
     /// Minimizes the remote window. Sent once this one is in the Dock.
-    private var minimizeClick: [Message]?
+    private var minimizeClick: [ClientMessage]?
     /// Set from a click on the red button until the remote window is gone, or turns out to stay. This one is hidden meanwhile.
     private var closing: Task<Void, Never>?
     /// A size set by something other than this class or the mouse, such as a window manager's shortcut.
@@ -92,7 +92,7 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
     private var cornerRadius: CGFloat
     private(set) var popups: [UInt32: (popup: Popup, window: NSWindow, view: RemoteView)] = [:]
 
-    init(_ remote: RemoteWindow, files: FileTransfers, send: @escaping (Message) -> Void, onFocus: @escaping () -> Void, onClose: @escaping () -> Void) {
+    init(_ remote: RemoteWindow, files: FileTransfers, send: @escaping (ClientMessage) -> Void, onFocus: @escaping () -> Void, onClose: @escaping () -> Void) {
         self.remote = remote
         self.files = files
         self.send = send
@@ -235,13 +235,13 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
             showHalo()
         }
         halo?.style = style
-        halo?.surround(window.frame)
+        halo?.surround(window.frame, on: window.screen)
     }
 
     /// Attaching it would bring a hidden window's halo on screen without the window.
     private func showHalo() {
         guard let halo, halo.parent == nil, window.isVisible, !window.isMiniaturized, !window.styleMask.contains(.fullScreen) else { return }
-        halo.surround(window.frame)
+        halo.surround(window.frame, on: window.screen)
         // Under the pop-ups, which are attached later.
         window.addChildWindow(halo, ordered: remote.isScreen ? .below : .above)
         for popup in popups.values {
@@ -334,9 +334,11 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         sendSize()
     }
 
+    func windowDidMove(_ notification: Notification) { halo?.look(at: window.frame, on: window.screen) }
+
     /// Window managers resize without a drag. They may do it in steps, so wait for the last one.
     func windowDidResize(_ notification: Notification) {
-        halo?.surround(window.frame)
+        halo?.surround(window.frame, on: window.screen)
         // The remote screen keeps its size. Only the picture changes.
         guard !isMatchingRemote, !remote.isScreen else { return }
         guard !window.inLiveResize else { return followLiveResize() }
@@ -369,10 +371,10 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         fullScale = newScale
         scale = newScale
         space = (size, newScale, .now + answerTime, nil)
-        send(.resize(windowID: id, size: size.scaled(by: 1 / newScale)))
+        send(.resize(windowID: id, size: size.scaled(by: 1 / newScale), fills: true))
     }
 
-    private func sendSize() { send(.resize(windowID: id, size: window.frame.size.scaled(by: 1 / scale))) }
+    private func sendSize() { send(.resize(windowID: id, size: window.frame.size.scaled(by: 1 / scale), fills: false)) }
 
     func windowDidDeminiaturize(_ notification: Notification) {
         (window as? FloatingWindow)?.takesKeyboard = true
@@ -395,7 +397,7 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func closeRemote(_ click: [Message]) {
+    private func closeRemote(_ click: [ClientMessage]) {
         hideHalo()
         window.orderOut(nil)
         press(click)
@@ -420,7 +422,7 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         if let front = NSApp.keyWindow?.delegate as? RemoteWindowController, front !== self { front.send(.focus(windowID: front.id)) }
     }
 
-    private func press(_ click: [Message]) {
+    private func press(_ click: [ClientMessage]) {
         // Another window became key here meanwhile, and may cover the button there.
         send(.focus(windowID: id))
         click.forEach(send)

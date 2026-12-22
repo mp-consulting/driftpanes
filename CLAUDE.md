@@ -7,9 +7,9 @@ an agent on the remote Mac and a client on the user's. `README.md` covers featur
 
 | Target | What it is |
 |---|---|
-| `DriftCore` | Shared: messages (`Message.swift`), framing (`Wire`), TLS and pairing (`Pairing`, `PeerConnection`), HEVC (`Video`), sound (`Sound`), clipboard, keyboard layouts, file transfers (`FileTransfer`), and the pure decisions (`Input`, `WindowRules`) |
-| `DriftAgent` | Menu bar app. `AgentServer` listens; one `Session` per client owns the streams, window list and pop-ups; `WindowStream` captures and encodes; `RemoteControl` replays input; `MenuBridge` reads and presses menus; `AgentFiles` and `FileDrop` do file drags; `AppLibrary` lists apps for the launcher; `AppSound` taps the sound of floated apps; `Accessibility` wraps the C API |
-| `DriftClient` | AppKit app with SwiftUI views. `Macs` holds the connected Macs and what they share (menu bar, Dock icons, keyboard, window list); `ClientModel` is the state of one; `ConnectionStore` is the saved list; `SavedConnection` and `SSHTunnel` get to the agent; `AgentInstaller` puts it on another Mac over SSH (`bundle.sh` packs its zip into the client); `RemoteWindowController` and `RemoteView` are a floating window, `WindowHalo` the glow around it (an attached window of its own); `FileTransfers` moves dragged and copied files; `SharedClipboard` is copy and paste with one Mac; `LauncherView` opens remote apps, at the Dock icon with `DockPlace`; `SoundPlayer` plays; `ScreenSharing` opens macOS's own; `WindowOverview` is App Exposé for a remote app; `MenuMirror` swaps the menu bar; `Updater` installs new releases (`DriftCore/Update.swift` reads them, kept like the other MP Consulting apps'); `DockIcons` runs a helper app per remote app and Mac for its Dock icon, with the badge in the color of the connection |
+| `DriftCore` | Shared: messages (`Message.swift`), framing (`Wire`), TLS and pairing (`Pairing`, `PeerConnection`), HEVC (`Video`), sound (`Sound`), clipboard, keyboard layouts, file transfers (`FileTransfer`), and the pure decisions (`Input`, `WindowRules`); also `FileInbox`, which writes arriving files off the main thread, `ActivityLog` with its window, and `SettingsWindow`, the same in both apps |
+| `DriftAgent` | Menu bar app. `AgentServer` listens and keeps the paired clients; one `Session` per client passes on its messages to the parts: `FloatedWindows` (streams, what to capture, who may get input), `PopupTracker`, `WindowResizer`, `WindowPictures`, `AppLauncher`, `FloatedSound`, `AgentFiles`; `InputLane` keeps input in order; `AgentSystem` is all they need of the real Mac, and what tests replace; `WindowStream` captures and encodes; `RemoteControl` replays input; `MenuBridge` reads and presses menus; `FileDrop` starts file drags; `AppLibrary` lists apps for the launcher; `AppSound` taps the sound of floated apps; `Accessibility` wraps the C API |
+| `DriftClient` | AppKit app with SwiftUI views. `Macs` holds the connected Macs and what they share (menu bar, Dock icons, keyboard, window list); `ClientModel` is the state of one, with `AgentLink` (the way there, stalls), `ConnectionSettings` (what is saved) and `FloatingWindows` (its windows here); `ConnectionStore` is the saved list; `SavedConnection` and `SSHTunnel` get to the agent; `AgentInstaller` puts it on another Mac over SSH (`bundle.sh` packs its zip into the client); `RemoteWindowController` and `RemoteView` are a floating window, `WindowHalo` the glow around it (an attached window of its own); `FileTransfers` moves dragged and copied files; `SharedClipboard` is copy and paste with one Mac; `LauncherView` opens remote apps, at the Dock icon with `DockPlace`; `SoundPlayer` plays; `ScreenSharing` opens macOS's own; `WindowOverview` is App Exposé for a remote app; `MenuMirror` swaps the menu bar; `Updater` installs new releases (`DriftCore/Update.swift` reads them, kept like the other MP Consulting apps'); `DockIcons` runs a helper app per remote app and Mac for its Dock icon, with the badge in the color of the connection |
 | `Resources/` | The icons, drawn by `scripts/make-icon.swift` |
 
 ## Commands
@@ -31,10 +31,10 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 
 - **No Claude attribution in git.** Commit messages and pull request descriptions carry no `Co-Authored-By: Claude`
   trailer and no "Generated with Claude Code" line.
-- **The agent gives full control of a Mac.** Never accept a connection without the pairing code, never log codes, typed
-  text, clipboard content or window titles, and let input reach only floated windows and their pop-ups (`Session.target`).
+- **The agent gives full control of a Mac.** Never accept a connection without the pairing code or a paired Mac's key, never log codes, typed
+  text, clipboard content or window titles (nor keys or file names, also not in `ActivityLog`), and let input reach only floated windows and their pop-ups (`FloatedWindows.target`).
   A floated whole screen is the exception: its input goes to whatever is there.
-- **Permission prompts only from the agent's menu.** Everything else uses the checks that don't prompt (`Permissions`).
+- **Permission prompts only from the agent's menu and settings, on a click.** Everything else uses the checks that don't prompt (`Permissions`).
 - **Drop frames before encoding, never after.** Each frame depends on the one before. `WindowStream` keeps the newest
   frame and retries, because a window that stops changing sends no more.
 - **IDs belong to one Mac.** Window, drag and transfer IDs and app names repeat on another one: never use them across `ClientModel`s
@@ -42,10 +42,17 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 - **One Mac never takes the keyboard from another.** A window the agent opens by itself stays behind unless the user asked for the app or is already
   using that Mac (`ClientModel`, `windowOpened`): they may be typing a password.
 - **Trust a local port only if our own `ssh` listens there** (`SSHTunnel.listens`). Screen Sharing sends a password through it.
-- **Input stays in order.** `AgentServer.serve` handles one message at a time. Don't start a task per message.
+- **Input stays in order, and holds up nothing else.** `AgentServer.serve` handles one message at a time and never waits. What ends in a
+  click, a key, the clipboard or a window that moves goes through `InputLane` (`Session.replay`); the rest is done at once. Don't start a task per message.
+- **A pairing code works once.** The client exchanges it for a key (`pair`, `paired`), saves that, and says so (`usesKey`); only then does the agent
+  change the code, so neither side can lose the other halfway. Pairing asks for the code again, or a client could give itself a second key
+  that outlives its removal. macOS doesn't tell which key a connection used, so `usesKey` is only what the client says: fine for a name in the log, never for a decision.
+- Tests against real agents set `pairs = false`, or they use up the code of the real app.
+- **Whoever takes a `.file` packet calls `PeerConnection.handled`** once it's written or not needed. Until then the other side counts it as under way.
 - Tests never post input, touch the real clipboard or write to Application Support: pass a `SecretFile` directory and a
-  unique pasteboard. Client tests talk to `FakeAgent`.
-- Client and agent must speak the same version. Messages the other side doesn't know are skipped. Raise
+  unique pasteboard. Client tests talk to `FakeAgent`, agent tests use `FakeMac`.
+- Client and agent must speak the same version. Messages the other side doesn't know are skipped. `Message.swift` has one enum per direction,
+  but the names are shared on the wire, so don't use one twice. Raise
   `AgentStatus.currentVersion` whenever a message changes: the client warns when the agent's differs.
 - **Files from the other side are untrusted.** `FileReceiver` refuses paths and links that leave its folder, also one through another: what arrives can be sent on to the next Mac. The client asks
   for dragged files by drag ID and index, for copied ones by copy ID, and opens apps by an ID from the agent's list, never by path.
@@ -72,6 +79,7 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 
 - On a locked Mac capture goes on, but apps can't be activated and clicks go to the lock screen. `Permissions.isLocked` reads that from
   the session; no input is replayed then, except to a floated whole screen.
+- A screen that is asleep isn't in ScreenCaptureKit's list, so `Session` wakes it and waits before unlocking. A big one takes seconds.
 - Replayed keys do reach the lock screen. It may show only a picture, a list of users or one user's password field, so `LockScreen` reads
   the names from a capture, and `RemoteControl.unlock` types only once the right user's field shows. A click brings up the names, Esc goes
   back to the list. The password is never logged or kept.
@@ -94,6 +102,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 - Any capture filter that names a window (`desktopIndependentWindow`, `including:`) makes macOS replace the window's red, yellow
   and green buttons with a sharing control, a 66×20 window of the same app. Capturing the display minus all apps, with the
   window as the exception, doesn't, and leaves black around the window (`WindowStream.Aim`).
+- Captured by itself (`desktopIndependentWindow`), a sheet comes with the whole window it is attached to, squeezed into the sheet's size. So sheets are
+  cut out of the display like windows, and followed when they move; only menus and alerts go by themselves.
 - Restarting the encoder for every size makes resizing stutter. While the client resizes, capture covers the whole area
   the window may grow into, and every `VideoFrame` says how much of it the window fills. That is read from the picture's own
   pixels: the window server's answer is newer than the picture, which left black or clipped edges.
@@ -103,7 +113,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
   and corrects before letting go. Edges behind the Dock can't be grabbed.
 - A window manager's size may not be possible for the remote app. `RemoteWindowController` then scales the picture into the
   space given, instead of growing over the Dock. It asks for exactly the local size, never for a scaled-up one: the remote screen may be
-  a wide one that has far less height to give.
+  a wide one that has far less height to give. Only if the app won't get that small does the agent ask again (`WindowResizer`, `fills`), for
+  the smallest size in the same shape, or the picture would fill only part of the space.
 - ScreenCaptureKit's sound is silent in a session off the physical screen, and an `including:` filter costs the window
   buttons. Core Audio process taps work there without another permission. Browsers play through helper processes, matched
   with `responsibility_get_pid_responsible_for_pid`.
@@ -134,5 +145,7 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 - AppKit never delivers key-up while Command is held, so the client sends it itself.
 - Shortcuts travel as letters and are looked up in the agent's layout: key 12 is A on AZERTY and Q on QWERTY.
 - SwiftUI's app lifecycle puts its own menu bar back, hence the `NSApplicationDelegate` in `ClientApp.swift`.
-- TLS with an external pre-shared key works only up to TLS 1.2 in Network.framework.
+- TLS with an external pre-shared key works only up to TLS 1.2 in Network.framework. Fresh keys per connection work there with suite 0xCCAC
+  (ECDHE-PSK), which has no name in the SDK. Leaving the plain PSK suite out of the list doesn't refuse it.
+- A listener restarted on the same port fails with "Address already in use" until the old one says it's cancelled, also with `allowLocalEndpointReuse`.
 - Screen Recording and Accessibility grants follow the signature: changing the signing identity asks again.

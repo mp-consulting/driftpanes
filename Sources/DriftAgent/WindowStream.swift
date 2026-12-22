@@ -3,10 +3,20 @@ import CoreMedia
 import DriftCore
 import ScreenCaptureKit
 
+/// The video of one window. Tests have one that captures nothing.
+nonisolated protocol WindowStreaming: AnyObject, Sendable {
+    func start(_ aim: WindowStream.Aim) async throws
+    func update(_ aim: WindowStream.Aim, changesFilter: Bool) async throws
+    func use(_ quality: StreamQuality, for aim: WindowStream.Aim) async throws
+    func cornerRadius(for aim: WindowStream.Aim) async -> Double?
+    func requestKeyframe()
+    func stop()
+}
+
 /// Captures one window, encodes it and sends it.
 ///
 /// Unchecked Sendable: all mutable state is only touched on `queue`.
-nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     /// What to capture. Any capture that names a window makes macOS replace its red, yellow and green buttons with a sharing
     /// control. Capturing the display without the other apps doesn't, but needs the window to be entirely on it.
     ///
@@ -145,10 +155,10 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
     }
 
     /// The video has no transparency, so the client needs the corner radius to clip its window the same way.
-    func cornerRadius(size: CGSize) async -> Double? {
-        guard let window else { return nil }
-        let filter = SCContentFilter(desktopIndependentWindow: window)
-        let configuration = configuration(for: Aim(area: CGRect(origin: .zero, size: size)), filter)
+    func cornerRadius(for aim: Aim) async -> Double? {
+        guard window != nil else { return nil }
+        let filter = filter(for: aim)
+        let configuration = configuration(for: aim, filter)
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.backgroundColor = .clear
         guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration),
@@ -162,7 +172,9 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
             return true
         }
         guard isDrawn else { return nil }
-        let alpha = stride(from: 3, to: pixels.count, by: 4).map { pixels[$0] }
+        let starts = stride(from: 0, to: pixels.count, by: 4)
+        let alpha = aim.display == nil ? starts.map { pixels[$0 + 3] }
+            : WindowRules.alpha(ofRowOnBlack: starts.map { max(pixels[$0], pixels[$0 + 1], pixels[$0 + 2]) })
         return Double(WindowRules.cornerRadius(topRowAlpha: alpha)) / Double(filter.pointPixelScale)
     }
 
@@ -264,7 +276,7 @@ nonisolated final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate
             if encoder?.width != width || encoder?.height != height {
                 encoder?.finish()
                 encoder = try HEVCEncoder(width: width, height: height, quality: quality) { [peer, windowID, pixelsPerPoint] parameterSets, content, data in
-                    let format = parameterSets.map { Packet.message(.videoFormat(windowID: windowID, parameterSets: $0, pixelsPerPoint: pixelsPerPoint)) }
+                    let format = parameterSets.map { Packet.message(.agent(.videoFormat(windowID: windowID, parameterSets: $0, pixelsPerPoint: pixelsPerPoint))) }
                     peer.sendMedia([format, .video(VideoFrame(windowID: windowID, isKeyframe: format != nil, content: content, data: data))].compactMap { $0 })
                 }
                 needsKeyframe = true

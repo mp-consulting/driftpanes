@@ -82,7 +82,7 @@ struct ConnectionListView: View {
         }
         .sheet(item: $draft) { draft in
             ConnectionEditor(draft: draft, onHalo: { store.haloPreview = $0.map { (draft.id, $0) } }) { connection in
-                store.save(connection)
+                store.saveEdited(connection)
                 selection = connection.id
             }
         }
@@ -121,7 +121,8 @@ struct ConnectionDraft: Identifiable {
     init(_ connection: SavedConnection) {
         id = connection.id
         name = connection.name
-        code = PairingCode(connection.code)?.formatted ?? connection.code
+        // The code is used up by then.
+        code = connection.key == nil ? PairingCode(connection.code)?.formatted ?? connection.code : ""
         quality = connection.quality ?? .standard
         hidesScreen = connection.hidesScreen ?? true
         original = connection
@@ -143,6 +144,9 @@ struct ConnectionDraft: Identifiable {
         }
     }
 
+    /// It has a key of its own, and needs no code.
+    var isPaired: Bool { original?.key != nil }
+
     /// `nil` while something is missing or wrong.
     var connection: SavedConnection? {
         let host = host.trimmingCharacters(in: .whitespaces)
@@ -150,7 +154,7 @@ struct ConnectionDraft: Identifiable {
         let name = name.trimmingCharacters(in: .whitespaces)
         let number = UInt16(port)
         guard !host.isEmpty, port.isEmpty || (number ?? 0) > 0,
-              kind != .ssh || Service.listeningPort(from: agentPort) != nil, let code = PairingCode(code) else { return nil }
+              kind != .ssh || Service.listeningPort(from: agentPort) != nil, let code = enteredCode else { return nil }
         let route: SavedConnection.Route = switch kind {
         case .network: .network(serviceName: host)
         case .address: .address(host: host, port: number ?? Service.defaultPort)
@@ -158,10 +162,17 @@ struct ConnectionDraft: Identifiable {
                           agentPort: Service.listeningPort(from: agentPort).flatMap { $0 == Service.defaultPort ? nil : $0 })
         }
         let shownName = name.isEmpty ? host : name
-        var connection = original ?? SavedConnection(id: id, name: shownName, route: route, code: code.value)
-        (connection.name, connection.route, connection.code) = (shownName, route, code.value)
+        var connection = original ?? SavedConnection(id: id, name: shownName, route: route, code: code)
+        (connection.name, connection.route, connection.code) = (shownName, route, code)
         (connection.quality, connection.hidesScreen, connection.color, connection.haloSize) = (quality, hidesScreen, color, haloSize)
         return connection
+    }
+}
+
+extension ConnectionDraft {
+    private var enteredCode: String? {
+        if isPaired, code.trimmingCharacters(in: .whitespaces).isEmpty { return original?.code }
+        return PairingCode(code)?.value
     }
 }
 
@@ -209,7 +220,7 @@ struct ConnectionEditor: View {
             }
             Section {
                 LabeledContent("Pairing code") {
-                    TextField("Pairing code", text: $draft.code).labelsHidden().monospaced()
+                    TextField("Pairing code", text: $draft.code, prompt: Text(draft.isPaired ? "Paired" : "")).labelsHidden().monospaced()
                 }
                 if let agent { installRow(agent) }
             } footer: {
@@ -217,7 +228,7 @@ struct ConnectionEditor: View {
                     Label(outcome.text, systemImage: outcome.isProblem ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                         .foregroundStyle(outcome.isProblem ? .red : .secondary)
                 } else {
-                    Text("From the agent's menu bar icon on the other Mac.").foregroundStyle(.secondary)
+                    Text(draft.isPaired ? "This Mac has its own key there. Enter a code only to pair again." : "From the agent's menu bar icon on the other Mac.").foregroundStyle(.secondary)
                 }
             }
             Section {

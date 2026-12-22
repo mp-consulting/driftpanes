@@ -24,7 +24,7 @@ struct MainView: View {
             } else if hasWindows {
                 WindowListView(macs: macs, updater: updater)
             } else if let model = macs.shown {
-                ConnectingView(name: model.name) { model.disconnect() }
+                ConnectingView(name: model.name, isUpdating: model.isUpdatingAgent) { model.disconnect() }
             }
         }
         .frame(minWidth: smallest.width, maxWidth: hasWindows ? .infinity : smallest.width, minHeight: smallest.height, maxHeight: hasWindows ? .infinity : smallest.height)
@@ -38,12 +38,13 @@ struct MainView: View {
 
 private struct ConnectingView: View {
     let name: String
+    var isUpdating = false
     let cancel: () -> Void
     @State private var isSlow = false
 
     var body: some View {
         VStack(spacing: 16) {
-            ProgressView("Connecting to \(name)…")
+            ProgressView(isUpdating ? "Updating the agent on \(name)…" : "Connecting to \(name)…")
             Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
             // Always takes its place, so nothing jumps.
             Text("On a slow network this can take up to a minute.")
@@ -76,7 +77,7 @@ private struct WindowListView: View {
                     // Nothing of one Mac's list is left in the next one's.
                     WindowGridView(model: model, updater: updater, name: model.name).id(ObjectIdentifier(model))
                 } else {
-                    ConnectingView(name: model.name) { model.disconnect() }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ConnectingView(name: model.name, isUpdating: model.isUpdatingAgent) { model.disconnect() }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
@@ -214,12 +215,28 @@ private struct WindowGridView: View {
     /// "All windows" leaves out whole screens, which show the same windows again.
     private var ordinary: [RemoteWindow] { groups.flatMap(\.windows).filter { !$0.isScreen } }
 
+    @ViewBuilder private var versionNotice: some View {
+        switch model.versionProblem {
+        case .agentIsOlder:
+            HStack(alignment: .firstTextBaseline) {
+                Label(model.canUpdateAgent ? "The agent on \(name) is older than this app, so some things may not work."
+                      : "The agent on \(name) is older than this app, so some things may not work. Edit the connection and choose Send… to put the new one there.",
+                      systemImage: "arrow.down.circle")
+                Spacer()
+                if model.canUpdateAgent {
+                    Button("Update Agent") { model.updateAgent() }
+                        .help("Replaces the agent on \(name) and connects again")
+                }
+            }
+        case .clientIsOlder:
+            Label("The agent on \(name) is newer than this app, so some things may not work. Update Driftpanes on this Mac.", systemImage: "arrow.down.circle")
+        case nil: EmptyView()
+        }
+    }
+
     private var warnings: [String] {
         guard let status = model.status else { return [] }
         var warnings: [String] = []
-        if status.version != AgentStatus.currentVersion {
-            warnings.append("Driftpanes on this Mac and the agent on \(name) are different versions, so windows may stay empty. Install the same version on both: over SSH, edit the connection and choose Install or Update.")
-        }
         if !status.canCapture { warnings.append("Allow Screen Recording in the agent's menu on \(name), then reopen the agent.") }
         if !status.canControl { warnings.append("Give the agent full Accessibility access from its menu on \(name) to use mouse and keyboard.") }
         switch model.curtainEnd {
@@ -233,6 +250,7 @@ private struct WindowGridView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                versionNotice
                 ForEach(warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle") }
                 if let lock = model.lock { LockBanner(lock: lock) { model.unlock() }.id(ObjectIdentifier(lock)) }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: pictureWidth, maximum: pictureWidth), spacing: 16, alignment: .top)],

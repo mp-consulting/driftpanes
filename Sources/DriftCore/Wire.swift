@@ -6,6 +6,7 @@ public enum Wire {
     public static let headerSize = 5
     /// Window ID, keyframe flag, the width and height of the content (0 for all of the picture), and the frame's number.
     private static let videoHeaderSize = 17
+    private static let fileHeaderSize = 8
     public static let maximumBodySize = 32 * 1024 * 1024
 
     /// 1 was video without numbers, up to version 8. 3 was sound without compression, up to version 5.
@@ -38,7 +39,7 @@ public enum Wire {
             body = data
         case .file(let chunk):
             kind = .file
-            var data = Data(capacity: 8 + chunk.data.count)
+            var data = Data(capacity: fileHeaderSize + chunk.data.count)
             data.append(bigEndian: chunk.transferID)
             data.append(bigEndian: chunk.entry)
             data.append(chunk.data)
@@ -58,6 +59,9 @@ public enum Wire {
         out.append(body)
         return out
     }
+
+    /// All that travels for it.
+    static func size(of chunk: FileChunk) -> Int { headerSize + fileHeaderSize + chunk.data.count }
 
     /// `kind` is `nil` when only a newer version knows it.
     public static func decodeHeader(_ data: Data) throws -> (kind: Kind?, length: Int) {
@@ -83,8 +87,8 @@ public enum Wire {
                 number: body.dropFirst(13).readUInt32()
             ))
         case .file:
-            guard body.count > 8 else { throw WireError.malformedFile }
-            return .file(FileChunk(transferID: body.readUInt32(), entry: body.dropFirst(4).readUInt32(), data: Data(body.dropFirst(8))))
+            guard body.count > fileHeaderSize else { throw WireError.malformedFile }
+            return .file(FileChunk(transferID: body.readUInt32(), entry: body.dropFirst(4).readUInt32(), data: Data(body.dropFirst(fileHeaderSize))))
         case .sound:
             guard body.count > 5, Sound.sampleRates.contains(body.readUInt32()) else { throw WireError.malformedSound }
             return .sound(Sound(sampleRate: body.readUInt32(), isStart: body[body.startIndex + 4] == 1, packet: Data(body.dropFirst(5))))

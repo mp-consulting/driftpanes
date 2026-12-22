@@ -28,14 +28,38 @@ final class ConnectionStore {
         browse()
     }
 
-    /// Adds the connection, or replaces the one with the same ID.
-    func save(_ connection: SavedConnection) {
+    /// From the editor. It was opened a while ago, so the key may be newer than what it knows. Another code means pairing again.
+    func saveEdited(_ connection: SavedConnection) {
+        var connection = connection
+        let old = connections.first { $0.id == connection.id }
+        connection.key = old?.code == connection.code ? old?.key : nil
+        save(connection)
+    }
+
+    /// The connection that paired gets the key, and so do the others to the same Mac, whose code has just been used up. A code is as good
+    /// as a name: no two agents have the same. Changes nothing if it can't be saved, or the key would be used and then lost.
+    func saveKey(_ key: SavedConnection.Key, code: String) -> Bool {
+        let before = connections
+        for index in connections.indices where connections[index].id == key.id || connections[index].key?.id == key.id
+            || connections[index].key == nil && PairingCode(connections[index].code) == PairingCode(code) {
+            connections[index].key = key
+        }
+        guard store() else {
+            connections = before
+            return false
+        }
+        return true
+    }
+
+    /// Adds the connection, or replaces the one with the same ID. Returns whether it's on the disk.
+    @discardableResult
+    func save(_ connection: SavedConnection) -> Bool {
         if let index = connections.firstIndex(where: { $0.id == connection.id }) {
             connections[index] = connection
         } else {
             connections.append(connection)
         }
-        store()
+        return store()
     }
 
     func delete(_ connection: SavedConnection) {
@@ -43,9 +67,14 @@ final class ConnectionStore {
         store()
     }
 
-    private func store() {
-        do { try file.save(connections) } catch { errorMessage = "Couldn't save the connection list: \(error.localizedDescription)" }
-        onChange?()
+    @discardableResult
+    private func store() -> Bool {
+        defer { onChange?() }
+        do { try file.save(connections) } catch {
+            errorMessage = "Couldn't save the connection list: \(error.localizedDescription)"
+            return false
+        }
+        return true
     }
 
     /// The first color no other connection has, or the one the fewest have.

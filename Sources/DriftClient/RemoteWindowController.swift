@@ -19,7 +19,9 @@ private final class FloatingWindow: NSWindow {
         animationBehavior = isPopup ? .none : .default
     }
 
-    override var canBecomeKey: Bool { !isPopup }
+    /// Off while it comes back by itself, when the keyboard belongs elsewhere.
+    var takesKeyboard = true
+    override var canBecomeKey: Bool { !isPopup && takesKeyboard }
     override var canBecomeMain: Bool { !isPopup }
 }
 
@@ -55,25 +57,28 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
     private let send: (Message) -> Void
     private let onFocus: () -> Void
     private let onClose: () -> Void
-    /// Local points per remote point. Below 1 when the remote window is too big for this screen, or for the space it was given.
+    /// Local points per remote point. `fullScale`, or less when the remote window is too big for the space it was given.
     private var scale: CGFloat {
         didSet {
             view.scale = scale
             popups.values.forEach { $0.view.scale = scale }
         }
     }
-    private let fullScale: CGFloat
+    /// Below 1 when the remote window came with a size too big for this screen.
+    private var fullScale: CGFloat
+    /// `fullScale` before the remote window outgrew this screen, for when it fits again.
+    private var scaleWhenItFits: CGFloat?
     /// How long the remote window may take to get the size asked for. Generous: on a phone's hotspot everything can stop
     /// for five seconds. Tests shorten it.
     var answerTime = Duration.seconds(15)
     /// The space a window manager gave this window. The remote one has time `until` then to take that size, and `remote` is
     /// what it took. Coming back from the Dock, an app may be a few points off, which is no reason for another scale.
     private var space: (size: CGSize, scale: CGFloat, until: ContinuousClock.Instant, remote: CGSize?)?
-    /// The most the remote window could grow to, as far as it turned out.
-    private var limit = CGSize(width: CGFloat.infinity, height: .infinity)
     private var matchedSize: CGSize?
-    /// The frame to go back to, and the one it was zoomed to.
-    private var zoomed: (from: CGRect, to: CGRect)?
+    /// The frame and scale to go back to, and the frame it was zoomed to.
+    private var zoomed: (from: CGRect, scale: CGFloat, to: CGRect)?
+    /// For the next size, when it's an earlier one.
+    private var earlierScale: CGFloat?
     private var remote: RemoteWindow
     /// Minimizes the remote window. Sent once this one is in the Dock.
     private var minimizeClick: [Message]?
@@ -81,7 +86,6 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
     private var closing: Task<Void, Never>?
     /// A size set by something other than this class or the mouse, such as a window manager's shortcut.
     private var pendingSize: Task<Void, Never>?
-    private var pendingFill: Task<Void, Never>?
     private var isMatchingRemote = false
     private var pendingLiveSize: Task<Void, Never>?
     private(set) var popups: [UInt32: (popup: Popup, window: NSWindow, view: RemoteView)] = [:]
@@ -94,8 +98,7 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         self.onClose = onClose
         id = remote.id
 
-        let available = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1280, height: 800)
-        fullScale = min(1, available.width / max(remote.frame.width, 1), available.height / max(remote.frame.height, 1))
+        fullScale = Self.scale(showing: remote.frame.size, on: .main)
         scale = fullScale
         view = RemoteView(windowID: remote.id, scale: scale, files: files, send: send)
         if remote.isScreen {
@@ -132,6 +135,12 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         updateTitle()
     }
 
+    /// As big as it is there, or as fits.
+    private static func scale(showing size: CGSize, on screen: NSScreen?) -> CGFloat {
+        let available = screen?.visibleFrame.size ?? CGSize(width: 1280, height: 800)
+        return min(1, available.width / max(size.width, 1), available.height / max(size.height, 1))
+    }
+
     func show() {
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)
@@ -149,6 +158,7 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
 
     /// Back in front, from the Dock if need be. The remote window follows once this one is key.
     func bringToFront() {
+        (window as? FloatingWindow)?.takesKeyboard = true
         if window.isMiniaturized { window.deminiaturize(nil) }
         show()
     }
@@ -169,7 +179,11 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
             if !window.isMiniaturized { window.miniaturize(nil) }
             refocusFront()
         }
-        if !wasOnScreen, remote.isOnScreen, window.isMiniaturized { window.deminiaturize(nil) }
+        if !wasOnScreen, remote.isOnScreen, window.isMiniaturized {
+            // Restored on that Mac. The user may be typing for another one, or in the window list.
+            if let front = NSApp.keyWindow, (front.delegate as? RemoteWindowController)?.files !== files { (window as? FloatingWindow)?.takesKeyboard = false }
+            window.deminiaturize(nil)
+        }
     }
 
     /// Fills the screen it's on, or goes back when it still does.
@@ -178,9 +192,10 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         if let zoomed, zoomed.to == usable, abs(window.frame.minX - usable.minX) < 20, abs(window.frame.maxY - usable.maxY) < 20,
            window.frame.width > usable.width * 0.9 || window.frame.height > usable.height * 0.9 {
             self.zoomed = nil
+            earlierScale = zoomed.scale
             window.setFrame(zoomed.from, display: true)
         } else {
-            zoomed = (window.frame, usable)
+            zoomed = (window.frame, fullScale, usable)
             window.setFrame(usable, display: true)
         }
     }
@@ -237,6 +252,10 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
             scale = WindowRules.scale(for: remote.frame.size, in: space.size, full: space.scale)
             if isAnswering { self.space?.remote = remote.frame.size }
         } else if remote.frame.size != matchedSize {
+            // It may have outgrown this screen, on a bigger one of its own. Once it fits again it's as big as before.
+            let usual = scaleWhenItFits ?? fullScale
+            fullScale = min(usual, Self.scale(showing: remote.frame.size, on: window.screen ?? .main))
+            scaleWhenItFits = fullScale < usual ? usual : nil
             scale = fullScale
         }
         matchedSize = remote.frame.size
@@ -253,6 +272,7 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
     func windowWillStartLiveResize(_ notification: Notification) {
         guard !remote.isScreen else { return }
         space = nil
+        scaleWhenItFits = nil
         scale = fullScale
         view.isResizing = true
     }
@@ -276,7 +296,8 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
             guard !Task.isCancelled else { return }
             guard let self else { return }
             pendingSize = nil
-            fill(window.frame.size)
+            fill(window.frame.size, at: earlierScale ?? 1)
+            earlierScale = nil
         }
     }
 
@@ -291,28 +312,19 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func fill(_ size: CGSize) {
-        scale = WindowRules.scale(filling: size, limit: limit, full: fullScale)
-        space = (size, scale, .now + answerTime, nil)
-        send(.resize(windowID: id, size: size.scaled(by: 1 / scale)))
-        // Usually done by now. If the remote window stopped short, showing it bigger fills the space after all.
-        pendingFill?.cancel()
-        guard fullScale < 1 else { return }
-        let before = remote.frame.size
-        pendingFill = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1.5))
-            // Still the old size? The answer may only be late.
-            if self?.remote.frame.size == before { try? await Task.sleep(for: .seconds(2.5)) }
-            guard !Task.isCancelled, let self, let space, !window.inLiveResize else { return }
-            let wanted = size.scaled(by: 1 / space.scale), got = remote.frame.size
-            // Much less than that is a window that didn't react, not one that ran out of screen.
-            if got.width < wanted.width - 4, got.width > wanted.width * 0.7 { limit.width = got.width }
-            if got.height < wanted.height - 4, got.height > wanted.height * 0.7 { limit.height = got.height }
-            if WindowRules.scale(filling: size, limit: limit, full: fullScale) > space.scale + 0.001 { fill(size) }
-        }
+    /// Asks for exactly that size, so the remote window takes the shape of the space whatever screen it comes from. Keeping it
+    /// scaled down would ask for more than its screen may have: a window from a wide screen would stay wide.
+    private func fill(_ size: CGSize, at newScale: CGFloat) {
+        scaleWhenItFits = nil
+        fullScale = newScale
+        scale = newScale
+        space = (size, newScale, .now + answerTime, nil)
+        send(.resize(windowID: id, size: size.scaled(by: 1 / newScale)))
     }
 
     private func sendSize() { send(.resize(windowID: id, size: window.frame.size.scaled(by: 1 / scale))) }
+
+    func windowDidDeminiaturize(_ notification: Notification) { (window as? FloatingWindow)?.takesKeyboard = true }
 
     func windowDidMiniaturize(_ notification: Notification) {
         guard let click = minimizeClick else { return }
@@ -370,7 +382,6 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         pendingSize?.cancel()
-        pendingFill?.cancel()
         if closing != nil {
             closing?.cancel()
             closing = nil

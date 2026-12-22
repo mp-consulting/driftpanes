@@ -81,7 +81,7 @@ struct Screenshots {
             ("Lab Mac mini", .address(host: "192.0.2.24", port: 47800)),
         ] { store.save(SavedConnection(name: name, route: route, code: PairingCode.random().value, color: store.unusedColor)) }
         store.agents = ["Living Room iMac"]
-        try await capture(MainView(macs: Macs(store: store)), title: "Driftpanes", size: NSSize(width: 420, height: 460), name: "connections")
+        try await capture(MainView(macs: Macs(store: store)), title: "Driftpanes", size: NSSize(width: 440, height: 512), name: "connections")
     }
 
     private func picture(_ width: Int, _ height: Int, _ draw: (NSRect) -> Void) throws -> Data {

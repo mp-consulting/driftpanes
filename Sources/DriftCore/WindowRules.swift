@@ -157,14 +157,6 @@ public enum WindowRules {
         return CGRect(x: 0, y: 0, width: picture.width * view.width / content.width, height: picture.height * view.height / content.height)
     }
 
-    /// How big to show a remote window so that it can fill `space` here. A window from a bigger screen is shown smaller than
-    /// it is, by `full`. Filling a screen of another shape could then take more height or width than the remote screen has,
-    /// which `limit` tells from an earlier try.
-    public static func scale(filling space: CGSize, limit: CGSize, full: CGFloat) -> CGFloat {
-        guard limit.width >= 1, limit.height >= 1 else { return full }
-        return min(1, max(full, space.width / limit.width, space.height / limit.height))
-    }
-
     /// Whether a window kept its size, give or take what an app or a changed Dock makes of it.
     public static func isAbout(_ size: CGSize, _ other: CGSize) -> Bool {
         abs(size.width - other.width) <= other.width * 0.05 && abs(size.height - other.height) <= other.height * 0.05

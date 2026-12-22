@@ -103,16 +103,6 @@ struct RulesTests {
         #expect(WindowRules.scale(for: .zero, in: space, full: 1) == 1)
     }
 
-    @Test func growsWhenTheRemoteScreenIsTooLow() {
-        // A 1440 x 811 screen showing a window of a 1920 x 1080 one, which has 969 points of height to give.
-        let space = CGSize(width: 1440, height: 811), full = CGFloat(1440) / 1900
-        let unlimited = CGSize(width: CGFloat.infinity, height: .infinity)
-        #expect(WindowRules.scale(filling: space, limit: unlimited, full: full) == full)
-        #expect(WindowRules.scale(filling: space, limit: CGSize(width: CGFloat.infinity, height: 969), full: full) == CGFloat(811) / 969)
-        // Never bigger than it is there.
-        #expect(WindowRules.scale(filling: space, limit: CGSize(width: CGFloat.infinity, height: 700), full: full) == 1)
-    }
-
     @Test func movingIsNotResizing() {
         let start = CGRect(x: 10, y: 10, width: 300, height: 200)
         #expect(WindowRules.isMoved(from: start, to: start.offsetBy(dx: 0, dy: 3)))

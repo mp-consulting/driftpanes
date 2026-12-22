@@ -42,8 +42,8 @@ its own window on your desktop, with its menus in your menu bar.
   locked its windows can only be watched. **Unlock…** asks for the
   password and types it on that Mac's lock screen; neither app saves it. Change the user to unlock another account: that Mac then
   shows that account's session, and the windows of the first one may stay locked. Screen Sharing is there as the other way.
-- **Black screen**: the eye button, or the connection's settings, makes the other Mac's own displays black while you use it. Esc on
-  that Mac shows them again, and you are told. It isn't a lock: mouse and keyboard there still work.
+- **Black screen**: the other Mac's own displays are black while you're connected. The eye button, or the connection's settings, turns
+  that off. Esc on that Mac shows them again, and you are told. It isn't a lock: mouse and keyboard there still work.
 - **Windows at the Dock.** The popup at Driftpanes' Dock icon has a second tab with the windows open on the other Mac.
   Pick one to bring it here.
 - **Sort and filter.** The app list starts with the apps used most on the other Mac. Its menu sorts by last use or name, and shows
@@ -70,9 +70,10 @@ its own window on your desktop, with its menus in your menu bar.
 
 Both Macs need macOS 14 or later.
 
-1. Run `scripts/bundle.sh`. The apps land in `~/Library/Caches/Driftpane/dist/`.
-2. Open `Driftpanes.app` on your own Mac and add the other Mac. With an SSH destination, **Install or Update…** puts the agent there,
-   opens it and fills in the pairing code. Otherwise copy `Driftpanes Agent.zip` there, unzip it and open the app.
+1. Download the disk image from the [latest release](https://github.com/mp-consulting/driftpanes/releases/latest) and drag Driftpanes
+   to Applications. Or build it: `scripts/bundle.sh` puts both apps in `~/Library/Caches/Driftpane/dist/`.
+2. Open Driftpanes on your own Mac and add the other Mac. With an SSH destination, **Install or Update…** puts the agent there,
+   opens it and fills in the pairing code. Otherwise download `Driftpanes-Agent-<version>.zip` there, unzip it and open the app.
 3. On the other Mac, from the agent's menu bar icon, allow **Screen Recording** and **Accessibility**, then quit and reopen it. Give it
    full Accessibility access: access to selected apps only isn't enough for clicks and typing.
    If other MP Consulting menu bar apps are running, look under their shared MP icon.

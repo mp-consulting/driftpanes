@@ -135,6 +135,8 @@ struct LockCard: View {
         Group {
             if isCompact {
                 Button("Unlock…", systemImage: "lock.fill") { isAsking = true }
+                    .labelStyle(.titleAndIcon)
+                    .fixedSize()
                     .help("\(lock.name) is locked")
                     .popover(isPresented: $isAsking) { UnlockForm(lock: lock, openScreen: openScreen).frame(width: 220).padding(16) }
                     .padding(8)

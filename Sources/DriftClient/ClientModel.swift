@@ -122,7 +122,7 @@ final class ClientModel {
     }
     /// Whether the other Mac's own displays are black. Kept for the next time, too.
     var hidesScreen: Bool {
-        get { current?.hidesScreen == true && curtainEnd == nil }
+        get { current.map { $0.hidesScreen ?? true } == true && curtainEnd == nil }
         set {
             guard newValue != hidesScreen else { return }
             change { $0.hidesScreen = newValue }
@@ -134,6 +134,8 @@ final class ClientModel {
     private(set) var curtainEnd: CurtainEnd?
     @ObservationIgnored private let clipboard: Clipboard
     @ObservationIgnored private(set) var focusedID: UInt32?
+    /// When the user opened an app there, until its window comes or they go on with another Mac.
+    @ObservationIgnored private var openedAt: ContinuousClock.Instant?
     @ObservationIgnored private var peer: PeerConnection?
     @ObservationIgnored private(set) var controllers: [UInt32: RemoteWindowController] = [:]
 
@@ -330,7 +332,12 @@ final class ClientModel {
         case .popups(let popups):
             for (id, controller) in controllers { controller.updatePopups(popups.filter { $0.parentID == id }) }
         case .windowOpened(let id):
-            if controllers[id] == nil, let window = windows.first(where: { $0.id == id }) { toggle(window) }
+            guard controllers[id] == nil, let window = windows.first(where: { $0.id == id }) else { break }
+            let isAwaited = openedAt.map { $0.duration(to: .now) < .seconds(40) } ?? false
+            guard isAwaited || !controllers(of: window.app).isEmpty else { break }
+            openedAt = nil
+            // Whoever is typing somewhere else, maybe for another Mac, mustn't lose the keyboard to it.
+            if isAwaited || hasFocusedWindow { float(window).show() } else { float(window).showInBackground(position: controllers.count - 1) }
         case .clicked(let id, let problem):
             view(for: id)?.clickAnswered(problem)
         case .unlockFailed(let problem):
@@ -519,7 +526,10 @@ final class ClientModel {
     /// Asks each time, since apps come and go. The last list stays visible meanwhile.
     func loadApps() { peer?.send(.requestApps) }
 
-    func open(_ app: InstalledApp) { peer?.send(.openApp(id: app.id)) }
+    func open(_ app: InstalledApp) {
+        openedAt = .now
+        peer?.send(.openApp(id: app.id))
+    }
 
     /// Quits the app on the remote Mac. Its windows here close when it's really gone: it may ask to save first.
     func quit(app: String) {
@@ -542,7 +552,10 @@ final class ClientModel {
     }
 
     /// A window of another Mac has the keyboard, and takes care of the menus.
-    func loseFocus() { focusedID = nil }
+    func loseFocus() {
+        focusedID = nil
+        openedAt = nil
+    }
 
     private func focused(_ id: UInt32) {
         focusedID = id

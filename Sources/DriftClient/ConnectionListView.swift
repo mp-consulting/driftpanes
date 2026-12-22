@@ -102,7 +102,7 @@ struct ConnectionDraft: Identifiable {
     var agentPort = ""
     var code = ""
     var quality = StreamQuality.standard
-    var hidesScreen = false
+    var hidesScreen = true
     /// What the editor doesn't show stays as it is.
     private var original: SavedConnection?
     var color = ConnectionColor.blue
@@ -121,7 +121,7 @@ struct ConnectionDraft: Identifiable {
         name = connection.name
         code = PairingCode(connection.code)?.formatted ?? connection.code
         quality = connection.quality ?? .standard
-        hidesScreen = connection.hidesScreen ?? false
+        hidesScreen = connection.hidesScreen ?? true
         original = connection
         color = connection.color ?? .blue
         switch connection.route {

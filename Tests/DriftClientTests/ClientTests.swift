@@ -340,8 +340,8 @@ struct ClientTests {
         let view = try #require(controller.view(for: 1))
         try await sendPicture(to: view)
         func asked(_ isOn: Bool) -> Int { agent.received.count { if case .curtain(isOn) = $0 { true } else { false } } }
-        #expect(!model.hidesScreen && asked(true) == 0)
-        model.hidesScreen = true
+        // Without having chosen anything.
+        #expect(model.hidesScreen)
         try await eventually { asked(true) == 1 }
         agent.peer?.send(.curtainEnded(.escape))
         try await eventually { view.waitingReason == .uncovered }
@@ -371,18 +371,35 @@ struct ClientTests {
         defer { finish() }
         let macs = Macs(store: model.store)
         macs.add(model)
-        let window = NSWindow(main: MainView(macs: macs))
+        let delegate = AppDelegate(macs: macs)
+        UserDefaults.standard.removeObject(forKey: AppDelegate.listSizeKey)
+        defer { UserDefaults.standard.removeObject(forKey: AppDelegate.listSizeKey) }
+        weak var shown: NSWindow?
+        let window = NSWindow(main: MainView(macs: macs) { isList in Task { if let shown { delegate.fit(shown, toList: isList) } } })
+        shown = window
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let delegate = AppDelegate(macs: macs)
         window.delegate = delegate
-        window.setContentSize(NSSize(width: 440, height: 520))
+        window.setContentSize(MainView.connectionsSize)
         let usable = try #require(NSScreen.main).visibleFrame
         window.setFrameOrigin(CGPoint(x: usable.maxX - 440, y: usable.minY))
         window.orderFrontRegardless()
+        func content() -> CGSize { window.contentRect(forFrameRect: window.frame).size }
+        try await eventually { window.contentLayoutRect.size == MainView.connectionsSize && !window.styleMask.contains(.resizable) }
         _ = try await connectAndFloat()
-        try await eventually { window.frame.width >= 680 }
-        try await eventually { window.frame.maxX <= usable.maxX + 1 }
+        try await eventually { content() == CGSize(width: 860, height: 640) && window.styleMask.contains(.resizable) }
+        #expect(usable.insetBy(dx: -1, dy: -1).contains(window.frame))
+        // The connections have one size, and the list gets its own back after them.
+        window.setContentSize(CGSize(width: 900, height: 600))
+        macs.isChoosing = true
+        try await eventually { window.contentLayoutRect.size == MainView.connectionsSize && !window.styleMask.contains(.resizable) }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(window.contentLayoutRect.size == MainView.connectionsSize)
+        macs.isChoosing = false
+        try await eventually { content() == CGSize(width: 900, height: 600) }
+        // Still so once SwiftUI has laid it out.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(content() == CGSize(width: 900, height: 600))
     }
 
     @Test func qualityIsSentAndKept() async throws {
@@ -595,36 +612,64 @@ struct ClientTests {
         #expect(!window.isVisible)
     }
 
-    @Test func fillsTheSpaceWhenTheRemoteScreenIsTooLow() async throws {
+    /// A remote window that fills a 49-inch screen, on one of an ordinary shape.
+    @Test func aWindowFromAWideScreenTakesTheShapeOfThisOne() async throws {
         let available = try #require(NSScreen.main).visibleFrame.size
         var sent: [CGSize] = []
-        // As wide as fits the remote screen, and as high as it gets there, but flatter than this screen.
-        var remote = RemoteWindow(id: 1, app: "Test", title: "", frame: CGRect(x: 0, y: 30, width: available.width * 1.3, height: available.height * 1.2))
-        let files = FileTransfers()
-        let controller = RemoteWindowController(remote, files: files, send: { if case .resize(_, let size) = $0 { sent.append(size) } }, onFocus: {}, onClose: {})
+        let wide = CGSize(width: 5120, height: 1410)
+        var remote = RemoteWindow(id: 1, app: "Test", title: "", frame: CGRect(origin: .zero, size: wide))
+        let controller = RemoteWindowController(remote, files: FileTransfers(), send: { if case .resize(_, let size) = $0 { sent.append(size) } }, onFocus: {}, onClose: {})
         defer { controller.close() }
-        controller.answerTime = .seconds(5)
-        controller.window.setFrame(CGRect(origin: .zero, size: available), display: false)
-        let deadline = ContinuousClock.now + .seconds(6)
-        func wait(_ count: Int) async throws {
-            while sent.count < count, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-            try #require(sent.count >= count)
+        controller.answerTime = .milliseconds(100)
+        let start = controller.window.frame.size
+        #expect(start.width <= available.width + 1 && abs(start.width / start.height - wide.width / wide.height) < 0.05)
+        func answer(_ size: CGSize) {
+            remote.frame.size = size
+            controller.update(remote)
         }
-        try await wait(1)
-        #expect(abs(sent[0].height - available.height * 1.3) < 2)
-        try await wait(2)
-        #expect(abs(sent[1].height - available.height * 1.2) < 2)
-        remote.frame.size = sent[1]
-        controller.update(remote)
-        #expect(abs(controller.window.frame.width - available.width) < 2 && abs(controller.window.frame.height - available.height) < 2)
+        func isFilled() -> Bool { abs(controller.window.frame.width - available.width) < 2 && abs(controller.window.frame.height - available.height) < 8 }
+        controller.window.setFrame(CGRect(origin: .zero, size: available), display: false)
+        try await eventually { !sent.isEmpty }
+        // Never more than it can have there.
+        #expect(sent == [available])
+        answer(available)
+        #expect(isFilled())
         // Much later it comes back from the Dock, a little lower than before.
-        try await Task.sleep(for: .seconds(5.2))
+        try await Task.sleep(for: .milliseconds(150))
         remote.isOnScreen = false
         controller.update(remote)
         remote.isOnScreen = true
-        remote.frame.size.height -= 5
+        answer(CGSize(width: available.width, height: available.height - 5))
+        #expect(isFilled())
+        // Maximized there again, it has to fit here.
+        answer(wide)
+        #expect(controller.window.frame.width <= available.width + 1)
+        // Zooming and going back asks for the size it had there, not for the small one here.
+        controller.zoom()
+        try await eventually { sent.count == 2 }
+        #expect(sent[1] == available)
+        answer(available)
+        controller.zoom()
+        try await eventually { sent.count == 3 }
+        #expect(abs(sent[2].width - wide.width) < 5 && abs(sent[2].height - wide.height) < 5)
+    }
+
+    /// Full screen on a wide display and back, for example. It was tiny here from then on.
+    @Test func aWindowThatOutgrewThisScreenGetsItsOldSizeBack() throws {
+        let available = try #require(NSScreen.main).visibleFrame.size
+        let small = CGSize(width: 900, height: 600)
+        var remote = RemoteWindow(id: 1, app: "Test", title: "", frame: CGRect(origin: .zero, size: small))
+        let controller = RemoteWindowController(remote, files: FileTransfers(), send: { _ in }, onFocus: {}, onClose: {})
+        defer { controller.close() }
+        #expect(controller.window.frame.size == small)
+        for size in [CGSize(width: 5120, height: 1410), CGSize(width: 2560, height: 1410)] {
+            remote.frame.size = size
+            controller.update(remote)
+            #expect(controller.window.frame.width <= available.width + 1 && controller.window.frame.height <= available.height + 1)
+        }
+        remote.frame.size = small
         controller.update(remote)
-        #expect(abs(controller.window.frame.width - available.width) < 2 && abs(controller.window.frame.height - available.height) < 8)
+        #expect(controller.window.frame.size == small)
     }
 
     @Test func zoomFillsTheScreenAndGoesBack() async throws {
@@ -669,6 +714,13 @@ struct ClientTests {
         agent.peer?.send(.windows([editor, second]))
         agent.peer?.send(.windowOpened(windowID: 2))
         try await eventually { model.floating == [1, 2] }
+        // Nobody asked for this one.
+        let uninvited = RemoteWindow(id: 3, app: "Other", title: "", frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        agent.peer?.send(.windows([editor, second, uninvited]))
+        agent.peer?.send(.windowOpened(windowID: 3))
+        try await eventually { model.windows.count == 3 }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(model.floating == [1, 2])
         agent.peer?.send(.windows([second]))
         try await eventually { model.floating == [2] }
     }
@@ -723,6 +775,19 @@ struct SeveralMacsTests {
         #expect(!first.isListVisible && second.isListVisible)
         second.disconnect()
         #expect(macs.shown === first && first.isListVisible && first.floating == [1])
+    }
+
+    /// Someone may be typing a password for the other one.
+    @Test func aNewWindowLeavesTheKeyboardToTheOtherMac() async throws {
+        defer { finish() }
+        let first = try await connect(one, "One"), second = try await connect(other, "Other")
+        second.controllers[1]?.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+        let old = try #require(first.windows.first)
+        one.peer?.send(.windows([old, RemoteWindow(id: 2, app: "Safari", title: "New", frame: old.frame)]))
+        one.peer?.send(.windowOpened(windowID: 2))
+        try await eventually { first.floating == [1, 2] }
+        #expect(second.hasFocusedWindow && !first.hasFocusedWindow)
+        #expect(!one.received.contains(.focus(windowID: 2)))
     }
 
     @Test func foldsAMacAwayAndRemembersIt() async throws {
@@ -988,6 +1053,19 @@ struct ConnectionListTests {
         try await eventually { model.errorMessage != nil }
         #expect(model.errorMessage?.contains("Connection refused") == true)
         #expect(model.phase == .disconnected)
+    }
+
+    /// Whoever listens there instead could ask for the password of the other Mac.
+    @Test func refusesAPortSomeoneElseTook() async throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { $0.cancel() }
+        listener.start(queue: .main)
+        defer { listener.cancel() }
+        try await eventually { listener.port.map { $0.rawValue > 0 } ?? false }
+        let port = try #require(listener.port?.rawValue)
+        #expect(SSHTunnel.listens(getpid(), on: port))
+        #expect(!SSHTunnel.listens(getpid(), on: port == .max ? port - 1 : port + 1))
+        #expect(!SSHTunnel.listens(getppid(), on: port))
     }
 
     /// Stands in for `ssh` with a script that forwards the port the way `-L` does.

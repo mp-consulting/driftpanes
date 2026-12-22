@@ -4,8 +4,15 @@ import SwiftUI
 struct MainView: View {
     @Bindable var macs: Macs
     var updater = Updater()
+    /// Called with whether the window list is shown now, or else the connections.
+    var onSwitch: @MainActor (Bool) -> Void = { _ in }
+
+    /// The connections never need more, so their window has one size. The window list has any size from its smallest one.
+    static let connectionsSize = CGSize(width: 440, height: 480), smallestList = CGSize(width: 680, height: 420)
 
     private var hasWindows: Bool { !macs.isChoosing && !macs.connected.isEmpty }
+
+    private var smallest: CGSize { hasWindows ? Self.smallestList : Self.connectionsSize }
 
     var body: some View {
         Group {
@@ -20,7 +27,8 @@ struct MainView: View {
                 ConnectingView(name: model.name) { model.disconnect() }
             }
         }
-        .frame(minWidth: hasWindows ? 680 : 440, maxWidth: .infinity, minHeight: 420, maxHeight: .infinity)
+        .frame(minWidth: smallest.width, maxWidth: hasWindows ? .infinity : smallest.width, minHeight: smallest.height, maxHeight: hasWindows ? .infinity : smallest.height)
+        .onChange(of: hasWindows, initial: true) { onSwitch(hasWindows) }
         .alert("Driftpanes", isPresented: Binding { macs.errorMessage != nil } set: { if !$0 { macs.errorMessage = nil } }) {
         } message: {
             Text(macs.errorMessage ?? "")

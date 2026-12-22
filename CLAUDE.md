@@ -39,6 +39,9 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
   frame and retries, because a window that stops changing sends no more.
 - **IDs belong to one Mac.** Window, drag and transfer IDs and app names repeat on another one: never use them across `ClientModel`s
   (`DockIcons.Key`, `RemoteView.performDragOperation`). An agent serves one client at a time.
+- **One Mac never takes the keyboard from another.** A window the agent opens by itself stays behind unless the user asked for the app or is already
+  using that Mac (`ClientModel`, `windowOpened`): they may be typing a password.
+- **Trust a local port only if our own `ssh` listens there** (`SSHTunnel.listens`). Screen Sharing sends a password through it.
 - **Input stays in order.** `AgentServer.serve` handles one message at a time. Don't start a task per message.
 - Tests never post input, touch the real clipboard or write to Application Support: pass a `SecretFile` directory and a
   unique pasteboard. Client tests talk to `FakeAgent`.
@@ -99,7 +102,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 - An edge drag loses its first few points, and apps under load lose more. `RemoteControl.dragEdge` starts inwards, then looks
   and corrects before letting go. Edges behind the Dock can't be grabbed.
 - A window manager's size may not be possible for the remote app. `RemoteWindowController` then scales the picture into the
-  space given, instead of growing over the Dock.
+  space given, instead of growing over the Dock. It asks for exactly the local size, never for a scaled-up one: the remote screen may be
+  a wide one that has far less height to give.
 - ScreenCaptureKit's sound is silent in a session off the physical screen, and an `including:` filter costs the window
   buttons. Core Audio process taps work there without another permission. Browsers play through helper processes, matched
   with `responsibility_get_pid_responsible_for_pid`.

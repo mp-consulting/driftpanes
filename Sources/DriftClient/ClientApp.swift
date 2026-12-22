@@ -57,11 +57,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     private var launcherClosedAt = ContinuousClock.now - .seconds(1)
     private var launcherAnchor: NSWindow?
     private lazy var window: NSWindow = {
-        let window = NSWindow(main: MainView(macs: macs, updater: updater))
+        let window = NSWindow(main: MainView(macs: macs, updater: updater) { [weak self] isList in
+            // Not while SwiftUI is still laying out, and `window` isn't there yet the first time.
+            Task { if let self { self.fit(self.window, toList: isList) } }
+        })
         window.isReleasedWhenClosed = false
-        window.setContentSize(NSSize(width: 420, height: 520))
+        window.setContentSize(MainView.connectionsSize)
         window.center()
         window.setFrameAutosaveName("Main")
+        // Keeps the place, but the size may be the window list's.
+        fit(window, toList: false)
         window.delegate = self
         return window
     }()
@@ -141,11 +146,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         macs.isListVisible = window.occlusionState.contains(.visible)
     }
 
-    /// The window list needs more width than the connections, and the window grows to the right, off the screen if need be.
+    static let listSizeKey = "windowListSize"
+    private var isListShown = false
+
+    /// The connections have one size, the window list the one it had last. The top left corner stays, unless that leads off the screen.
+    func fit(_ window: NSWindow, toList isList: Bool) {
+        isListShown = false
+        defer { isListShown = isList }
+        if isList { window.styleMask.insert(.resizable) } else { window.styleMask.remove(.resizable) }
+        let saved = UserDefaults.standard.string(forKey: Self.listSizeKey).map(NSSizeFromString) ?? CGSize(width: 860, height: 640)
+        // The content goes on under the title bar, which SwiftUI adds to the height.
+        let titleBar = window.frame.height - window.contentLayoutRect.height, smallest = MainView.smallestList
+        let content = isList ? CGSize(width: max(saved.width, smallest.width), height: max(saved.height, smallest.height + titleBar))
+            : CGSize(width: MainView.connectionsSize.width, height: MainView.connectionsSize.height + titleBar)
+        var frame = window.frameRect(forContentRect: CGRect(origin: .zero, size: content))
+        let usable = (window.screen ?? .main)?.visibleFrame ?? frame
+        frame.size = CGSize(width: min(frame.width, usable.width), height: min(frame.height, usable.height))
+        frame.origin.x = max(usable.minX, min(window.frame.minX, usable.maxX - frame.width))
+        frame.origin.y = min(max(usable.minY, window.frame.maxY - frame.height), usable.maxY - frame.height)
+        window.setFrame(frame, display: true)
+    }
+
     func windowDidResize(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow, !window.inLiveResize, window.frame.width <= window.minSize.width + 1,
-              let usable = window.screen?.visibleFrame, window.frame.maxX > usable.maxX else { return }
-        window.setFrameOrigin(CGPoint(x: max(usable.minX, usable.maxX - window.frame.width), y: window.frame.minY))
+        // SwiftUI may shrink the window for the connections before `fit` hears of it.
+        guard isListShown, let window = notification.object as? NSWindow, window.contentRect(forFrameRect: window.frame).width >= MainView.smallestList.width else { return }
+        UserDefaults.standard.set(NSStringFromSize(window.contentRect(forFrameRect: window.frame).size), forKey: Self.listSizeKey)
     }
 
     @objc private func showWindowList() { window.makeKeyAndOrderFront(nil) }

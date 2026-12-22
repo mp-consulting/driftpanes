@@ -20,7 +20,7 @@ struct SavedConnection: Codable, Identifiable, Equatable {
     var code: String
     /// `nil` in lists saved before there was a choice.
     var quality: StreamQuality?
-    /// Black on the other Mac's own displays while connected.
+    /// Black on the other Mac's own displays while connected. `nil` until the user chooses: then it is.
     var hidesScreen: Bool?
     var hearsApps: Bool?
     /// Its apps are folded away in the window list.

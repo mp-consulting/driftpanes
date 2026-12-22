@@ -52,7 +52,14 @@ final class SSHTunnel {
         // Over a phone's hotspot it can take half a minute.
         for _ in 0..<450 {
             guard process.isRunning else { throw Self.failure(String(decoding: errors.fileHandleForReading.availableData, as: UTF8.self)) }
-            if Self.accepts(localPort) { return localPort }
+            if Self.accepts(localPort) {
+                // Another user of this Mac could wait there for the password meant for the other one.
+                guard Self.listens(process.processIdentifier, on: localPort) else {
+                    close()
+                    throw Failure(errorDescription: "Another program took the local port meant for SSH. Try again.")
+                }
+                return localPort
+            }
             do { try await Task.sleep(for: .milliseconds(100)) } catch {
                 close()
                 throw error
@@ -93,6 +100,22 @@ final class SSHTunnel {
 
     private static func accepts(_ port: UInt16) -> Bool {
         (try? withLoopbackSocket(port: port) { connect($0, $1, $2) == 0 }) ?? false
+    }
+
+    /// Whether it's this process that answers there.
+    static func listens(_ process: pid_t, on port: UInt16) -> Bool {
+        let size = proc_pidinfo(process, PROC_PIDLISTFDS, 0, nil, 0)
+        guard size > 0 else { return false }
+        var files = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / MemoryLayout<proc_fdinfo>.stride)
+        let filled = proc_pidinfo(process, PROC_PIDLISTFDS, 0, &files, size)
+        return files.prefix(max(0, Int(filled) / MemoryLayout<proc_fdinfo>.stride)).contains { file in
+            guard file.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) else { return false }
+            var info = socket_fdinfo()
+            let length = Int32(MemoryLayout<socket_fdinfo>.size)
+            guard proc_pidfdinfo(process, file.proc_fd, PROC_PIDFDSOCKETINFO, &info, length) == length, info.psi.soi_kind == SOCKINFO_TCP else { return false }
+            let connection = info.psi.soi_proto.pri_tcp
+            return connection.tcpsi_state == TSI_S_LISTEN && UInt16(bigEndian: UInt16(truncatingIfNeeded: connection.tcpsi_ini.insi_lport)) == port
+        }
     }
 
     private static func withLoopbackSocket<T>(port: UInt16, _ body: (Int32, UnsafeMutablePointer<sockaddr>, socklen_t) throws -> T) throws -> T {

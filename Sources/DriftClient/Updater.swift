@@ -416,7 +416,7 @@ struct UpdateBanner: View {
         case .idle, .checking, .upToDate: EmptyView()
         case .available(let release):
             banner("Driftpanes \(release.version) is available",
-                   detail: updater.installBlocker ?? (updater.needsAdministrator ? "Asks for an administrator's password, then reopens and disconnects." : "Reopens the app and disconnects.")) {
+                   detail: updater.installBlocker ?? (updater.needsAdministrator ? "Reopens and disconnects. Needs an admin password." : "Reopens the app and disconnects.")) {
                 Link("Release Notes", destination: release.pageURL)
                 if updater.installBlocker == nil { Button("Update") { Task { await updater.install(release) } }.buttonStyle(.borderedProminent) }
             }

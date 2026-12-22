@@ -11,6 +11,9 @@ final class Session {
     private let control = RemoteControl()
     private let clipboard = Clipboard()
     private var loop: Task<Void, Never>?
+    private var thumbnailLoop: Task<Void, Never>?
+    private var sentThumbnails: [CGWindowID: Data] = [:]
+    private var sentIcons: Set<String> = []
     /// Keeps the remote Mac awake, so it doesn't lock halfway through.
     private let activity = ProcessInfo.processInfo.beginActivity(
         options: [.userInitiated, .idleDisplaySleepDisabled], reason: "Driftpane client connected")
@@ -49,6 +52,7 @@ final class Session {
 
     func end() {
         loop?.cancel()
+        thumbnailLoop?.cancel()
         streams.values.forEach { $0.stop() }
         streams = [:]
         control.releaseAll()
@@ -59,6 +63,7 @@ final class Session {
 
     func handle(_ message: Message) async {
         switch message {
+        case .watchThumbnails(let isWatching): watchThumbnails(isWatching)
         case .startStream(let id): await startStream(id, isPopup: false)
         case .stopStream(let id): streams.removeValue(forKey: id)?.stop()
         case .requestKeyframe(let id): streams[id]?.requestKeyframe()
@@ -79,7 +84,7 @@ final class Session {
                 sentWindows = nil
                 await refresh()
             }
-        case .status, .windows, .streamFailed, .videoFormat, .cornerRadius, .popups, .windowOpened, .windowDragStarted, .menu:
+        case .status, .windows, .appIcon, .thumbnail, .streamFailed, .videoFormat, .cornerRadius, .popups, .windowOpened, .windowDragStarted, .menu:
             break
         }
     }
@@ -162,11 +167,47 @@ final class Session {
         let oldSizes = Dictionary((sentWindows ?? []).map { ($0.id, $0.frame.size) }, uniquingKeysWith: { first, _ in first })
         sentWindows = windows
         peer.send(.windows(windows))
+        sendIcons()
 
         for window in windows {
             if oldSizes[window.id] != window.frame.size { await resizeStream(window.id, to: window.frame.size) }
         }
         for id in floating where catalog.all[id] == nil { streams.removeValue(forKey: id)?.stop() }
+    }
+
+    // MARK: Icons and thumbnails
+
+    private func sendIcons() {
+        for window in catalog.listed where !sentIcons.contains(window.app) {
+            guard let pid = catalog.all[window.id]?.owningApplication?.processID, let icon = Thumbnail.icon(pid: pid) else { continue }
+            sentIcons.insert(window.app)
+            peer.send(.appIcon(app: window.app, png: icon))
+        }
+    }
+
+    private func watchThumbnails(_ isWatching: Bool) {
+        thumbnailLoop?.cancel()
+        thumbnailLoop = nil
+        guard isWatching else { return }
+        thumbnailLoop = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.sendThumbnails()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private func sendThumbnails() async {
+        sentThumbnails = sentThumbnails.filter { catalog.all[$0.key] != nil }
+        // A minimized window keeps its last picture.
+        for window in catalog.listed where window.isOnScreen {
+            // The floating windows' video matters more.
+            guard !Task.isCancelled, peer.unsentBytes < 64 * 1024 else { return }
+            guard let source = catalog.all[window.id], let picture = await Thumbnail.capture(source),
+                  !Task.isCancelled, sentThumbnails[window.id] != picture else { continue }
+            sentThumbnails[window.id] = picture
+            peer.send(.thumbnail(windowID: window.id, jpeg: picture))
+        }
     }
 
     // MARK: Pop-ups

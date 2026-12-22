@@ -12,7 +12,10 @@ final class RemoteControl {
     }
 
     private(set) var focusedID: CGWindowID?
-    private let source = CGEventSource(stateID: .hidSystemState)
+    /// Events go into this login session, not in at the hardware level: that belongs to whoever is on the
+    /// physical screen, who may be another user when this session is in the background.
+    private static let tap = CGEventTapLocation.cgSessionEventTap
+    private let source = CGEventSource(stateID: .combinedSessionState)
     private var mapper = PointerMapper()
     private var drag: TitleBarDrag?
     /// Key pressed on the client -> key pressed here. They differ when the layouts do.
@@ -61,7 +64,7 @@ final class RemoteControl {
                                   wheel2: Int32(input.deltaX.rounded().clamped(to: -10_000...10_000)), wheel3: 0) else { return }
         event.location = PointerMapper.point(input.position, in: frame)
         event.flags = CGEventFlags(rawValue: input.modifiers)
-        event.post(tap: .cghidEventTap)
+        event.post(tap: Self.tap)
     }
 
     // MARK: Keyboard
@@ -142,7 +145,7 @@ final class RemoteControl {
               let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button) else { return }
         event.setIntegerValueField(.mouseEventClickState, value: Int64(clickCount))
         event.flags = CGEventFlags(rawValue: modifiers)
-        event.post(tap: .cghidEventTap)
+        event.post(tap: Self.tap)
         lastPoint = point
     }
 
@@ -157,7 +160,7 @@ final class RemoteControl {
             if chunk.count == 20, UTF16.isLeadSurrogate(chunk[19]) { chunk.removeLast() }
             if !chunk.isEmpty { event.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk) }
             rest.removeFirst(chunk.count)
-            event.post(tap: .cghidEventTap)
+            event.post(tap: Self.tap)
         } while !rest.isEmpty
     }
 }

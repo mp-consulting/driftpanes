@@ -10,7 +10,8 @@ struct SavedConnection: Codable, Identifiable, Equatable {
         case address(host: String, port: UInt16)
         /// `destination` is anything `ssh` accepts: a host, `user@host` or an alias from `~/.ssh/config`.
         /// Without a port, the SSH config decides.
-        case ssh(destination: String, port: UInt16?)
+        /// `agentPort` is where the agent listens on that Mac, if not on the default port.
+        case ssh(destination: String, port: UInt16?, agentPort: UInt16? = nil)
     }
 
     var id = UUID()
@@ -21,8 +22,9 @@ struct SavedConnection: Codable, Identifiable, Equatable {
     var summary: String {
         switch route {
         case .network: "Local network"
-        case .address(let host, let port): port == Service.port.rawValue ? host : "\(host), port \(port)"
-        case .ssh(let destination, let port): "SSH: \(destination)" + (port.map { ", port \($0)" } ?? "")
+        case .address(let host, let port): port == Service.defaultPort ? host : "\(host), port \(port)"
+        case .ssh(let destination, let port, let agentPort):
+            "SSH: \(destination)" + (port.map { ", port \($0)" } ?? "") + (agentPort.map { ", agent port \($0)" } ?? "")
         }
     }
 

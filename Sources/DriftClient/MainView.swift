@@ -39,21 +39,34 @@ private struct WindowListView: View {
                     Label("Allow Screen Recording in the agent's menu on \(name), then reopen the agent.", systemImage: "exclamationmark.triangle")
                 }
                 if !status.canControl {
-                    Label("Allow Accessibility in the agent's menu on \(name) to use mouse and keyboard.", systemImage: "exclamationmark.triangle")
+                    Label("Give the agent full Accessibility access from its menu on \(name) to use mouse and keyboard.", systemImage: "exclamationmark.triangle")
                 }
             }
             ForEach(groups, id: \.app) { group in
                 Section {
                     ForEach(group.windows) { window in
-                        Toggle(window.title.isEmpty ? "Untitled" : window.title, isOn: Binding {
+                        Toggle(isOn: Binding {
                             model.floating.contains(window.id)
                         } set: { _ in
                             model.toggle(window)
-                        })
+                        }) {
+                            HStack(spacing: 12) {
+                                WindowThumbnail(picture: model.thumbnails[window.id])
+                                Text(window.title.isEmpty ? "Untitled" : window.title).lineLimit(2)
+                                Spacer(minLength: 0)
+                            }
+                            .contentShape(.rect)
+                        }
                         .listRowSeparator(.hidden)
                     }
                 } header: {
-                    Text(group.app).listRowSeparator(.hidden)
+                    HStack(spacing: 6) {
+                        if let icon = model.icons[group.app] {
+                            Image(nsImage: icon).resizable().frame(width: 20, height: 20).accessibilityHidden(true)
+                        }
+                        Text(group.app)
+                    }
+                    .listRowSeparator(.hidden)
                 }
             }
         }
@@ -66,5 +79,28 @@ private struct WindowListView: View {
             .padding()
             .background(.bar)
         }
+    }
+}
+
+/// The window as it looks right now. Decorative: the title next to it names the window.
+private struct WindowThumbnail: View {
+    let picture: NSImage?
+
+    var body: some View {
+        ZStack {
+            if let picture {
+                Image(nsImage: picture)
+                    .resizable()
+                    .scaledToFit()
+                    .clipShape(.rect(cornerRadius: 5))
+                    .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(.primary.opacity(0.15)) }
+                    .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
+            } else {
+                RoundedRectangle(cornerRadius: 5).fill(.quaternary)
+            }
+        }
+        // One size for all, so titles line up and nothing moves when pictures arrive.
+        .frame(width: 112, height: 70)
+        .accessibilityHidden(true)
     }
 }

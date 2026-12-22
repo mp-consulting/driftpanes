@@ -58,6 +58,38 @@ struct Screenshots {
         try await capture(MainView(model: model), title: "Driftpane", size: NSSize(width: 420, height: 460), name: "connections")
     }
 
+    private func picture(_ width: Int, _ height: Int, _ draw: (NSRect) -> Void) throws -> Data {
+        let picture = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: picture)
+        draw(NSRect(x: 0, y: 0, width: width, height: height))
+        return try #require(picture.representation(using: .png, properties: [:]))
+    }
+
+    /// A made-up window: title bar, buttons and lines of text.
+    private func sampleWindow(_ window: RemoteWindow) throws -> Data {
+        let isDark = ["Terminal", "Xcode"].contains(window.app)
+        return try picture(256, 160) { bounds in
+            (isDark ? NSColor(white: 0.13, alpha: 1) : .white).setFill()
+            bounds.fill()
+            NSColor(white: isDark ? 0.22 : 0.92, alpha: 1).setFill()
+            NSRect(x: 0, y: 136, width: 256, height: 24).fill()
+            for (index, color) in [NSColor.systemRed, .systemYellow, .systemGreen].enumerated() {
+                color.setFill()
+                NSBezierPath(ovalIn: NSRect(x: 9 + index * 15, y: 143, width: 10, height: 10)).fill()
+            }
+            let accents: [NSColor] = isDark ? [.systemTeal, .systemPink, .systemGray] : [.systemGray, .systemBlue, .systemGray]
+            for line in 0..<9 {
+                accents[(line + Int(window.id)) % 3].withAlphaComponent(0.55).setFill()
+                let width = 60 + (line * 47 + Int(window.id) * 61) % 150
+                NSBezierPath(roundedRect: NSRect(x: 16, y: 120 - line * 13, width: width, height: 5), xRadius: 2, yRadius: 2).fill()
+            }
+        }
+    }
+
     @Test func windows() async throws {
         let agent = FakeAgent()
         defer { agent.stop() }
@@ -72,10 +104,16 @@ struct Screenshots {
         }
         agent.peer?.send(.status(AgentStatus(name: "Studio Mac", canCapture: true, canControl: true)))
         agent.peer?.send(.windows(windows))
-        try await eventually { model.windows.count == windows.count }
+        for (app, path) in [("Notes", "/System/Applications/Notes.app"), ("Safari", "/Applications/Safari.app"),
+                            ("Terminal", "/System/Applications/Utilities/Terminal.app"), ("Xcode", "/Applications/Xcode.app")] {
+            let icon = NSWorkspace.shared.icon(forFile: URL(filePath: path).resolvingSymlinksInPath().path)
+            agent.peer?.send(.appIcon(app: app, png: try picture(64, 64) { icon.draw(in: $0) }))
+        }
+        for window in windows { agent.peer?.send(.thumbnail(windowID: window.id, jpeg: try sampleWindow(window))) }
+        try await eventually { model.windows.count == windows.count && model.thumbnails.count == windows.count && model.icons.count == 4 }
         for window in [windows[1], windows[4]] { model.toggle(window) }
         for controller in model.controllers.values { controller.window.orderOut(nil) }
-        try await capture(MainView(model: model), title: "Driftpane", size: NSSize(width: 420, height: 460), name: "windows")
+        try await capture(MainView(model: model), title: "Driftpane", size: NSSize(width: 420, height: 640), name: "windows")
         model.disconnect()
     }
 

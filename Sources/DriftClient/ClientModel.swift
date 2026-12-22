@@ -14,6 +14,13 @@ final class ClientModel {
     private(set) var status: AgentStatus?
     private(set) var windows: [RemoteWindow] = []
     private(set) var floating: Set<UInt32> = []
+    /// By app name.
+    private(set) var icons: [String: NSImage] = [:]
+    private(set) var thumbnails: [UInt32: NSImage] = [:]
+    /// Thumbnails are only sent while the window list can be seen.
+    @ObservationIgnored var isListVisible = false {
+        didSet { if isListVisible != oldValue { peer?.send(.watchThumbnails(isListVisible)) } }
+    }
     var errorMessage: String?
 
     @ObservationIgnored var menus: MenuMirror? { didSet { connectMenus() } }
@@ -70,17 +77,17 @@ final class ClientModel {
                     endpoint: .service(name: service, type: Service.bonjourType, domain: "local.", interface: nil))
         case .address(let host, let port):
             connect(name: connection.name, code: connection.code,
-                    endpoint: .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? Service.port))
-        case .ssh(let destination, let port):
-            connectThroughSSH(connection, destination: destination, port: port)
+                    endpoint: .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? .any))
+        case .ssh(let destination, let port, let agentPort):
+            connectThroughSSH(connection, destination: destination, port: port, agentPort: agentPort ?? Service.defaultPort)
         }
     }
 
-    private func connectThroughSSH(_ connection: SavedConnection, destination: String, port: UInt16?) {
+    private func connectThroughSSH(_ connection: SavedConnection, destination: String, port: UInt16?, agentPort: UInt16) {
         disconnect()
         errorMessage = nil
         do {
-            let tunnel = try SSHTunnel(destination: destination, port: port, executable: sshExecutable)
+            let tunnel = try SSHTunnel(destination: destination, port: port, agentPort: agentPort, executable: sshExecutable)
             self.tunnel = tunnel
             phase = .connecting(connection.name)
             Task {
@@ -137,6 +144,8 @@ final class ClientModel {
         menus?.restoreLocalMenus()
         floating = []
         windows = []
+        icons = [:]
+        thumbnails = [:]
         status = nil
         phase = .disconnected
     }
@@ -162,6 +171,7 @@ final class ClientModel {
             switch event {
             case .ready:
                 phase = .connected(name)
+                if isListVisible { peer.send(.watchThumbnails(true)) }
             case .packet(.video(let frame)):
                 view(for: frame.windowID)?.show(frame)
             case .packet(.message(let message)):
@@ -182,10 +192,15 @@ final class ClientModel {
             self.status = status
         case .windows(let windows):
             self.windows = windows
+            thumbnails = thumbnails.filter { id, _ in windows.contains { $0.id == id } }
             let byID = Dictionary(windows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             for (id, controller) in controllers {
                 if let window = byID[id] { controller.update(window) } else { controller.close() }
             }
+        case .appIcon(let app, let png):
+            icons[app] = NSImage(data: png)
+        case .thumbnail(let id, let jpeg):
+            if windows.contains(where: { $0.id == id }) { thumbnails[id] = NSImage(data: jpeg) }
         case .videoFormat(let id, let sets):
             view(for: id)?.setParameterSets(sets)
         case .cornerRadius(let id, let radius):
@@ -203,7 +218,7 @@ final class ClientModel {
             errorMessage = "The remote window stopped: \(reason)"
         case .clipboard(let content):
             clipboard.write(content)
-        case .startStream, .stopStream, .requestKeyframe, .focus, .resize, .mouse, .scroll, .key, .releaseAllInput,
+        case .watchThumbnails, .startStream, .stopStream, .requestKeyframe, .focus, .resize, .mouse, .scroll, .key, .releaseAllInput,
              .requestMenu, .performMenuItem:
             break
         }

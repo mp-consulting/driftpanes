@@ -47,6 +47,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func windowDidBecomeKey(_ notification: Notification) { model.unfocus() }
 
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        model.isListVisible = window.occlusionState.contains(.visible)
+    }
+
     @objc private func showWindowList() { window.makeKeyAndOrderFront(nil) }
     @objc private func stopMirroring() { model.stopMirroringFocused() }
 

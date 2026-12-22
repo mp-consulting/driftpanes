@@ -18,7 +18,7 @@ its own window on your desktop, with its menus in your menu bar.
 <table>
   <tr>
     <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/connections-dark.png"><img src="docs/screenshots/connections.png" width="400" alt="The connection list: Studio Mac on the local network, Build Server over SSH, Lab Mac mini by address, and one Mac found on the network"></picture></td>
-    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/windows-dark.png"><img src="docs/screenshots/windows.png" width="400" alt="The window list of a connected Mac, grouped by app, with two windows ticked to float"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/windows-dark.png"><img src="docs/screenshots/windows.png" width="400" alt="The window list of a connected Mac, grouped by app with icons and live pictures, with two windows ticked to float"></picture></td>
   </tr>
 </table>
 
@@ -26,6 +26,7 @@ its own window on your desktop, with its menus in your menu bar.
 
 - **One local window per remote window.** Move, resize, minimize and layer it like any other. There is no extra title
   bar: you drag the window by its own, and it isn't confined to the remote screen.
+- **Pick by sight.** The window list shows each app's icon and a live picture of every window.
 - **Menus, dropdowns, sheets and alerts** open attached to their window. New windows of an app that is already floating
   float too.
 - **Remote menus in your menu bar.** The focused app's menus are rebuilt as native menus.
@@ -42,7 +43,8 @@ Both Macs need macOS 14 or later.
 
 1. Run `scripts/bundle.sh`. The apps land in `~/Library/Caches/Driftpane/dist/`.
 2. Copy `Driftpane Agent.zip` to the Mac you want to see windows from, unzip it and open the app.
-3. From its menu bar icon, allow **Screen Recording** and **Accessibility**, then quit and reopen it.
+3. From its menu bar icon, allow **Screen Recording** and **Accessibility**, then quit and reopen it. Give it
+   full Accessibility access: access to selected apps only isn't enough for clicks and typing.
 4. Open `Driftpane.app` on your own Mac, add the other Mac with the pairing code from the agent's menu, and connect.
 5. Tick a window.
 
@@ -52,7 +54,7 @@ Both Macs need macOS 14 or later.
 |---|---|---|
 | Local network | A Mac on the same network, found by itself | Pairing code |
 | Address | A fixed address, or a VPN such as Tailscale | IP or host name, port if not 47800 |
-| SSH | A Mac you can already reach with `ssh` | `user@host` or an alias from `~/.ssh/config` |
+| SSH | A Mac you can already reach with `ssh` | `user@host` or an alias from `~/.ssh/config`, agent port if not 47800 |
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/editor-dark.png"><img src="docs/screenshots/editor.png" width="440" alt="Editing an SSH connection"></picture>
 
@@ -63,7 +65,7 @@ password, and you need to have connected to the host once in Terminal to accept 
 
 - The pairing code is a 100-bit secret used as the TLS pre-shared key. **Anyone who has it can see and control the Mac
   running the agent.** "New Pairing Code" in the agent's menu revokes it and disconnects whoever is using it.
-- The agent listens on TCP port 47800 on all interfaces. Don't forward that port to the internet: use SSH or a VPN.
+- The agent listens on TCP port 47800 on all interfaces; its menu changes the port. Don't forward that port to the internet: use SSH or a VPN.
 - Codes are stored in `~/Library/Application Support/Driftpane/`, in files only your account can read.
 - Input only reaches windows you have floated, and their pop-ups.
 

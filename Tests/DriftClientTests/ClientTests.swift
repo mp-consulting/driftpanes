@@ -150,6 +150,27 @@ struct ClientTests {
         }
     }
 
+    @Test func iconsAndThumbnailsArriveOnlyWhileTheListIsVisible() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        #expect(!agent.received.contains(.watchThumbnails(true)))
+        model.isListVisible = true
+        try await eventually { agent.received.contains(.watchThumbnails(true)) }
+
+        let picture = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
+                                                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)?
+            .representation(using: .png, properties: [:]))
+        agent.peer?.send(.appIcon(app: "Editor", png: picture))
+        agent.peer?.send(.thumbnail(windowID: 1, jpeg: picture))
+        agent.peer?.send(.thumbnail(windowID: 77, jpeg: picture))
+        try await eventually { model.icons["Editor"] != nil && model.thumbnails[1] != nil }
+        agent.peer?.send(.windows([]))
+        try await eventually { model.thumbnails.isEmpty }
+
+        model.isListVisible = false
+        try await eventually { agent.received.contains(.watchThumbnails(false)) }
+    }
+
     @Test func newWindowsOfTheSameAppFloatAndClosedOnesGo() async throws {
         defer { finish() }
         _ = try await connectAndFloat()
@@ -182,6 +203,90 @@ struct ConnectionListTests {
         let arguments = try SSHTunnel.arguments(destination: "me@office", port: 2222, localPort: 5000)
         #expect(arguments.suffix(6) == ["-p", "2222", "-L", "127.0.0.1:5000:127.0.0.1:47800", "--", "me@office"])
         #expect(try !SSHTunnel.arguments(destination: "office", port: nil, localPort: 5000).contains("-p"))
+        #expect(try SSHTunnel.arguments(destination: "office", port: nil, agentPort: 50000, localPort: 5000).contains("127.0.0.1:5000:127.0.0.1:50000"))
+    }
+
+    @Test func editorKeepsTheAgentPort() throws {
+        var draft = ConnectionDraft()
+        draft.kind = .ssh
+        draft.host = "office"
+        draft.code = PairingCode.random().value
+        #expect(draft.connection?.route == .ssh(destination: "office", port: nil, agentPort: nil))
+        draft.agentPort = "50000"
+        let connection = try #require(draft.connection)
+        #expect(connection.route == .ssh(destination: "office", port: nil, agentPort: 50000))
+        #expect(ConnectionDraft(connection).connection == connection)
+        draft.agentPort = "80"
+        #expect(draft.connection == nil)
+    }
+
+    /// Lists saved before the agent port existed must keep loading.
+    @Test func readsConnectionsWithoutAnAgentPort() throws {
+        let old = #"{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","name":"A","code":"B","route":{"ssh":{"destination":"office"}}}"#
+        let connection = try JSONDecoder().decode(SavedConnection.self, from: Data(old.utf8))
+        #expect(connection.route == .ssh(destination: "office", port: nil, agentPort: nil))
+    }
+
+    /// Forwards in the user's config that can't be set up must not end the tunnel.
+    @Test func sshToleratesOtherForwardsFailing() throws {
+        #expect(try SSHTunnel.arguments(destination: "office", port: nil, localPort: 5000).contains("ExitOnForwardFailure=no"))
+    }
+
+    /// Opt-in: connects to a saved connection by name and reports what the agent allows. Prints no window titles.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DRIFTPANE_CONNECT"] != nil))
+    func connectsToARealAgent() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let name = try #require(environment["DRIFTPANE_CONNECT"])
+        let model = ClientModel(clipboard: Clipboard(pasteboard: .withUniqueName()))
+        var connection = try #require(model.connections.first { $0.name == name })
+        if case .ssh(let destination, let port, _) = connection.route, let agentPort = environment["DRIFTPANE_AGENT_PORT"].flatMap({ UInt16($0) }) {
+            connection.route = .ssh(destination: destination, port: port, agentPort: agentPort)
+        }
+        model.isListVisible = true
+        model.connect(to: connection)
+        for _ in 0..<300 where model.status == nil && model.errorMessage == nil { try await Task.sleep(for: .milliseconds(100)) }
+        try await Task.sleep(for: .seconds(5))
+        print("LIVE phase=\(model.phase) status=\(String(describing: model.status)) windows=\(model.windows.count) (on screen \(model.windows.count { $0.isOnScreen })) thumbnails=\(model.thumbnails.count) icons=\(model.icons.count) error=\(model.errorMessage ?? "none")")
+        #expect(model.phase == .connected(name))
+        model.disconnect()
+    }
+
+    /// Opt-in: clicks into the window whose title contains DRIFTPANE_TYPE_INTO, types a line and saves with Command-S.
+    /// Point it at a scratch document only.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DRIFTPANE_TYPE_INTO"] != nil))
+    func typesIntoARealWindow() async throws {
+        _ = NSApplication.shared
+        let environment = ProcessInfo.processInfo.environment
+        let title = try #require(environment["DRIFTPANE_TYPE_INTO"])
+        var connection = try #require(ClientModel().connections.first { $0.name == environment["DRIFTPANE_CONNECT"] })
+        if case .ssh(let destination, let port, _) = connection.route {
+            connection.route = .ssh(destination: destination, port: port, agentPort: environment["DRIFTPANE_AGENT_PORT"].flatMap { UInt16($0) })
+        }
+        let model = ClientModel(clipboard: Clipboard(pasteboard: .withUniqueName()))
+        defer { model.disconnect() }
+        model.connect(to: connection)
+        for _ in 0..<200 where !model.windows.contains(where: { $0.title.contains(title) }) { try await Task.sleep(for: .milliseconds(100)) }
+        print("LIVE status=\(String(describing: model.status)) windows=\(model.windows.count) error=\(model.errorMessage ?? "none")")
+        let target = try #require(model.windows.first { $0.title.contains(title) })
+        model.toggle(target)
+        let controller = try #require(model.controllers[target.id])
+        let view = try #require(controller.view(for: target.id))
+        try await Task.sleep(for: .seconds(2))
+        let window = controller.window
+        window.makeFirstResponder(view)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(
+                with: type, location: CGPoint(x: window.frame.width / 2, y: window.frame.height / 3), modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            if type == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        view.insertText("Typed from the other Mac: é 👍", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await Task.sleep(for: .milliseconds(500))
+        let save = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0,
+                                                 context: nil, characters: "s", charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1))
+        #expect(view.performKeyEquivalent(with: save))
+        try await Task.sleep(for: .seconds(2))
     }
 
     @Test(arguments: ["-oProxyCommand=touch /tmp/x", "", "host extra"])

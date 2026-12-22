@@ -8,6 +8,11 @@ struct RulesTests {
         #expect(WindowRules.isPopupLayer(layer) == isPopup)
     }
 
+    @Test(arguments: [("", 47800), (" 50000 ", 50000), ("80", nil), ("70000", nil), ("abc", nil)] as [(String, UInt16?)])
+    func listeningPorts(text: String, port: UInt16?) {
+        #expect(Service.listeningPort(from: text) == port)
+    }
+
     @Test func movingIsNotResizing() {
         let start = CGRect(x: 10, y: 10, width: 300, height: 200)
         #expect(WindowRules.isMoved(from: start, to: start.offsetBy(dx: 0, dy: 3)))

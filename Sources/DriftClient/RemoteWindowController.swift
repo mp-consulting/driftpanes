@@ -14,6 +14,8 @@ private final class FloatingWindow: NSWindow {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
+        // Said explicitly, or clicks could fall through a window macOS considers see-through.
+        ignoresMouseEvents = false
         animationBehavior = isPopup ? .none : .default
     }
 

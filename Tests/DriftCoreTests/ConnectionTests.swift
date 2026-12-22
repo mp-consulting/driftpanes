@@ -6,12 +6,15 @@ import Testing
 @Suite(.timeLimit(.minutes(1)))
 struct ConnectionTests {
     /// Runs a loopback agent that sends `reply` once the handshake succeeds.
-    private func listen(code: PairingCode, reply: Message) async throws -> (NWListener, NWEndpoint.Port) {
+    private func listen(code: PairingCode, reply: Message, before raw: Data = Data()) async throws -> (NWListener, NWEndpoint.Port) {
         let listener = try NWListener(using: code.networkParameters(), on: .any)
-        listener.newConnectionHandler = { raw in
-            let peer = PeerConnection(raw)
+        listener.newConnectionHandler = { connection in
+            let peer = PeerConnection(connection)
             peer.start()
-            Task { for await event in peer.events { if case .ready = event { peer.send(reply) } } }
+            Task { for await event in peer.events { if case .ready = event {
+                if !raw.isEmpty { connection.send(content: raw, completion: .idempotent) }
+                peer.send(reply)
+            } } }
         }
         let (states, continuation) = AsyncStream<NWListener.State>.makeStream()
         listener.stateUpdateHandler = { continuation.yield($0) }
@@ -38,6 +41,15 @@ struct ConnectionTests {
         let (listener, port) = try await listen(code: code, reply: .clipboard(ClipboardContent(text: "hi")))
         defer { listener.cancel() }
         #expect(await firstMessage(port: port, code: code) == .clipboard(ClipboardContent(text: "hi")))
+    }
+
+    /// A newer version on the other side must not break the connection.
+    @Test func skipsMessagesItDoesNotKnow() async throws {
+        #expect(throws: DecodingError.self) { try Wire.decodeBody(Data(#"{"fromTheFuture":{}}"#.utf8), kind: .message) }
+        let code = PairingCode.random()
+        let (listener, port) = try await listen(code: code, reply: .clipboard(ClipboardContent(text: "after")), before: Data([0, 0, 0, 20, 0]) + Data(#"{"fromTheFuture":{}}"#.utf8))
+        defer { listener.cancel() }
+        #expect(await firstMessage(port: port, code: code) == .clipboard(ClipboardContent(text: "after")))
     }
 
     @Test func wrongCodeIsRefused() async throws {

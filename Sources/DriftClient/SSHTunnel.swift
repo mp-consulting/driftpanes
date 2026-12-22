@@ -12,16 +12,16 @@ final class SSHTunnel {
     private let errors = Pipe()
     private let localPort: UInt16
 
-    init(destination: String, port: UInt16?, executable: URL = URL(filePath: "/usr/bin/ssh")) throws {
+    init(destination: String, port: UInt16?, agentPort: UInt16 = Service.defaultPort, executable: URL = URL(filePath: "/usr/bin/ssh")) throws {
         localPort = try Self.freePort()
         process.executableURL = executable
-        process.arguments = try Self.arguments(destination: destination, port: port, localPort: localPort)
+        process.arguments = try Self.arguments(destination: destination, port: port, agentPort: agentPort, localPort: localPort)
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = errors
     }
 
-    static func arguments(destination: String, port: UInt16?, localPort: UInt16) throws -> [String] {
+    static func arguments(destination: String, port: UInt16?, agentPort: UInt16 = Service.defaultPort, localPort: UInt16) throws -> [String] {
         // ssh would read a leading dash as an option, and some options run commands.
         guard !destination.isEmpty, !destination.hasPrefix("-"), !destination.contains(where: \.isWhitespace) else {
             throw Failure(errorDescription: "“\(destination)” isn't a valid SSH destination.")
@@ -29,13 +29,14 @@ final class SSHTunnel {
         var arguments = ["-N", "-T"]
         let options = [
             "BatchMode=yes",  // There is no terminal to ask for a password in.
-            "ExitOnForwardFailure=yes", "ConnectTimeout=10", "ServerAliveInterval=5", "ServerAliveCountMax=3",
+            // The host's own config may forward ports that are already taken, which mustn't stop this tunnel.
+            "ExitOnForwardFailure=no", "ConnectTimeout=10", "ServerAliveInterval=5", "ServerAliveCountMax=3",
             // A shared master connection would own the tunnel, and outlive it.
             "ControlMaster=no", "ControlPath=none", "RemoteCommand=none",
         ]
         for option in options { arguments += ["-o", option] }
         if let port { arguments += ["-p", String(port)] }
-        return arguments + ["-L", "127.0.0.1:\(localPort):127.0.0.1:\(Service.port.rawValue)", "--", destination]
+        return arguments + ["-L", "127.0.0.1:\(localPort):127.0.0.1:\(agentPort)", "--", destination]
     }
 
     /// Returns the local port that leads to the agent once `ssh` has signed in.

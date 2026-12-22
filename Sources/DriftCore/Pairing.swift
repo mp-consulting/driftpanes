@@ -62,7 +62,14 @@ public struct PairingCode: Sendable, Equatable {
 
 public enum Service {
     public static let bonjourType = "_driftpane._tcp"
-    public static let port: NWEndpoint.Port = 47800
+    public static let defaultPort: UInt16 = 47800
+
+    /// A port the agent may listen on. Lower ones are reserved for the system. Empty text means the default.
+    public static func listeningPort(from text: String) -> UInt16? {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        if text.isEmpty { return defaultPort }
+        return UInt16(text).flatMap { $0 >= 1024 ? $0 : nil }
+    }
 }
 
 /// Small owner-only JSON file in Application Support.

@@ -9,15 +9,18 @@ final class AgentServer {
     private(set) var state = "Starting…"
     private(set) var isConnected = false
     private(set) var code: PairingCode
+    private(set) var port: UInt16
 
     @ObservationIgnored private let log = Logger(subsystem: "com.mpconsulting.DriftpaneAgent", category: "server")
     @ObservationIgnored private let codeFile = SecretFile<String>(name: "agent-code")
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var session: Session?
 
+    private static let portKey = "port"
     private static let name = Host.current().localizedName ?? "Mac"
 
     init() {
+        port = UserDefaults.standard.string(forKey: Self.portKey).flatMap { Service.listeningPort(from: $0) } ?? Service.defaultPort
         code = codeFile.load().flatMap { PairingCode($0) } ?? .random()
         saveCode()
         listen()
@@ -28,6 +31,14 @@ final class AgentServer {
         code = .random()
         saveCode()
         session?.peer.close()
+        listen()
+    }
+
+    /// Whoever is connected stays connected. New connections use the new port.
+    func setPort(_ port: UInt16) {
+        guard port != self.port else { return }
+        self.port = port
+        UserDefaults.standard.set(String(port), forKey: Self.portKey)
         listen()
     }
 
@@ -44,14 +55,14 @@ final class AgentServer {
         do {
             let parameters = code.networkParameters()
             parameters.allowLocalEndpointReuse = true
-            let listener = try NWListener(using: parameters, on: Service.port)
+            let listener = try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: port) ?? .any)
             listener.service = NWListener.Service(name: Self.name, type: Service.bonjourType)
             listener.stateUpdateHandler = { [weak self, weak listener] state in
                 Task { @MainActor in
                     guard let self, let listener, listener === self.listener else { return }
                     switch state {
                     case .ready: if !self.isConnected { self.state = "Waiting for a connection" }
-                    case .waiting(let error), .failed(let error): self.state = "Can't listen: \(error.localizedDescription)"
+                    case .waiting(let error), .failed(let error): self.state = "Can't listen on port \(self.port): \(error.localizedDescription)"
                     default: break
                     }
                 }
@@ -64,7 +75,7 @@ final class AgentServer {
             self.listener = listener
             listener.start(queue: .main)
         } catch {
-            state = "Can't listen: \(error.localizedDescription)"
+            state = "Can't listen on port \(port): \(error.localizedDescription)"
         }
     }
 

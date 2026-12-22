@@ -131,6 +131,10 @@ public enum Message: Codable, Sendable, Equatable {
     // Agent -> client
     case status(AgentStatus)
     case windows([RemoteWindow])
+    /// Sent once per app and connection. `app` matches `RemoteWindow.app`.
+    case appIcon(app: String, png: Data)
+    /// Sent when the picture changed, while the client is watching.
+    case thumbnail(windowID: UInt32, jpeg: Data)
     case streamFailed(windowID: UInt32, reason: String)
     /// Codec setup, always sent before the keyframe that needs it.
     case videoFormat(windowID: UInt32, parameterSets: [Data])
@@ -144,6 +148,8 @@ public enum Message: Codable, Sendable, Equatable {
     case menu(windowID: UInt32, entries: [MenuEntry])
 
     // Client -> agent
+    /// True while the window list is visible.
+    case watchThumbnails(Bool)
     case startStream(windowID: UInt32)
     case stopStream(windowID: UInt32)
     case requestKeyframe(windowID: UInt32)

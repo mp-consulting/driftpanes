@@ -69,7 +69,11 @@ public final class PeerConnection: Sendable {
         receive(count: Wire.headerSize) { [self] data in
             let header = try Wire.decodeHeader(data)
             receive(count: header.length) { [self] body in
-                continuation.yield(.packet(try Wire.decodeBody(body, kind: header.kind)))
+                do {
+                    continuation.yield(.packet(try Wire.decodeBody(body, kind: header.kind)))
+                } catch is DecodingError {
+                    // A message only a newer version knows. Framing is intact, so skip it rather than disconnect.
+                }
                 receiveHeader()
             }
         }

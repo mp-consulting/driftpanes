@@ -87,6 +87,8 @@ struct ConnectionDraft: Identifiable {
     var kind = Kind.address
     var host = ""
     var port = ""
+    /// Only for SSH, where `port` is the SSH server's.
+    var agentPort = ""
     var code = ""
 
     init() {}
@@ -108,11 +110,12 @@ struct ConnectionDraft: Identifiable {
         case .address(let address, let number):
             kind = .address
             host = address
-            port = number == Service.port.rawValue ? "" : String(number)
-        case .ssh(let destination, let number):
+            port = number == Service.defaultPort ? "" : String(number)
+        case .ssh(let destination, let number, let agentNumber):
             kind = .ssh
             host = destination
             port = number.map { String($0) } ?? ""
+            agentPort = agentNumber.map { String($0) } ?? ""
         }
     }
 
@@ -122,11 +125,13 @@ struct ConnectionDraft: Identifiable {
         let port = port.trimmingCharacters(in: .whitespaces)
         let name = name.trimmingCharacters(in: .whitespaces)
         let number = UInt16(port)
-        guard !host.isEmpty, port.isEmpty || (number ?? 0) > 0, let code = PairingCode(code) else { return nil }
+        guard !host.isEmpty, port.isEmpty || (number ?? 0) > 0,
+              kind != .ssh || Service.listeningPort(from: agentPort) != nil, let code = PairingCode(code) else { return nil }
         let route: SavedConnection.Route = switch kind {
         case .network: .network(serviceName: host)
-        case .address: .address(host: host, port: number ?? Service.port.rawValue)
-        case .ssh: .ssh(destination: host, port: number)
+        case .address: .address(host: host, port: number ?? Service.defaultPort)
+        case .ssh: .ssh(destination: host, port: number,
+                          agentPort: Service.listeningPort(from: agentPort).flatMap { $0 == Service.defaultPort ? nil : $0 })
         }
         return SavedConnection(id: id, name: name.isEmpty ? host : name, route: route, code: code.value)
     }
@@ -149,10 +154,11 @@ struct ConnectionEditor: View {
                     TextField("Mac's name", text: $draft.host, prompt: Text("As shown in Sharing settings"))
                 case .address:
                     TextField("IP address or host name", text: $draft.host, prompt: Text(verbatim: "192.168.1.20"))
-                    TextField("Port", text: $draft.port, prompt: Text(verbatim: "\(Service.port.rawValue)"))
+                    TextField("Port", text: $draft.port, prompt: Text(verbatim: "\(Service.defaultPort)"))
                 case .ssh:
                     TextField("SSH destination", text: $draft.host, prompt: Text(verbatim: "user@host"))
                     TextField("SSH port", text: $draft.port, prompt: Text("From your SSH config, or 22"))
+                    TextField("Agent port", text: $draft.agentPort, prompt: Text(verbatim: "\(Service.defaultPort)"))
                 }
             } footer: {
                 if draft.kind == .ssh {

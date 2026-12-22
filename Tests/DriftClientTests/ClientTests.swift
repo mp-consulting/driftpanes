@@ -51,9 +51,14 @@ func temporaryFile() -> SecretFile<[SavedConnection]> {
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct ClientTests {
     private let agent = FakeAgent()
-    private let model = ClientModel(store: ConnectionStore(file: temporaryFile()),
-                                    clipboard: Clipboard(pasteboard: .withUniqueName()))
+    private let pasteboard: NSPasteboard
+    private let model: ClientModel
     private let editor = RemoteWindow(id: 1, app: "Editor", title: "Notes", frame: CGRect(x: 50, y: 60, width: 400, height: 300))
+
+    init() {
+        pasteboard = .withUniqueName()
+        model = ClientModel(store: ConnectionStore(file: temporaryFile()), clipboard: Clipboard(pasteboard: pasteboard))
+    }
 
     private func connectAndFloat() async throws -> RemoteWindowController {
         _ = NSApplication.shared
@@ -487,6 +492,162 @@ struct ClientTests {
         agent.peer?.send(.transferFinished(id: 1, problem: nil))
         try await result
         #expect(try String(contentsOf: destination, encoding: .utf8) == "hello")
+    }
+
+    /// Floats a window of an agent that can do it, with a file of this size on the clipboard.
+    private func copyFile(size: Int) async throws -> (RemoteView, URL) {
+        let controller = try await connectAndFloat()
+        agent.peer?.send(.status(AgentStatus(name: "Fake", canCapture: true, canControl: true)))
+        try await eventually { model.status != nil }
+        let file = URL.temporaryDirectory.appending(path: "driftpanes-\(UUID().uuidString).txt")
+        #expect(FileManager.default.createFile(atPath: file.path, contents: Data(count: size)))
+        pasteboard.clearContents()
+        pasteboard.writeObjects([file as NSURL])
+        return (try #require(controller.view(for: 1)), file)
+    }
+
+    private func enterWindow() { model.controllers[1]?.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification)) }
+
+    private func isPaste(_ message: Message) -> Bool { if case .key(let key) = message { key.isDown && key.characters == "v" } else { false } }
+
+    @Test func aSmallCopiedFileGoesAlongAndPasteWaitsForIt() async throws {
+        defer { finish() }
+        let (view, file) = try await copyFile(size: 100_000)
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(agent.chunks.isEmpty)
+        enterWindow()
+        view.keyDown(with: try key("v", code: 9, flags: .command))
+        try await eventually { agent.received.contains(.copyFiles(transferID: 1)) }
+        #expect(agent.chunks.reduce(0) { $0 + $1.data.count } == 100_000)
+        #expect(!agent.received.contains(where: isPaste))
+        agent.peer?.send(.filesDropped(transferID: 1, problem: nil))
+        try await eventually { agent.received.contains(where: isPaste) }
+        // The files are there now, so it goes straight through.
+        view.keyDown(with: try key("v", code: 9, flags: .command))
+        try await eventually { agent.received.filter(isPaste).count == 2 }
+        #expect(!agent.received.contains(.copyFiles(transferID: 2)))
+    }
+
+    @Test func aLargeCopiedFileWaitsForPasteWhichDoesNotInterruptTyping() async throws {
+        defer { finish() }
+        let (view, file) = try await copyFile(size: Int(CopiedFiles.smallSize) + 1)
+        defer { try? FileManager.default.removeItem(at: file) }
+        enterWindow()
+        try await eventually { agent.received.contains(.clipboard(ClipboardContent(text: file.lastPathComponent))) }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(agent.chunks.isEmpty)
+        view.keyDown(with: try key("v", code: 9, flags: .command))
+        #expect(view.note == "Copying…")
+        view.keyDown(with: try key("a", code: 0, flags: .command))
+        try await eventually { agent.received.contains(.copyFiles(transferID: 1)) }
+        agent.peer?.send(.filesDropped(transferID: 1, problem: nil))
+        try await eventually { view.note == "Ready to paste" }
+        #expect(!agent.received.contains(where: isPaste))
+    }
+
+    /// A paste must give what was copied last, on whichever Mac.
+    @Test func somethingNewerThereIsPastedInsteadOfTheFiles() async throws {
+        defer { finish() }
+        let (view, file) = try await copyFile(size: Int(CopiedFiles.smallSize) + 1)
+        defer { try? FileManager.default.removeItem(at: file) }
+        func copyHere() {
+            pasteboard.clearContents()
+            pasteboard.writeObjects([file as NSURL])
+            enterWindow()
+        }
+        func press(_ letter: String, _ code: UInt16) throws { view.keyDown(with: try key(letter, code: code, flags: .command)) }
+        var pastes = 0
+        func pastesAtOnce() async throws {
+            pastes += 1
+            try press("v", 9)
+            #expect(view.note == nil)
+            try await eventually { agent.received.filter(isPaste).count == pastes }
+        }
+        // Right after ⌘C, before the other Mac has told about it.
+        copyHere()
+        try press("c", 8)
+        try await pastesAtOnce()
+        // Copied from a menu there, or a password.
+        copyHere()
+        agent.peer?.send(.clipboard(ClipboardContent(text: "newer")))
+        try await eventually { pasteboard.string(forType: .string) == "newer" }
+        try await pastesAtOnce()
+        for _ in 1...2 {
+            copyHere()
+            // While the files are on their way: their note goes, and they are not put on the clipboard there.
+            try press("v", 9)
+            #expect(view.note != nil)
+            agent.peer?.send(.copiedPrivately)
+            try await eventually { view.note == nil }
+            try await pastesAtOnce()
+            #expect(!agent.received.contains { if case .copyFiles = $0 { true } else { false } })
+        }
+        // And here: the note doesn't stay for files that aren't wanted any more.
+        copyHere()
+        try press("v", 9)
+        pasteboard.clearContents()
+        pasteboard.setString("mine", forType: .string)
+        enterWindow()
+        #expect(view.note == nil)
+    }
+
+    @Test func filesNotCopiedOverAreReportedAndNotPasted() async throws {
+        defer { finish() }
+        let (view, file) = try await copyFile(size: 10)
+        defer { try? FileManager.default.removeItem(at: file) }
+        enterWindow()
+        view.keyDown(with: try key("v", code: 9, flags: .command))
+        try await eventually { agent.received.contains(.copyFiles(transferID: 1)) }
+        agent.peer?.send(.filesDropped(transferID: 1, problem: "No space."))
+        try await eventually { model.errorMessage?.contains("No space.") == true }
+        #expect(!agent.received.contains(where: isPaste) && view.note == nil)
+    }
+
+    @Test func filesCopiedThereCanBePastedHere() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        let folder = URL.temporaryDirectory.appending(path: "driftpanes-\(UUID().uuidString)")
+        model.files.copiesFolder = folder
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func pasted() -> [URL] { pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? [] }
+        func answer(_ id: UInt32) {
+            agent.peer?.send(.transferStarted(id: id, entries: [FileEntry(path: "0/a.txt", kind: .file(size: 5)), FileEntry(path: "1/b", kind: .folder)]))
+            agent.peer?.send(.file(FileChunk(transferID: id, entry: 0, data: Data("hello".utf8))))
+            agent.peer?.send(.transferFinished(id: id, problem: nil))
+        }
+        agent.peer?.send(.filesCopied(id: 3, names: ["a.txt", "b"], size: 5))
+        try await eventually { agent.received.contains(.requestCopiedFiles(id: 3, transferID: 1)) }
+        #expect(pasteboard.string(forType: .string) == "a.txt\nb")
+        answer(1)
+        try await eventually { pasted().map(\.lastPathComponent) == ["a.txt", "b"] }
+        #expect(try String(contentsOf: pasted()[0], encoding: .utf8) == "hello")
+        // They don't go back to where they came from.
+        enterWindow()
+        try await eventually { agent.received.contains(.focus(windowID: 1)) }
+        #expect(!agent.received.contains { if case .clipboard = $0 { true } else { false } })
+
+        // What the user copies here meanwhile stays, and nothing is left behind.
+        agent.peer?.send(.filesCopied(id: 4, names: ["a.txt", "b"], size: 5))
+        try await eventually { agent.received.contains(.requestCopiedFiles(id: 4, transferID: 2)) }
+        pasteboard.clearContents()
+        pasteboard.setString("mine", forType: .string)
+        answer(2)
+        try await eventually { (try? FileManager.default.contentsOfDirectory(atPath: folder.path).count) == 1 }
+        #expect(pasteboard.string(forType: .string) == "mine")
+
+        // Too large, whether the other Mac says so or not.
+        agent.peer?.send(.filesCopied(id: 5, names: ["big"], size: CopiedFiles.maximumSize + 1))
+        agent.peer?.send(.filesCopied(id: 6, names: ["liar"], size: 1))
+        try await eventually { agent.received.contains(.requestCopiedFiles(id: 6, transferID: 3)) }
+        agent.peer?.send(.transferStarted(id: 3, entries: [FileEntry(path: "0/liar", kind: .file(size: CopiedFiles.maximumSize + 1))]))
+        try await eventually { model.errorMessage != nil }
+        #expect(!agent.received.contains { if case .requestCopiedFiles(5, _) = $0 { true } else { false } })
+        // So is too many.
+        model.errorMessage = nil
+        agent.peer?.send(.filesCopied(id: 7, names: ["many"], size: 0))
+        try await eventually { agent.received.contains(.requestCopiedFiles(id: 7, transferID: 4)) }
+        agent.peer?.send(.transferStarted(id: 4, entries: (0...CopiedFiles.maximumCount).map { FileEntry(path: "0/\($0)", kind: .folder) }))
+        try await eventually { model.errorMessage != nil }
     }
 
     @Test func aLostConnectionEndsADownload() async throws {

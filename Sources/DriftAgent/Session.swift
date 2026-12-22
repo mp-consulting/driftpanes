@@ -133,7 +133,13 @@ final class Session {
         case .releaseAllInput:
             files.mouseReleased()
             control.releaseAll()
-        case .clipboard(let content): clipboard.write(content)
+        case .clipboard(let content):
+            clipboard.write(content)
+            files.offer(nil)
+        case .copyFiles(let id):
+            files.copy(id) { clipboard.write($0) }
+            files.offer(nil)
+        case .requestCopiedFiles(let id, let transferID): files.sendCopied(id, transferID: transferID)
         case .requestMenu(let id): sendMenu(of: id)
         case .performMenuItem(let id, let path, let title): await performMenuItem(id, path: path, title: title)
         case .resize(let id, let size):
@@ -171,7 +177,7 @@ final class Session {
         case .dropDraggedFiles(let id, let windowID, let position): await files.dropDragged(id, on: target(windowID), at: position)
         case .takeFileDrag(let id): files.take(id)
         case .requestFile(let dragID, let index, let transferID): files.send(dragID: dragID, index: index, transferID: transferID)
-        case .received, .ping, .pong, .direct, .apps, .launcherIcon, .appFailed, .fileDragStarted, .filesDropped, .status, .windows, .appIcon, .thumbnail, .streamFailed, .videoFormat, .cornerRadius, .popups, .windowOpened, .windowDragStarted, .windowZoomed, .menu, .clicked, .unlockFailed, .curtainEnded:
+        case .received, .ping, .pong, .direct, .apps, .launcherIcon, .appFailed, .fileDragStarted, .filesCopied, .copiedPrivately, .filesDropped, .status, .windows, .appIcon, .thumbnail, .streamFailed, .videoFormat, .cornerRadius, .popups, .windowOpened, .windowDragStarted, .windowZoomed, .menu, .clicked, .unlockFailed, .curtainEnded:
             break
         }
     }
@@ -314,7 +320,16 @@ final class Session {
             sentStatus = status
             peer.send(.status(status))
         }
-        if let content = clipboard.newContent() { peer.send(.clipboard(content)) }
+        switch clipboard.change() {
+        case .content(let content):
+            files.offer(nil)
+            peer.send(.clipboard(content))
+        case .files(let copied): files.offer(copied)
+        case .notShared:
+            files.offer(nil)
+            peer.send(.copiedPrivately)
+        case nil: break
+        }
         guard status.canCapture else { return }
 
         do {

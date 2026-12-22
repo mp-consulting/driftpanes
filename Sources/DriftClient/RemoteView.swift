@@ -11,6 +11,9 @@ final class RemoteView: NSView {
     private let files: FileTransfers
     private let send: (Message) -> Void
     private let progressLabel = CATextLayer()
+    private var noteTimer: Task<Void, Never>?
+    /// For tests.
+    var note: String? { progressLabel.isHidden ? nil : progressLabel.string as? String }
     private let waiting = WaitingOverlay()
     /// Whether the other Mac has gone silent.
     var isStalled = false { didSet { if isStalled != oldValue { updateWaiting() } } }
@@ -253,7 +256,7 @@ final class RemoteView: NSView {
         placeVideo()
         waiting.place(in: bounds, contentsScale: window?.backingScaleFactor ?? 2)
         progressLabel.contentsScale = window?.backingScaleFactor ?? 2
-        progressLabel.frame = CGRect(x: bounds.midX - 80, y: bounds.maxY - 40, width: 160, height: 22)
+        placeNote()
         cornerMask.frame = bounds
         let radius = min(cornerRadius, bounds.width / 2, bounds.height / 2)
         cornerMask.path = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
@@ -542,11 +545,29 @@ extension RemoteView: NSDraggingSource {
     }
 
     private func showProgress(_ part: Double?) {
+        showNote(part.map { $0 < 1 ? "Copying… \(Int($0 * 100))%" : "Dropping…" })
+    }
+
+    /// Goes away by itself when nothing follows.
+    func showNote(_ note: String?) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        progressLabel.isHidden = part == nil
-        if let part { progressLabel.string = part < 1 ? "Copying… \(Int(part * 100))%" : "Dropping…" }
+        progressLabel.isHidden = note == nil
+        if let note { progressLabel.string = note }
+        placeNote()
         CATransaction.commit()
+        noteTimer?.cancel()
+        guard let note, !note.contains("…") else { return }
+        noteTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { self?.showNote(nil) }
+        }
+    }
+
+    private func placeNote() {
+        let text = progressLabel.string as? String ?? ""
+        let width = min(max(160, (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width + 32), bounds.width)
+        progressLabel.frame = CGRect(x: bounds.midX - width / 2, y: bounds.maxY - 40, width: width, height: 22)
     }
 }
 

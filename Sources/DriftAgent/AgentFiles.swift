@@ -15,18 +15,19 @@ final class AgentFiles {
     /// Recent drags. The client can fetch these files and no others.
     private var drags: [Drag] = []
     private var lastDragID: UInt32 = 0
+    /// Files copied on this Mac lately, unless something else was copied after them. The client can fetch these too.
+    private var copies: [Drag] = []
     /// Where the left button is held.
     private var pressedWindow: CGWindowID?
     private var seenChange = NSPasteboard(name: .drag).changeCount
 
     /// Apps may keep using a dropped file where it is, so it stays for a while after the drop.
     private static let folder = URL.applicationSupportDirectory.appending(path: "Driftpane/Dropped", directoryHint: .isDirectory)
-    private static let lifetime: TimeInterval = 7 * 24 * 3600
 
     init(peer: PeerConnection, control: RemoteControl) {
         self.peer = peer
         self.control = control
-        Self.removeOldFiles()
+        CopiedFiles.removeOld(in: Self.folder)
     }
 
     func end() {
@@ -91,6 +92,40 @@ final class AgentFiles {
 
     private func answer(_ id: UInt32) { peer.send(.filesDropped(transferID: id, problem: problems.removeValue(forKey: id))) }
 
+    // MARK: Copy and paste
+
+    /// Puts the client's files on the clipboard with `write`.
+    func copy(_ id: UInt32, write: ([URL]) -> Void) {
+        if let receiver = receivers.removeValue(forKey: id) {
+            do { write(try receiver.finish()) } catch {
+                problems[id] = error.localizedDescription
+                receiver.discard()
+            }
+        }
+        answer(id)
+    }
+
+    /// Something was copied on this Mac. `nil` if it wasn't files.
+    func offer(_ files: [URL]?) {
+        guard let files else { return copies = [] }
+        lastDragID += 1
+        let id = lastDragID
+        // The client may still be asking for the one before.
+        copies = copies.suffix(3) + [Drag(id: id, files: files)]
+        Task {
+            let size = try? await FileSender.size(ofCopied: files)
+            guard copies.last?.id == id else { return }
+            peer.send(.filesCopied(id: id, names: files.map(\.lastPathComponent), size: size))
+        }
+    }
+
+    func sendCopied(_ id: UInt32, transferID: UInt32) {
+        guard let copied = copies.first(where: { $0.id == id }) else {
+            return peer.send(.transferFinished(id: transferID, problem: "Something else was copied meanwhile."))
+        }
+        Task { [peer] in _ = await FileSender.send(copied.files, transferID: transferID, over: peer) }
+    }
+
     // MARK: Files dragged out of a remote window
 
     func mousePressed(in windowID: CGWindowID) {
@@ -128,20 +163,5 @@ final class AgentFiles {
             return peer.send(.transferFinished(id: transferID, problem: "That file is no longer available."))
         }
         Task { [peer] in _ = await FileSender.send([drag.files[index]], transferID: transferID, over: peer) }
-    }
-
-    private static func removeOldFiles() {
-        let files = FileManager.default
-        let folders = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        for folder in folders {
-            // The newest change inside counts: someone may be working on a dropped document.
-            var newest = Date.distantPast
-            let contents = files.enumerator(at: folder, includingPropertiesForKeys: [.contentModificationDateKey, .addedToDirectoryDateKey])
-            for case let url as URL in contents ?? .init() {
-                let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .addedToDirectoryDateKey])
-                newest = max(newest, values?.contentModificationDate ?? .now, values?.addedToDirectoryDate ?? .distantPast)
-            }
-            if newest.timeIntervalSinceNow < -lifetime { try? files.removeItem(at: folder) }
-        }
     }
 }

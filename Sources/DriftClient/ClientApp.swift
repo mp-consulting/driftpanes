@@ -74,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     init(macs: Macs = Macs()) { self.macs = macs }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Task.detached(priority: .background) { CopiedFiles.removeOld(in: FileTransfers.defaultCopiesFolder) }
         let menu = makeMainMenu()
         NSApp.mainMenu = menu
         macs.menus = MenuMirror(mainMenu: menu, keeping: 1)

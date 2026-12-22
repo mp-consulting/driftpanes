@@ -138,7 +138,9 @@ final class ClientModel {
     }
     /// Why it isn't black although it should be.
     private(set) var curtainEnd: CurtainEnd?
-    @ObservationIgnored private let clipboard: Clipboard
+    @ObservationIgnored private let clipboard: SharedClipboard
+    /// The window that tells about copied files.
+    @ObservationIgnored private weak var notedView: RemoteView?
     @ObservationIgnored private(set) var focusedID: UInt32?
     /// When the user opened an app there, until its window comes or they go on with another Mac.
     @ObservationIgnored private var openedAt: ContinuousClock.Instant?
@@ -149,11 +151,19 @@ final class ClientModel {
          sshExecutable: URL = URL(filePath: "/usr/bin/ssh")) {
         self.store = store
         self.sshExecutable = sshExecutable
-        self.clipboard = clipboard
+        self.clipboard = SharedClipboard(clipboard, files: files)
         files.onProblem = { [weak self] problem in
             self?.errorMessage = problem
             NSSound.beep()
         }
+        self.clipboard.show = { [weak self] in self?.showNote($0) }
+    }
+
+    private func showNote(_ note: String?) {
+        let view = focusedID.flatMap { controllers[$0]?.view(for: $0) }
+        if notedView !== view { notedView?.showNote(nil) }
+        notedView = view
+        view?.showNote(note)
     }
 
     // MARK: Connecting
@@ -239,6 +249,7 @@ final class ClientModel {
         let old = peer
         // Cleared first, so closing the floating windows below sends nothing.
         peer = nil
+        clipboard.use(nil)
         files.use(nil)
         if old != nil {
             sound.stop()
@@ -279,6 +290,7 @@ final class ClientModel {
             case .ready:
                 phase = .connected(name)
                 files.use(peer)
+                clipboard.use(peer)
                 peer.send(.quality(quality))
                 peer.send(.streamSound(hearsApps))
                 if hidesScreen { peer.send(.curtain(true)) }
@@ -307,6 +319,7 @@ final class ClientModel {
         switch message {
         case .status(let status):
             self.status = status
+            clipboard.takesFiles = (status.version ?? 0) >= 11
             updateLock(status)
             for (id, controller) in controllers { if let view = controller.view(for: id) { apply(status, to: view) } }
         case .windows(let windows):
@@ -361,7 +374,11 @@ final class ClientModel {
             controllers[id]?.close()
             errorMessage = "The remote window stopped: \(reason)"
         case .clipboard(let content):
-            clipboard.write(content)
+            clipboard.received(content)
+        case .filesCopied(let id, let names, let size):
+            clipboard.filesCopied(id, names: names, size: size)
+        case .copiedPrivately:
+            clipboard.copiedPrivately()
         case .fileDragStarted(let id, let windowID, let dragged):
             view(for: windowID)?.remoteDragStarted(id, files: dragged)
         case .filesDropped(let id, let problem):
@@ -370,7 +387,7 @@ final class ClientModel {
             files.started(id, entries: entries)
         case .transferFinished(let id, let problem):
             files.finished(id, problem: problem)
-        case .takeFileDrag, .requestFile, .dropFiles, .dropDraggedFiles, .watchThumbnails, .quality, .unlock, .curtain, .startStream, .stopStream, .requestKeyframe, .focus, .resize, .resizing, .streamSound, .received, .ping, .pong, .direct, .requestApps, .openApp, .quitApp, .mouse, .scroll, .key, .releaseAllInput,
+        case .takeFileDrag, .requestFile, .copyFiles, .requestCopiedFiles, .dropFiles, .dropDraggedFiles, .watchThumbnails, .quality, .unlock, .curtain, .startStream, .stopStream, .requestKeyframe, .focus, .resize, .resizing, .streamSound, .received, .ping, .pong, .direct, .requestApps, .openApp, .quitApp, .mouse, .scroll, .key, .releaseAllInput,
              .requestMenu, .performMenuItem:
             break
         }
@@ -493,7 +510,10 @@ final class ClientModel {
         let controller = RemoteWindowController(
             window,
             files: files,
-            send: { [weak self] in self?.peer?.send($0) },
+            send: { [weak self] in
+                guard let self, !clipboard.holds($0) else { return }
+                peer?.send($0)
+            },
             onFocus: { [weak self] in self?.focused(id) },
             onClose: { [weak self] in
                 self?.controllers[id] = nil
@@ -568,7 +588,7 @@ final class ClientModel {
         focusedID = id
         onFocus?()
         // The local clipboard is only sent when the user moves into a remote window.
-        if let content = clipboard.newContent() { peer?.send(.clipboard(content)) }
+        clipboard.entered()
         if RemoteWindow.isScreen(id) { menus?.showNone() } else { peer?.send(.requestMenu(windowID: id)) }
     }
 

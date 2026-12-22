@@ -99,7 +99,7 @@ public struct AgentStatus: Codable, Sendable, Equatable {
     public var version: Int?
 
     /// Raise it whenever a message changes: client and agent only understand their own version.
-    public static let currentVersion = 10
+    public static let currentVersion = 11
 
     public init(name: String, canCapture: Bool, canControl: Bool, isLocked: Bool? = false, lockedSince: Date? = nil, user: String? = nil, version: Int? = currentVersion) {
         self.name = name
@@ -214,7 +214,11 @@ public enum Message: Codable, Sendable, Equatable {
     case appFailed(name: String, reason: String)
     /// The user is dragging files inside a floating window. Only these can be asked for.
     case fileDragStarted(id: UInt32, windowID: UInt32, files: [DraggedFile])
-    /// Answers `dropFiles` and `dropDraggedFiles`.
+    /// Files are on the clipboard there. Only these can be asked for. No `size` if it can't be told.
+    case filesCopied(id: UInt32, names: [String], size: Int64?)
+    /// Something was copied there that stays there, such as a password.
+    case copiedPrivately
+    /// Answers `dropFiles`, `dropDraggedFiles` and `copyFiles`.
     case filesDropped(transferID: UInt32, problem: String?)
 
     // Client -> agent
@@ -258,6 +262,11 @@ public enum Message: Codable, Sendable, Equatable {
     case dropFiles(transferID: UInt32, windowID: UInt32, position: CGPoint)
     /// The files of a remote drag were dropped on another remote window.
     case dropDraggedFiles(dragID: UInt32, windowID: UInt32, position: CGPoint)
+
+    /// Puts a finished transfer on the clipboard there.
+    case copyFiles(transferID: UInt32)
+    /// All of the copied files, as one transfer.
+    case requestCopiedFiles(id: UInt32, transferID: UInt32)
 
     // Both ways
     /// How many bytes have arrived so far. Only `PeerConnection` sees these.

@@ -58,6 +58,9 @@ its own window on your desktop, with its menus in your menu bar.
   when one Mac is AZERTY and the other QWERTY.
 - **Clipboard** for text, rich text, links, images and PDFs. Yours is sent only when you move into a remote window.
   Items that password managers mark as private are never sent.
+- **Copy and paste files both ways.** Copy in the Finder on one Mac, press ⌘V on the other. Files up to 20 MB go along when you
+  move into a remote window; larger ones are copied when you press ⌘V there, and pasted once they have arrived. Files copied on
+  the other Mac come here right away, up to 200 MB and 2000 files.
 - **Updates.** Checks GitHub once a day for a new release and installs it when you say so. The agent comes with it.
 - **Connection list** with Macs on the local network, by address, or over SSH.
 - **Several Macs at once.** The window list shows each connected Mac with its apps, which you can fold away. Every connection has a color, which marks its
@@ -118,10 +121,12 @@ password, and you need to have connected to the host once in Terminal to accept 
 - Clicks use the remote Mac's real pointer and focus. macOS has one of each, so someone sitting at it sees them move.
 - The remote Mac must be logged in and unlocked, and needs a display, real or virtual. The agent keeps it awake while
   you're connected.
-- Files can be dragged but not copied through the clipboard. Only drags of real files can leave a remote window, not
-  pictures from a web page, for example.
-- Files dropped on a remote window are stored in `~/Library/Application Support/Driftpane/Dropped` on that Mac, since the
+- Only drags of real files can leave a remote window, not pictures from a web page, for example.
+- Files copied on the other Mac that are over 200 MB or 2000 files in all can't be pasted here: drag them out instead. For more than 20 MB or 2000 files the other way, use ⌘V:
+  Paste in a menu there doesn't know about them yet.
+- Files dropped on or pasted into a remote window are stored in `~/Library/Application Support/Driftpane/Dropped` on that Mac, since the
   app may keep using them there. They are removed a week after they were last changed.
+  Files copied there wait in `~/Library/Caches/Driftpane/Copied` on this Mac, just as long.
 - While a window hangs off the edge of the remote screen, macOS shows a sharing symbol instead of its red, yellow and green
   buttons.
 - Both Macs need the same version of Driftpanes.

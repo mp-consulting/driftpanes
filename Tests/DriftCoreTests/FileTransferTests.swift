@@ -56,6 +56,28 @@ struct FileTransferTests {
         #expect(FileReceiver.staysInside(target: target, of: "0/App/link") == isAllowed)
     }
 
+    /// Each target stays inside as text. Followed through the first link, the second leads out.
+    @Test func chainedLinksStayInside() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let secret = try make("secret/code.txt", "secret")
+        func receive(_ links: [(path: String, target: String)]) throws -> [URL] {
+            let receiver = try FileReceiver(entries: [FileEntry(path: "0/App", kind: .folder), FileEntry(path: "0/App/a/b/c", kind: .folder)] + links.map { FileEntry(path: $0.path, kind: .link(target: $0.target)) },
+                                            folder: root.appending(path: UUID().uuidString))
+            return try receiver.finish()
+        }
+        let out = "a/b/c/up/../../../secret/code.txt"
+        let app = try receive([("0/App/a/b/c/up", "../../.."), ("0/App/out", out), ("0/App/again", "out"), ("0/App/loop", "loop"),
+                               ("0/App/current", "a/b"), ("0/App/c", "current/c")])[0]
+        #expect(app.appending(path: "a/b/c/up").resolvingSymlinksInPath().path == app.resolvingSymlinksInPath().path)
+        for name in ["out", "again"] {
+            #expect((try? String(contentsOf: app.appending(path: name), encoding: .utf8)) == nil, "\(name) leads to \(secret.path)")
+            #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: app.appending(path: name).path)) == nil)
+        }
+        #expect(FileManager.default.fileExists(atPath: app.appending(path: "c").path))
+        // Senders send what a dragged or copied link stands for, never the link.
+        #expect(throws: FileTransferError.unsafePath) { try receive([("1/photo.jpg", "x/y")]) }
+    }
+
     @Test func refusesMoreOrLessThanAnnounced() throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let receiver = try FileReceiver(entries: [FileEntry(path: "0/a", kind: .file(size: 3))], folder: root)

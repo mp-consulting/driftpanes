@@ -135,16 +135,16 @@ struct ClipboardTests {
 
     @Test func copiesRichContentButNotItsOwnWrites() {
         let clipboard = Clipboard(pasteboard: board)
-        #expect(clipboard.newContent() == nil)
+        #expect(clipboard.change() == nil)
         let item = NSPasteboardItem()
         item.setString("bold", forType: .string)
         item.setData(Data([1, 2]), forType: .png)
         board.clearContents()
         board.writeObjects([item])
-        #expect(clipboard.newContent()?.items == [["public.utf8-plain-text": Data("bold".utf8), "public.png": Data([1, 2])]])
+        #expect(clipboard.change() == .content(ClipboardContent(items: [["public.utf8-plain-text": Data("bold".utf8), "public.png": Data([1, 2])]])))
         clipboard.write(ClipboardContent(text: "x"))
         #expect(board.string(forType: .string) == "x")
-        #expect(clipboard.newContent() == nil)
+        #expect(clipboard.change() == nil)
     }
 
     @Test func skipsPasswords() {
@@ -152,7 +152,19 @@ struct ClipboardTests {
         board.clearContents()
         board.setString("hunter2", forType: .string)
         board.setString("", forType: .init("org.nspasteboard.ConcealedType"))
-        #expect(clipboard.newContent() == nil)
+        #expect(clipboard.change() == .notShared)
+    }
+
+    @Test func tellsFilesFromText() {
+        let clipboard = Clipboard(pasteboard: board)
+        let file = URL(filePath: "/System/Library/CoreServices/SystemVersion.plist"), folder = URL(filePath: "/System/Library", directoryHint: .isDirectory)
+        board.clearContents()
+        board.writeObjects([file, folder] as [NSURL])
+        #expect(clipboard.change() == .files([file, folder]))
+        let written = clipboard.write([file])
+        #expect(clipboard.change() == nil && clipboard.isUnchanged(since: written))
+        board.clearContents()
+        #expect(!clipboard.isUnchanged(since: written))
     }
 }
 

@@ -15,6 +15,8 @@ public struct FileEntry: Codable, Sendable, Equatable {
         self.permissions = permissions
     }
 
+    /// What is dragged or copied itself. A link there would be sent as what it points to, so none ever arrives.
+    var isTopLink: Bool { if case .link = kind { path.split(separator: "/").count == 2 } else { false } }
     var size: Int64 { if case .file(let size) = kind { size } else { 0 } }
 }
 
@@ -42,11 +44,12 @@ public struct FileChunk: Sendable, Equatable {
 }
 
 public enum FileTransferError: LocalizedError, Equatable {
-    case tooManyFiles, unsafePath, unexpectedData, incomplete, notEnoughSpace, disconnected, refused(String)
+    case tooManyFiles, tooLarge, unsafePath, unexpectedData, incomplete, notEnoughSpace, disconnected, refused(String)
 
     public var errorDescription: String? {
         switch self {
         case .tooManyFiles: "The folder has too many files."
+        case .tooLarge: "They are too large."
         case .unsafePath: "A file has a name that can't be used."
         case .unexpectedData, .incomplete: "The files arrived incomplete."
         case .notEnoughSpace: "There isn't enough free space."
@@ -61,10 +64,10 @@ public enum FileSender {
     private static let maximumEntries = 50_000
 
     /// Lists the items with everything inside them. Links are kept as links.
-    static func entries(of items: [URL]) throws -> [(entry: FileEntry, source: URL)] {
+    static func entries(of items: [URL], maximum: Int = maximumEntries) throws -> [(entry: FileEntry, source: URL)] {
         var result: [(FileEntry, URL)] = []
         func add(_ url: URL, path: String) throws {
-            guard result.count < maximumEntries else { throw FileTransferError.tooManyFiles }
+            guard result.count < maximum else { throw FileTransferError.tooManyFiles }
             let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
             let permissions = (attributes[.posixPermissions] as? NSNumber)?.uint16Value ?? 0o644
             switch attributes[.type] as? FileAttributeType {
@@ -89,6 +92,10 @@ public enum FileSender {
         }
         return result
     }
+
+    /// Everything inside folders included. Fails for more files than go along without being asked for.
+    @concurrent
+    public static func size(ofCopied items: [URL]) async throws -> Int64 { try entries(of: items, maximum: CopiedFiles.maximumCount).reduce(0) { $0 + $1.entry.size } }
 
     /// Always ends with `transferFinished`, with a reason if something went wrong.
     @concurrent
@@ -138,21 +145,26 @@ public final class FileReceiver {
     private let entries: [FileEntry]
     private var written: [Int64]
     private var open: (index: Int, handle: FileHandle)?
+    private let totalSize: Int64
+    private var totalWritten: Int64 = 0
 
     /// Creates `folder`, and in it all subfolders and empty files.
-    public init(entries: [FileEntry], folder: URL) throws {
+    public init(entries: [FileEntry], folder: URL, maximumSize: Int64 = .max, maximumCount: Int = .max) throws {
         self.folder = folder
         self.entries = entries
         written = Array(repeating: 0, count: entries.count)
+        // Too much for a number is too much for the disk.
+        totalSize = entries.reduce(0) { sum, entry in
+            let (value, overflow) = sum.addingReportingOverflow(entry.size)
+            return overflow ? .max : value
+        }
         let files = FileManager.default
-        guard entries.allSatisfy({ Self.isSafe($0.path) && $0.size >= 0 }) else { throw FileTransferError.unsafePath }
+        guard entries.allSatisfy({ Self.isSafe($0.path) && $0.size >= 0 && !$0.isTopLink }) else { throw FileTransferError.unsafePath }
+        guard entries.count <= maximumCount else { throw FileTransferError.tooManyFiles }
+        guard totalSize <= maximumSize else { throw FileTransferError.tooLarge }
         try files.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let space = try folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
-        let (total, isTooMuch) = entries.reduce((Int64(0), false)) { sum, entry in
-            let (value, overflow) = sum.0.addingReportingOverflow(entry.size)
-            return (value, sum.1 || overflow)
-        }
-        guard !isTooMuch, space.map({ total < $0 }) ?? true else { throw FileTransferError.notEnoughSpace }
+        guard totalSize < space ?? .max else { throw FileTransferError.notEnoughSpace }
         for entry in entries {
             let url = folder.appending(path: entry.path)
             try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -164,10 +176,7 @@ public final class FileReceiver {
         }
     }
 
-    public var progress: Double {
-        let total = entries.reduce(0) { $0 + $1.size }
-        return total == 0 ? 1 : Double(written.reduce(0, +)) / Double(total)
-    }
+    public var progress: Double { totalSize == 0 ? 1 : Double(totalWritten) / Double(totalSize) }
 
     public func write(_ chunk: FileChunk) throws {
         let index = Int(chunk.entry)
@@ -183,6 +192,7 @@ public final class FileReceiver {
         }
         try open?.handle.write(contentsOf: chunk.data)
         written[index] += Int64(chunk.data.count)
+        totalWritten += Int64(chunk.data.count)
     }
 
     /// The dragged items, in order.
@@ -195,6 +205,9 @@ public final class FileReceiver {
             guard case .link(let target) = entry.kind, Self.staysInside(target: target, of: entry.path) else { continue }
             try files.createSymbolicLink(atPath: folder.appending(path: entry.path).path, withDestinationPath: target)
         }
+        // Only now can be told where they really lead: one may go through another.
+        let links = entries.filter { if case .link = $0.kind { true } else { false } }
+        for entry in links.filter({ !leadsInside($0.path) }) { try? files.removeItem(at: folder.appending(path: entry.path)) }
         // Deepest first: a read-only folder must be complete before it is locked. Only ordinary permission bits.
         for entry in entries.reversed() {
             if case .link = entry.kind { continue }
@@ -215,7 +228,28 @@ public final class FileReceiver {
         return parts.count >= 2 && !path.contains("\0") && parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && $0.utf8.count <= 255 }
     }
 
-    /// Links may only point to something inside the same dragged item.
+    /// Follows a link the way the system does, which goes up from where the last link led, not from how the path reads.
+    /// It may leave the item nowhere on the way.
+    private func leadsInside(_ link: String) -> Bool {
+        var place = link.split(separator: "/").map(String.init), rest: [String] = [], links = 0
+        while true {
+            // Not a link: fine so far, also if nothing is there.
+            if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: folder.appending(path: place.joined(separator: "/")).path) {
+                links += 1
+                guard links <= 32, !target.hasPrefix("/") else { return false }
+                rest = target.split(separator: "/").map(String.init) + rest
+                place.removeLast()
+            }
+            while rest.first == "." { rest.removeFirst() }
+            guard !rest.isEmpty else { return place.count >= 2 }
+            let next = rest.removeFirst()
+            if next == ".." { place.removeLast() } else { place.append(next) }
+            // Two levels are the item's number and the item itself.
+            if place.count < 2 { return false }
+        }
+    }
+
+    /// The first check, before a link is even created: it may only point to something inside the same item.
     static func staysInside(target: String, of path: String) -> Bool {
         guard !target.hasPrefix("/"), !target.isEmpty else { return false }
         var depth = path.split(separator: "/").count - 1

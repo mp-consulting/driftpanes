@@ -1065,8 +1065,8 @@ struct ClientTests {
         controller.windowDidMiniaturize(Notification(name: NSWindow.didMiniaturizeNotification))
         try await eventually { clicks == 2 }
         // The remote window comes to the front for its click.
-        let last = agent.received.suffix(3)
-        #expect(last.first == .focus(windowID: 1))
+        let down = try #require(agent.received.lastIndex { if case .mouse(let input) = $0 { input.phase == .down } else { false } })
+        #expect(agent.received[..<down].last == .focus(windowID: 1))
     }
 
     @Test func redButtonHidesHereFirstAndComesBackForAQuestion() async throws {

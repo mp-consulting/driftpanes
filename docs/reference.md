@@ -49,6 +49,8 @@ Those marked * are also under **Options** below the window list while you're con
 | Dock * | Off | Its Dock slides out next to yours, without folders, minimized windows and the Trash |
 | Notifications * | Off | Its notifications show up here |
 
+To change them while connected, choose **Options** → **Settings…**. A new address or pairing code is used from the next connection on, the rest at once.
+
 **Options** also has **Sound**, on by default, and **Microphone**, off for every new connection.
 
 ## App settings

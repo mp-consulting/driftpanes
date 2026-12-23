@@ -29,6 +29,7 @@ struct MainView: View {
         }
         .frame(minWidth: smallest.width, maxWidth: hasWindows ? .infinity : smallest.width, minHeight: smallest.height, maxHeight: hasWindows ? .infinity : smallest.height)
         .onChange(of: hasWindows, initial: true) { onSwitch(hasWindows) }
+        .sheet(item: $macs.edited) { ConnectionEditor(draft: $0, macs: macs) }
         .alert("Driftpanes", isPresented: Binding { macs.errorMessage != nil } set: { if !$0 { macs.errorMessage = nil } }) {
         } message: {
             Text(macs.errorMessage ?? "")
@@ -77,7 +78,7 @@ private struct WindowListView: View {
             if let model = macs.shown {
                 if model.isConnected {
                     // Nothing of one Mac's list is left in the next one's.
-                    WindowGridView(model: model, updater: updater, name: model.name).id(ObjectIdentifier(model))
+                    WindowGridView(model: model, updater: updater, name: model.name) { macs.editSettings(of: model) }.id(ObjectIdentifier(model))
                 } else {
                     ConnectingView(name: model.name, isUpdating: model.isUpdatingAgent, isWaking: model.isWaking, isReconnecting: model.isReconnecting) { model.disconnect() }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -204,6 +205,7 @@ struct WindowGridView: View {
     @Bindable var model: ClientModel
     let updater: Updater
     let name: String
+    let editSettings: () -> Void
     @AppStorage("pictureWidth") private var pictureWidth = 176.0
     @AppStorage(Self.groupsKey) private var groupsByApp = true
     @AppStorage("windowListMode") private var mode = Mode.grid
@@ -340,7 +342,7 @@ struct WindowGridView: View {
                         .fixedSize()
                         .help("Apps on \(name) can record from \(model.microphone.device ?? "it"). Options and the Driftpanes menu turn it off.")
                 }
-                OptionsMenu(model: model).equatable()
+                OptionsMenu(model: model, editSettings: editSettings).equatable()
             }
             .padding()
             .background(.bar)
@@ -619,6 +621,7 @@ private struct WindowCard: View {
 /// arrives, and that would build this menu anew while it's open.
 struct OptionsMenu: View, Equatable {
     @Bindable var model: ClientModel
+    let editSettings: () -> Void
     @State private var isLauncherShown = false
 
     nonisolated static func == (one: Self, other: Self) -> Bool { MainActor.assumeIsolated { one.model === other.model } }
@@ -647,6 +650,8 @@ struct OptionsMenu: View, Equatable {
             }
             .pickerStyle(.inline)
             Divider()
+            Button("Settings…", systemImage: "gearshape", action: editSettings)
+                .help("Name, color, address and everything else about the connection to \(name)")
             Button("Disconnect", systemImage: "xmark.circle", role: .destructive) { model.disconnect() }
         }
         .fixedSize()

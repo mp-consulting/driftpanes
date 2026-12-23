@@ -106,6 +106,7 @@ final class ClientModel {
     var store: ConnectionStore { settings.store }
     var id: UUID? { settings.id }
     var name: String { settings.name }
+    var savedConnection: SavedConnection? { settings.latest }
     var isConnected: Bool { if case .connected = phase { true } else { false } }
     var color: ConnectionColor { settings.color }
     var isStalled: Bool { link.isStalled }
@@ -192,6 +193,16 @@ final class ClientModel {
     }
     /// Why it isn't black although it should be.
     private(set) var curtainEnd: CurtainEnd?
+
+    /// The editor is about to save this. What isn't here follows the saved connection by itself, or waits for the next time, like the address.
+    func apply(_ edited: SavedConnection) {
+        // Until then the name tells which attempt this is.
+        if isConnected { settings.rename(edited.name) }
+        quality = edited.quality ?? .standard
+        // Someone there may have ended the black screen. It only comes back if the user changed this.
+        let hides = edited.hidesScreen ?? true
+        if hides != settings.hidesScreen { hidesScreen = hides }
+    }
 
     /// Whether its menu bar icons slide out at the top of the screen.
     var showsMenuBar: Bool {

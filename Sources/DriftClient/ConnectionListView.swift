@@ -81,10 +81,7 @@ struct ConnectionListView: View {
             .background(.bar)
         }
         .sheet(item: $draft) { draft in
-            ConnectionEditor(draft: draft, onHalo: { store.haloPreview = $0.map { (draft.id, $0) } }, askForNotifications: { await macs.notifier?.askPermission() ?? false }) { connection in
-                store.saveEdited(connection)
-                selection = connection.id
-            }
+            ConnectionEditor(draft: draft, macs: macs) { selection = $0.id }
         }
     }
 }
@@ -187,6 +184,7 @@ extension ConnectionDraft {
 
 struct ConnectionEditor: View {
     @State var draft: ConnectionDraft
+    var isConnected = false
     var agent = AgentInstaller.bundledAgent
     /// Called with every change, and with `nil` at the end. The inner one is for no halo.
     var onHalo: (HaloStyle??) -> Void = { _ in }
@@ -225,10 +223,11 @@ struct ConnectionEditor: View {
                     TextField("Agent port", text: $draft.agentPort, prompt: Text(verbatim: "\(Service.defaultPort)"))
                 }
             } footer: {
-                if draft.kind == .ssh {
-                    Text("Uses your SSH keys and ~/.ssh/config. The other Mac needs Remote Login turned on.")
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    if draft.kind == .ssh { Text("Uses your SSH keys and ~/.ssh/config. The other Mac needs Remote Login turned on.") }
+                    if isConnected { Text("You're connected. A new address or pairing code is used the next time you connect.") }
                 }
+                .foregroundStyle(.secondary)
             }
             Section {
                 LabeledContent("Pairing code") {
@@ -342,6 +341,17 @@ struct ConnectionEditor: View {
                 if !Task.isCancelled { outcome = (error.localizedDescription, true) }
             }
             installation = nil
+        }
+    }
+}
+
+extension ConnectionEditor {
+    /// Saves by itself, and shows changes of the halo on open windows.
+    init(draft: ConnectionDraft, macs: Macs, onSaved: @escaping (SavedConnection) -> Void = { _ in }) {
+        self.init(draft: draft, isConnected: macs.connected.contains { $0.id == draft.id },
+                  onHalo: { macs.store.haloPreview = $0.map { (draft.id, $0) } }, askForNotifications: { await macs.notifier?.askPermission() ?? false }) { connection in
+            macs.saveEdited(connection)
+            onSaved(connection)
         }
     }
 }

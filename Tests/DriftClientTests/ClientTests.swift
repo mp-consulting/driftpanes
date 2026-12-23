@@ -145,10 +145,11 @@ struct ClientTests {
         strip.slideOut(at: EdgePlace(screen: screen, side: .minY, pointer: CGPoint(x: screen.frame.minX, y: screen.frame.minY), depth: 120))
         #expect(strip.frame.minX == screen.frame.minX + 8 && strip.frame.minY == screen.frame.minY + 120)
         #expect(agent.received.filter { $0 == .requestApps }.count == 1)
-        try await Task.sleep(for: .milliseconds(300))
-        let tile = try #require(strip.tileFrame("chess"))
-        strip.pointerMoved(to: CGPoint(x: strip.frame.minX + tile.midX, y: strip.frame.minY + tile.midY))
-        #expect(strip.shownLabel == "Chess")
+        // Once it's out and laid out.
+        try await eventually {
+            if let tile = strip.tileFrame("chess") { strip.pointerMoved(to: CGPoint(x: strip.frame.minX + tile.midX, y: strip.frame.minY + tile.midY)) }
+            return strip.shownLabel == "Chess"
+        }
         // What is here comes forward, without asking the other Mac.
         var isDone = false
         model.onDockDone = { isDone = true }
@@ -1223,6 +1224,44 @@ struct ClientTests {
         try await eventually { agent.received.dropFirst(count).contains(.fitScreen(windowID: screen.id, size: here)) }
         agent.peer?.send(.screenFitted(windowID: screen.id, isFitted: false))
         try await eventually { !model.fitsScreen && model.errorMessage != nil }
+    }
+
+    @Test func settingsChangeWhileConnected() async throws {
+        defer { finish() }
+        let port = try await agent.start()
+        let macs = Macs(store: model.store)
+        macs.add(model)
+        let saved = SavedConnection(name: "Fake", route: .address(host: "127.0.0.1", port: port.rawValue), code: agent.code.formatted, color: .blue)
+        model.store.save(saved)
+        model.connect(to: saved)
+        try await eventually { agent.peer != nil && model.isConnected }
+        // Someone there pressed Esc.
+        agent.peer?.send(.curtainEnded(.escape))
+        try await eventually { !model.hidesScreen }
+        try await eventually { agent.received.contains { if case .quality = $0 { true } else { false } } }
+        let before = agent.received.count
+
+        macs.editSettings(of: model)
+        var draft = try #require(macs.edited)
+        draft.name = "Renamed"
+        draft.quality = .highPerformance
+        draft.color = .red
+        draft.port = "5000"
+        macs.saveEdited(try #require(draft.connection))
+        #expect(model.name == "Renamed" && model.color == .red && model.isConnected)
+        #expect(model.store.connections.map(\.name) == ["Renamed"] && model.store.connections[0].route == .address(host: "127.0.0.1", port: 5000))
+        try await eventually { agent.received.dropFirst(before).contains(.quality(.highPerformance)) }
+        // Nobody asked for the black screen again.
+        #expect(!model.hidesScreen && !agent.received.dropFirst(before).contains(.curtain(true)))
+
+        model.hidesScreen = true
+        try await eventually { agent.received.dropFirst(before).contains(.curtain(true)) }
+        macs.editSettings(of: model)
+        draft = try #require(macs.edited)
+        draft.hidesScreen = false
+        macs.saveEdited(try #require(draft.connection))
+        try await eventually { agent.received.last { if case .curtain = $0 { true } else { false } } == .curtain(false) }
+        #expect(!model.hidesScreen && model.store.connections[0].hidesScreen == false)
     }
 
     @Test func anAppThatAClickBroughtUpOpensHere() async throws {

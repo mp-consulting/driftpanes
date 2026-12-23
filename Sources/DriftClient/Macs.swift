@@ -14,6 +14,9 @@ final class Macs {
     /// The connection list is shown, although there are connected Macs.
     var isChoosing = false { didSet { updateVisible() } }
 
+    /// The connection whose settings are open over the window list. Here, because they stay open when the connection ends, as while the agent is updated.
+    var edited: ConnectionDraft?
+
     @ObservationIgnored var isListVisible = false { didSet { updateVisible() } }
     @ObservationIgnored var menus: MenuMirror? { didSet { connectMenus() } }
     @ObservationIgnored var dock: DockIcons?
@@ -62,6 +65,14 @@ final class Macs {
     @ObservationIgnored var onAttention: (() -> Void)?
 
     func session(for connection: SavedConnection) -> ClientModel? { active.first { $0.id == connection.id } }
+
+    func editSettings(of model: ClientModel) { edited = model.savedConnection.map(ConnectionDraft.init) }
+
+    /// From the editor.
+    func saveEdited(_ connection: SavedConnection) {
+        session(for: connection)?.apply(connection)
+        store.saveEdited(connection)
+    }
 
     /// Goes to the Mac if it's connected already.
     func connect(to connection: SavedConnection) { connect(to: connection, keepsTrying: false) }

@@ -22,6 +22,9 @@ final class ConnectionSettings {
         return store.save(saved)
     }
 
+    /// Saved by the editor.
+    func rename(_ name: String) { current?.name = name }
+
     /// Where its windows were, for the next time.
     func keep(_ places: [WindowPlace]) {
         if latest?.places != places { change { $0.places = places } }

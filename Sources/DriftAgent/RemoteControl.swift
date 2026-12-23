@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import DriftCore
+import os
 import ScreenCaptureKit
 
 /// What a session does with this Mac's mouse, keyboard and windows. Tests only write it down.
@@ -24,6 +25,7 @@ protocol InputControl: AnyObject {
 
 /// Replays the client's mouse and keyboard on this Mac, and moves its windows.
 final class RemoteControl: InputControl {
+    private let log = Logger(subsystem: "com.mpconsulting.DriftpaneAgent", category: "session")
     private struct TitleBarDrag {
         var id: CGWindowID
         var start: CGRect
@@ -161,7 +163,10 @@ final class RemoteControl: InputControl {
         guard let user = Users.fullName(of: user) else { return .noSuchUser }
         releaseAll()
         guard let display = display.source else { return .notFound }
-        guard await showPasswordField(of: user, on: display, without: apps) else { return Permissions.isLocked ? .notFound : nil }
+        var isUnclear = false
+        guard await showPasswordField(of: user, on: display, without: apps, isUnclear: &isUnclear) else {
+            return !Permissions.isLocked ? nil : isUnclear ? .unclear : .notFound
+        }
         // Anything left from an earlier try.
         for _ in 0..<40 { guard await lockScreenKey(51) else { return nil } }
         let layout = KeyboardLayout.current()
@@ -180,36 +185,42 @@ final class RemoteControl: InputControl {
     }
 
     /// Goes from wherever the lock screen is to the password field of this user. False if it doesn't get there.
-    private func showPasswordField(of user: String, on display: SCDisplay, without apps: [SCRunningApplication]) async -> Bool {
-        var isSure = false
-        for _ in 0..<12 {
+    private func showPasswordField(of user: String, on display: SCDisplay, without apps: [SCRunningApplication], isUnclear: inout Bool) async -> Bool {
+        let users = Users.all.map(\.name)
+        var way = LockScreenWay(to: user, among: users)
+        for _ in 0..<18 {
             guard !Task.isCancelled, Permissions.isLocked else { return false }
             guard let picture = await Thumbnail.picture(of: display, without: apps) else {
                 // The screen may still be coming on.
-                isSure = false
+                way.missed()
                 try? await Task.sleep(for: .milliseconds(1000))
                 continue
             }
-            let step = await Self.nextStep(to: user, among: Users.all.map(\.name), in: picture)
-            // Twice in a row: the screen may have been changing.
-            if step == .type, isSure { return true }
-            isSure = step == .type
+            let labels = await Self.read(picture, users: users)
+            let move = way.next(seeing: labels)
+            isUnclear = way.wasUnclear
+            // Not what is written there: that's names.
+            log.notice("Lock screen: \(move.rawValue, privacy: .public), \(labels.count) texts, \(picture.width)×\(picture.height)")
             guard Permissions.isLocked else { return false }
-            switch step {
-            case .type: break
-            case .wake: clickLockScreen(CGPoint(x: 0.2, y: 0.5), of: display)
-            case .choose(let point): clickLockScreen(point, of: display)
-            case .goBack: guard await lockScreenKey(53) else { return false }
-            case .noSuchUser: return false
+            switch move {
+            case .type: return true
+            case .giveUp: return false
+            case .wait: break
+            case .click: clickLockScreen(way.target, of: display)
+            case .clearAndClickBeside:
+                for _ in 0..<40 { guard await lockScreenKey(51) else { return false } }
+                clickLockScreen(Self.beside, of: display)
+            case .clickBeside: clickLockScreen(Self.beside, of: display)
+            case .escape: guard await lockScreenKey(53) else { return false }
             }
-            try? await Task.sleep(for: .milliseconds(isSure ? 200 : 1000))
+            try? await Task.sleep(for: .milliseconds(move == .wait ? 250 : 1000))
         }
         return false
     }
 
-    @concurrent private nonisolated static func nextStep(to user: String, among users: [String], in picture: CGImage) async -> LockScreen.Step {
-        LockScreen.step(toUnlock: user, among: users, seeing: LockScreen.read(picture))
-    }
+    private static let beside = CGPoint(x: 0.2, y: 0.5)
+
+    @concurrent private nonisolated static func read(_ picture: CGImage, users: [String]) async -> [LockScreen.Label] { LockScreen.read(picture, users: users) }
 
     private func clickLockScreen(_ point: CGPoint, of display: SCDisplay) {
         let point = CGPoint(x: display.frame.minX + point.x * display.frame.width, y: display.frame.minY + point.y * display.frame.height)

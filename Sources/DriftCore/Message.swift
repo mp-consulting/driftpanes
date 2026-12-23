@@ -16,6 +16,11 @@ public struct RemoteWindow: Codable, Sendable, Hashable, Identifiable {
     public static func isScreen(_ id: UInt32) -> Bool { id >= firstScreenID }
     public var isScreen: Bool { Self.isScreen(id) }
 
+    /// The two ends of the menu bar: the icons, whose video starts like a window's, and the Apple menu, which only takes clicks.
+    public static let menuBarID = firstScreenID - 1
+    public static let appleMenuID = firstScreenID - 2
+    public static func isMenuBar(_ id: UInt32) -> Bool { id == menuBarID || id == appleMenuID }
+
     public init(id: UInt32, app: String, title: String, frame: CGRect, isOnScreen: Bool = true) {
         self.isOnScreen = isOnScreen
         self.id = id
@@ -34,14 +39,23 @@ public struct Popup: Codable, Sendable, Hashable, Identifiable {
     public var offset: CGPoint
     /// Menus close when the user clicks elsewhere. Sheets and alerts don't.
     public var isMenu: Bool
+    /// The invisible rim of its window on every side, in points. In the picture too, but not to be shown.
+    public var margin: Double
 
-    public init(id: UInt32, parentID: UInt32, frame: CGRect, offset: CGPoint, isMenu: Bool = false) {
+    public init(id: UInt32, parentID: UInt32, frame: CGRect, offset: CGPoint, isMenu: Bool = false, margin: Double = 0) {
         self.isMenu = isMenu
+        self.margin = margin
         self.id = id
         self.parentID = parentID
         self.frame = frame
         self.offset = offset
     }
+}
+
+extension Popup {
+    /// Without the rim.
+    public var visibleFrame: CGRect { WindowRules.trimmed(frame, by: margin) }
+    public var visibleOffset: CGPoint { CGPoint(x: offset.x + (visibleFrame.minX - frame.minX), y: offset.y + (visibleFrame.minY - frame.minY)) }
 }
 
 /// An app the launcher can open. `id` is its bundle identifier.
@@ -53,14 +67,20 @@ public struct InstalledApp: Codable, Sendable, Equatable, Identifiable {
     public var launches: Int?
     public var lastUsed: Date?
     public var isRunning: Bool
+    /// `nil` from an older agent.
+    public var isInDock: Bool?
+    /// `nil` if it isn't kept there.
+    public var dockPosition: Int?
 
-    public init(id: String, name: String, daysUsed: Int? = nil, launches: Int? = nil, lastUsed: Date? = nil, isRunning: Bool = false) {
+    public init(id: String, name: String, daysUsed: Int? = nil, launches: Int? = nil, lastUsed: Date? = nil, isRunning: Bool = false, isInDock: Bool? = nil, dockPosition: Int? = nil) {
         self.id = id
         self.name = name
         self.daysUsed = daysUsed
         self.launches = launches
         self.lastUsed = lastUsed
         self.isRunning = isRunning
+        self.isInDock = isInDock
+        self.dockPosition = dockPosition
     }
 }
 
@@ -101,7 +121,7 @@ public struct AgentStatus: Codable, Sendable, Equatable {
     public var appVersion: String?
 
     /// Raise it whenever a message changes: client and agent only understand their own version.
-    public static let currentVersion = 13
+    public static let currentVersion = 17
 
     public init(name: String, canCapture: Bool, canControl: Bool, isLocked: Bool? = false, lockedSince: Date? = nil, user: String? = nil, version: Int? = currentVersion, appVersion: String? = nil) {
         self.name = name
@@ -120,6 +140,8 @@ public enum UnlockProblem: String, Codable, Sendable {
     case noSuchUser
     /// The lock screen didn't show that user's password field, so nothing was typed.
     case notFound
+    /// Someone else there has the same name but for an emoji, and it wasn't clear whose field it was. Nothing was typed.
+    case unclear
     /// The Mac shows that user's session now. This one stays locked.
     case otherSession
 }
@@ -206,6 +228,9 @@ public enum AgentMessage: Codable, Sendable, Equatable {
     /// The user is dragging the window by its title bar: the client moves its own window from here on.
     case windowDragStarted(windowID: UInt32)
     case menu(windowID: UInt32, entries: [MenuEntry])
+    /// The size of the menu bar's end with the icons, after `startStream` for it and when it changes. `nil` while there is no menu bar,
+    /// such as when an app fills the screen.
+    case menuBar(icons: CGSize?)
     /// Answers every press of a mouse button, once it was passed on or not.
     case clicked(windowID: UInt32, problem: ClickProblem?)
     /// Answers `unlock`. Success shows in the status.
@@ -221,6 +246,8 @@ public enum AgentMessage: Codable, Sendable, Equatable {
     case filesCopied(id: UInt32, names: [String], size: Int64?)
     /// Something was copied there that stays there, such as a password.
     case copiedPrivately
+    /// Answers `fitScreen`. False if that display has no size like it.
+    case screenFitted(windowID: UInt32, isFitted: Bool)
     /// Answers `dropFiles`, `dropDraggedFiles` and `copyFiles`.
     case filesDropped(transferID: UInt32, problem: String?)
     /// Answers `pair`: the key that connects this client from now on. Kept secret like the pairing code.
@@ -243,6 +270,8 @@ public enum ClientMessage: Codable, Sendable, Equatable {
     case unlock(user: String, password: String)
     /// Black on the agent's own displays, or not.
     case curtain(Bool)
+    /// Gives the display of a floated whole screen about this size, until its stream stops. `nil` for its own.
+    case fitScreen(windowID: UInt32, size: CGSize?)
     case startStream(windowID: UInt32)
     case stopStream(windowID: UInt32)
     case requestKeyframe(windowID: UInt32)
@@ -263,6 +292,8 @@ public enum ClientMessage: Codable, Sendable, Equatable {
     case scroll(ScrollInput)
     case key(KeyInput)
     case releaseAllInput
+    /// Closes what is open from the menu bar.
+    case closeMenus
     case requestMenu(windowID: UInt32)
     /// `path` holds indexes into the menu tree. `title` guards against the menu having changed.
     case performMenuItem(windowID: UInt32, path: [Int], title: String)

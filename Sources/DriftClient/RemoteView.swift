@@ -8,6 +8,8 @@ import SwiftUI
 final class RemoteView: NSView {
     let windowID: UInt32
     private let isPopup: Bool
+    /// Hangs from the top of the screen, where it works while another app is in front.
+    private let isInMenuBar: Bool
     private let files: FileTransfers
     private let send: (ClientMessage) -> Void
     private let progressLabel = CATextLayer()
@@ -35,6 +37,15 @@ final class RemoteView: NSView {
     private let videoLayer = CALayer()
     private let cornerMask = CAShapeLayer()
     private var cornerRadius: CGFloat = 0
+    /// What the picture has around it that isn't shown, in the other Mac's points.
+    var margin: CGFloat = 0 {
+        didSet {
+            guard margin != oldValue else { return }
+            // Until the real one is known. Only macOS's own menus have a margin.
+            if cornerRadius == 0 { cornerRadius = 12 * scale }
+            needsLayout = true
+        }
+    }
     /// Local points per remote point.
     var scale: CGFloat { didSet { if scale != oldValue { placeVideo() } } }
     /// The size of the current video in remote points, like the next two.
@@ -66,9 +77,10 @@ final class RemoteView: NSView {
 
     var isMouseDown: Bool { !pressedButtons.isEmpty }
 
-    init(windowID: UInt32, isPopup: Bool = false, scale: CGFloat, files: FileTransfers, send: @escaping (ClientMessage) -> Void) {
+    init(windowID: UInt32, isPopup: Bool = false, isInMenuBar: Bool = false, scale: CGFloat, files: FileTransfers, send: @escaping (ClientMessage) -> Void) {
         self.windowID = windowID
         self.isPopup = isPopup
+        self.isInMenuBar = isInMenuBar
         self.scale = scale
         self.files = files
         self.send = send
@@ -93,9 +105,9 @@ final class RemoteView: NSView {
         progressLabel.backgroundColor = CGColor(gray: 0.1, alpha: 0.85)
         progressLabel.cornerRadius = 11
         host.addSublayer(progressLabel)
-        registerForDraggedTypes([.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
+        if !isInMenuBar { registerForDraggedTypes([.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }) }
         // Pop-ups never become key, but menus need the pointer to highlight their items.
-        let activity: NSTrackingArea.Options = isPopup ? .activeInActiveApp : .activeInKeyWindow
+        let activity: NSTrackingArea.Options = isInMenuBar ? .activeAlways : isPopup ? .activeInActiveApp : .activeInKeyWindow
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .inVisibleRect, activity], owner: self))
     }
 
@@ -227,7 +239,7 @@ final class RemoteView: NSView {
     // MARK: Focus
 
     override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { !isPopup }
+    override var acceptsFirstResponder: Bool { !isPopup || isInMenuBar }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { isPopup }
 
     func setCornerRadius(_ radius: CGFloat) {
@@ -241,6 +253,7 @@ final class RemoteView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
+        guard margin == 0 else { return videoLayer.frame = bounds.insetBy(dx: -margin * scale, dy: -margin * scale) }
         guard let pictureSize else { return videoLayer.frame = bounds }
         let isFollowing = contentSize != nil || isResizing
         let picture = CGRect(origin: .zero, size: CGSize(width: pictureSize.width * scale, height: pictureSize.height * scale))
@@ -326,7 +339,7 @@ final class RemoteView: NSView {
         if phase == .down || phase == .up { remoteDrag = nil }
         let position = normalized(event)
         // Moves outside the picture would steer the remote cursor onto other windows.
-        if phase == .move, !(0...1).contains(position.x) || !(0...1).contains(position.y) { return }
+        if phase == .move, !bounds.contains(convert(event.locationInWindow, from: nil)) { return }
         let input = ClientMessage.mouse(MouseInput(
             windowID: windowID, phase: phase, button: phase == .move ? 0 : event.buttonNumber, position: position,
             clickCount: phase == .down || phase == .up ? event.clickCount : 1, modifiers: flags(event)))
@@ -389,7 +402,13 @@ final class RemoteView: NSView {
 
     private func normalized(_ event: NSEvent) -> CGPoint {
         let point = convert(event.locationInWindow, from: nil)
-        return CGPoint(x: point.x / max(bounds.width, 1), y: point.y / max(bounds.height, 1))
+        return normalized(point)
+    }
+
+    /// In the whole picture, of which this may only show the middle.
+    private func normalized(_ point: CGPoint) -> CGPoint {
+        let picture = bounds.insetBy(dx: -margin * scale, dy: -margin * scale)
+        return CGPoint(x: (point.x - picture.minX) / max(picture.width, 1), y: (point.y - picture.minY) / max(picture.height, 1))
     }
 
     // MARK: Keyboard
@@ -497,7 +516,7 @@ extension RemoteView: NSDraggingSource {
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         let point = convert(sender.draggingLocation, from: nil)
-        let position = CGPoint(x: point.x / max(bounds.width, 1), y: point.y / max(bounds.height, 1))
+        let position = normalized(point)
         if let source = sender.draggingSource as? RemoteView, let drag = source.takenDrag {
             if source.files === files {
                 // From one window to another of the same Mac: the files are already there.

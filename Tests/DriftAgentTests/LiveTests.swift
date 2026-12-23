@@ -42,8 +42,25 @@ struct AppLibraryTests {
         #expect(FileManager.default.fileExists(atPath: try #require(library.locations[id]).path))
     }
 
+    @Test func knowsWhatIsInTheDock() async {
+        let library = await AppLibrary.load()
+        #expect(library.apps.first { $0.id == "com.apple.finder" }?.isInDock == true)
+        #expect(library.apps.allSatisfy { $0.isInDock != nil && (!$0.isRunning || $0.isInDock == true) })
+    }
+
     @Test func leavesOutWhatHasNoWindows() async {
         let library = await AppLibrary.load()
         #expect(library.apps.allSatisfy { !$0.name.isEmpty && !$0.name.hasPrefix(".") })
+    }
+
+    @Test func findsTheMenuBarIcons() async throws {
+        let clock = ContinuousClock(), start = clock.now
+        let all = await MenuBarIcons.frames(of: nil)
+        let full = clock.now - start
+        let again = await MenuBarIcons.frames(of: Array(all.keys))
+        let display = CGDisplayBounds(CGMainDisplayID())
+        let bar = try #require(WindowInfo.onScreen().first { MenuBarRules.isBar(layer: $0.layer, frame: $0.frame, on: display) }?.frame)
+        print("LIVE", all.values.map(\.count).reduce(0, +), "icons in", full, "then", clock.now - start - full, MenuBarRules.icons(all.values.flatMap(\.self), in: bar))
+        #expect(!all.isEmpty && again.count == all.count)
     }
 }

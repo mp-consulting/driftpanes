@@ -45,6 +45,7 @@ final class RemoteLock {
         case .notAllowed: fail("The agent needs Screen Recording and full Accessibility access to do that.")
         case .noSuchUser: fail("\(name) has no user \u{201C}\(user)\u{201D}.")
         case .notFound: fail("Couldn't find \(user.isEmpty ? "the user" : user) on the lock screen. Nothing was typed.")
+        case .unclear: fail("Someone else on \(name) has nearly the same name, so it wasn't clear whose password field it was. Nothing was typed.")
         case .otherSession: fail("\(name) shows \(user)'s session now. These windows stay locked.")
         }
     }
@@ -96,9 +97,10 @@ struct UnlockForm: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(password.isEmpty || lock.isUnlocking)
-            Text(detail)
+            // Red text this small is hard to read here, so only the sign is red.
+            (lock.problem == nil ? Text(detail) : Text("\(Image(systemName: "exclamationmark.triangle.fill")) ").foregroundStyle(.red) + Text(detail))
                 .font(.caption)
-                .foregroundStyle(lock.problem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+                .foregroundStyle(lock.problem == nil ? .secondary : .primary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             Button("Use Screen Sharing Instead", action: openScreen).buttonStyle(.link).font(.caption)

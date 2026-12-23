@@ -8,7 +8,7 @@ struct WindowTarget {
     var pid: pid_t
     var title: String
     var isPopup: Bool
-    /// Set for a whole screen, where input goes to whatever is there.
+    /// Set for a whole screen, where input goes to whatever is there, and for the ends of the menu bar.
     var screen: CGRect?
 
     var frame: CGRect? { screen ?? WindowInfo.frame(of: id) }
@@ -25,6 +25,22 @@ nonisolated struct WindowInfo {
     var title = ""
     /// `false` while minimized, hidden or on another Space.
     var isOnScreen = false
+    /// The invisible rim of a menu.
+    var margin: CGFloat = 0
+    var visibleFrame: CGRect { WindowRules.trimmed(frame, by: margin) }
+
+    private static let menuLayer = Int(CGWindowLevelForKey(.popUpMenuWindow))
+
+    /// Also knows how much of a menu can be seen, which takes a look at the hidden windows.
+    static func onScreenWithMargins() -> [WindowInfo] {
+        var shown = onScreen()
+        guard shown.contains(where: { $0.layer == menuLayer }) else { return shown }
+        let twins = Dictionary(grouping: list(.optionAll, relativeTo: kCGNullWindowID).filter { $0.layer == menuLayer && !$0.isOnScreen }, by: \.pid)
+        for index in shown.indices where shown[index].layer == menuLayer {
+            shown[index].margin = WindowRules.menuMargin(of: shown[index].frame, twins: (twins[shown[index].pid] ?? []).map(\.frame))
+        }
+        return shown
+    }
 
     static func onScreen() -> [WindowInfo] { list(.optionOnScreenOnly, relativeTo: kCGNullWindowID) }
 

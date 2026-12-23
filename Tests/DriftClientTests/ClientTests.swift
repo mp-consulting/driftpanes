@@ -3,6 +3,7 @@ import CoreMedia
 import CoreVideo
 import DriftCore
 import Network
+import SwiftUI
 import Testing
 @testable import DriftClient
 
@@ -77,6 +78,92 @@ struct ClientTests {
         return try #require(model.controllers[1])
     }
 
+    @Test func theMenuBarSlidesOutAndBringsItsMenus() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        agent.peer?.send(.status(AgentStatus(name: "Fake", canCapture: true, canControl: true)))
+        try await eventually { model.status != nil }
+        #expect(model.menuBar == nil)
+        model.showsMenuBar = true
+        let strip = try #require(model.menuBar), screen = try #require(NSScreen.main)
+        let icons = RemoteWindow.menuBarID, top = screen.visibleFrame.maxY
+        strip.slideOut(on: screen, x: screen.frame.maxX - 5, top: top)
+        try await eventually { agent.received.contains(.startStream(windowID: icons)) }
+        #expect(strip.shownMessage == "Loading…")
+        agent.peer?.send(.menuBar(icons: nil))
+        try await eventually { strip.shownMessage == "No menu bar there right now" }
+        agent.peer?.send(.menuBar(icons: CGSize(width: 300, height: 30)))
+        try await eventually { strip.shownMessage == "Loading…" }
+        #expect(strip.panelFrame.maxX <= screen.frame.maxX)
+        try await Task.sleep(for: .milliseconds(300))
+        agent.peer?.send(.popups([Popup(id: 9, parentID: icons, frame: CGRect(x: 700, y: 30, width: 200, height: 300), offset: CGPoint(x: 0, y: 30), isMenu: true),
+                                  Popup(id: 8, parentID: 1, frame: .zero, offset: .zero)]))
+        try await eventually { strip.popupFrames.count == 1 }
+        #expect(abs(strip.popupFrames[0].maxY - strip.panelFrame.minY) <= 5 && strip.hasMenus)
+        agent.peer?.send(.popups([Popup(id: 10, parentID: icons, frame: CGRect(x: 625, y: -45, width: 350, height: 450), offset: CGPoint(x: -75, y: -45), isMenu: true, margin: 75)]))
+        try await eventually { strip.popupFrames.first?.size == CGSize(width: 200, height: 300) }
+        #expect(abs(strip.popupFrames[0].maxY - strip.panelFrame.minY) <= 5)
+        // Something was chosen: it stays out for what comes of it, and an app's window is shown.
+        agent.peer?.send(.popups([]))
+        try await eventually { !strip.hasMenus }
+        #expect(strip.isInUse)
+        agent.peer?.send(.windows([RemoteWindow(id: 77, app: "Chosen", title: "Settings", frame: CGRect(x: 0, y: 0, width: 300, height: 200))]))
+        agent.peer?.send(.windowOpened(windowID: 77))
+        try await eventually { model.floating.contains(77) }
+        agent.peer?.send(.popups([Popup(id: 11, parentID: icons, frame: CGRect(x: 700, y: 34, width: 200, height: 150), offset: CGPoint(x: 0, y: 34), isMenu: true)]))
+        try await eventually { strip.hasMenus }
+        agent.peer?.send(.status(AgentStatus(name: "Fake", canCapture: true, canControl: true, isLocked: true)))
+        try await eventually { strip.shownMessage == "Locked" }
+        strip.slideIn()
+        try await eventually { agent.received.contains(.closeMenus) }
+        #expect(!agent.received.contains(.stopStream(windowID: icons)))
+        model.showsMenuBar = false
+        try await eventually { agent.received.contains(.stopStream(windowID: icons)) }
+        #expect(model.menuBar == nil)
+    }
+
+    @Test func theDockSlidesOutAndOpensApps() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        agent.peer?.send(.status(AgentStatus(name: "Fake", canCapture: true, canControl: true)))
+        try await eventually { model.status != nil }
+        model.showsDock = true
+        let strip = try #require(model.dockStrip), screen = try #require(NSScreen.main)
+        #expect(strip.shownMessage == "Loading…")
+        try await eventually { agent.received.contains(.requestApps) }
+        agent.peer?.send(.apps([InstalledApp(id: "chess", name: "Chess", isInDock: true, dockPosition: 1), InstalledApp(id: "other", name: "Other", isInDock: false),
+                                InstalledApp(id: "editor", name: "Editor", isRunning: true, isInDock: true, dockPosition: 0)]))
+        try await eventually { strip.shownApps == ["editor", "chess"] && strip.shownMessage == nil }
+        strip.slideOut(at: EdgePlace(screen: screen, side: .minY, pointer: CGPoint(x: screen.frame.minX, y: screen.frame.minY), depth: 120))
+        #expect(strip.frame.minX == screen.frame.minX + 8 && strip.frame.minY == screen.frame.minY + 120)
+        #expect(agent.received.filter { $0 == .requestApps }.count == 1)
+        try await Task.sleep(for: .milliseconds(300))
+        let tile = try #require(strip.tileFrame("chess"))
+        strip.pointerMoved(to: CGPoint(x: strip.frame.minX + tile.midX, y: strip.frame.minY + tile.midY))
+        #expect(strip.shownLabel == "Chess")
+        // What is here comes forward, without asking the other Mac.
+        var isDone = false
+        model.onDockDone = { isDone = true }
+        strip.press("editor")
+        #expect(isDone && strip.openingApps.isEmpty)
+        strip.press("chess")
+        #expect(strip.openingApps == ["chess"])
+        try await eventually { agent.received.contains(.openApp(id: "chess")) }
+        #expect(!agent.received.contains(.openApp(id: "editor")))
+        agent.peer?.send(.windows([editor, RemoteWindow(id: 5, app: "Chess", title: "Game", frame: CGRect(x: 0, y: 0, width: 300, height: 200))]))
+        agent.peer?.send(.windowOpened(windowID: 5))
+        try await eventually { model.floating.contains(5) && strip.openingApps.isEmpty }
+        agent.peer?.send(.status(AgentStatus(name: "Fake", canCapture: true, canControl: true, isLocked: true)))
+        try await eventually { strip.shownMessage == "Locked" }
+        let count = agent.received.filter { $0 == .openApp(id: "chess") }.count
+        strip.press("chess")
+        #expect(agent.received.filter { $0 == .openApp(id: "chess") }.count == count)
+        strip.slideIn()
+        #expect(strip.shownLabel == nil && strip.frames.isEmpty)
+        model.showsDock = false
+        #expect(model.dockStrip == nil)
+    }
+
     private func finish() {
         model.disconnect()
         agent.stop()
@@ -114,6 +201,16 @@ struct ClientTests {
         let popup = try #require(controller.popups[9]).window
         #expect(popup.frame == CGRect(x: parent.minX + 30, y: parent.maxY - 40 - 90, width: 120, height: 90))
         #expect(!popup.canBecomeKey)
+        // The rim macOS puts around menus isn't shown, but it's part of the picture that clicks are counted in.
+        let rimmed = Popup(id: 10, parentID: 1, frame: CGRect(x: 5, y: 25, width: 300, height: 250), offset: CGPoint(x: -45, y: -35), isMenu: true, margin: 75)
+        agent.peer?.send(.popups([rimmed]))
+        try await eventually { controller.popups[10] != nil }
+        let entry = try #require(controller.popups[10])
+        #expect(entry.window.frame == CGRect(x: parent.minX + 30, y: parent.maxY - 40 - 100, width: 150, height: 100))
+        entry.view.mouseDown(with: try mouse(.leftMouseDown, 0, 100, in: entry.window))
+        try await eventually {
+            agent.received.contains(.mouse(MouseInput(windowID: 10, phase: .down, button: 0, position: CGPoint(x: 0.25, y: 0.3), clickCount: 1, modifiers: 0)))
+        }
         agent.peer?.send(.popups([]))
         try await eventually { controller.popups.isEmpty }
         #expect(controller.window.childWindows ?? [] == [controller.halo])
@@ -124,6 +221,24 @@ struct ClientTests {
         #expect(CoveredSides(of: usable, on: screen, usable: usable) == [.top, .left, .right])
         #expect(CoveredSides(of: CGRect(x: 0, y: 0, width: 800, height: 970), on: screen, usable: usable) == [.top, .bottom, .left])
         #expect(CoveredSides(of: usable.insetBy(dx: 10, dy: 10), on: screen, usable: usable) == [])
+    }
+
+    @Test func theLineInsideAWindowThinsOutInTheCorners() {
+        let window = CGRect(x: 0, y: 0, width: 400, height: 300)
+        /// Counted from the arc of the top left corner inwards, at an angle from straight up.
+        func thickness(_ sides: CoveredSides, _ degrees: Double) -> Double {
+            let line = sides.line(in: window, radius: 26, width: 2), angle = degrees * .pi / 180
+            return Double((0..<80).count { step in
+                let distance = 26 - (Double(step) + 0.5) / 20
+                return line.contains(CGPoint(x: 26 - sin(angle) * distance, y: 274 + cos(angle) * distance))
+            }) / 20
+        }
+        #expect(abs(thickness(.top, 0) - 2) < 0.1 && (0.5...1.3).contains(thickness(.top, 20)) && thickness(.top, 45) < 0.3 && thickness(.top, 80) == 0)
+        // Along both sides it's the same all the way.
+        #expect([0, 30, 45, 90].allSatisfy { abs(thickness([.top, .left], $0) - 2) < 0.1 })
+        let line = CoveredSides.top.line(in: window, radius: 26, width: 2)
+        #expect(line.contains(CGPoint(x: 200, y: 299)) && !line.contains(CGPoint(x: 1, y: 150)) && !line.contains(CGPoint(x: 200, y: 1)))
+        #expect(CoveredSides.top.line(in: window, radius: 0, width: 2).contains(CGPoint(x: 1, y: 299)))
     }
 
     @Test func aHaloInTheColorOfTheConnectionFollowsTheWindow() async throws {
@@ -337,6 +452,23 @@ struct ClientTests {
         #expect(try #require(popover.contentViewController?.view.window).frame.minY >= screen.visibleFrame.minY)
     }
 
+    /// Two fit next to each other, five are in a menu.
+    @Test(arguments: [2, 5])
+    func numbersSwitchBetweenMacs(count: Int) async throws {
+        let ids = (0..<count).map { _ in NSObject() }
+        let macs = ids.map { MacSwitcher.Mac(id: ObjectIdentifier($0), name: "Build Server", color: .blue) }
+        var picked = macs[0].id
+        let window = NSWindow(contentViewController: NSHostingController(rootView: MacSwitcher(macs: macs, selection: Binding { picked } set: { picked = $0 }).frame(width: 316)))
+        window.isReleasedWhenClosed = false
+        window.orderFrontRegardless()
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(200))
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                characters: "2", charactersIgnoringModifiers: "2", isARepeat: false, keyCode: 19))
+        #expect(window.performKeyEquivalent(with: key))
+        try await eventually { picked == macs[1].id }
+    }
+
     @Test func marksWindowsThatAreNotLive() async throws {
         defer { finish() }
         let view = try #require(try await connectAndFloat().view(for: 1))
@@ -423,6 +555,13 @@ struct ClientTests {
         agent.peer?.send(.windows([RemoteWindow(id: 9, app: "Other", title: "", frame: CGRect(x: 0, y: 0, width: 300, height: 200))]))
         try await eventually { model.listedApp == nil }
         try await eventually { agent.received.contains(.watchThumbnails(width: width)) }
+    }
+
+    @Test(arguments: ConnectionDraft.Kind.allCases)
+    func theEditorFitsOnASmallScreen(kind: ConnectionDraft.Kind) {
+        var draft = ConnectionDraft()
+        draft.kind = kind
+        #expect(NSHostingController(rootView: ConnectionEditor(draft: draft) { _ in }).view.fittingSize.height <= 600)
     }
 
     @Test func settingsOpenOnceWithTheUsualShortcut() throws {
@@ -993,6 +1132,45 @@ struct ClientTests {
         #expect(!agent.received.contains { if case .resize = $0 { true } else { false } })
         // Its menus are in the picture.
         #expect(!agent.received.contains(.requestMenu(windowID: screen.id)))
+    }
+
+    @Test func aWideScreenIsZoomedToAPartOrTakesThisShape() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        var screen = RemoteWindow(id: RemoteWindow.screenID(0), app: "Whole Screen", title: "Display", frame: CGRect(x: 0, y: 0, width: 5120, height: 1440))
+        agent.peer?.send(.windows([editor, screen]))
+        try await eventually { model.windows.count == 2 }
+        model.showWholeScreen()
+        let controller = try #require(model.controllers[screen.id]), view = try #require(controller.view(for: screen.id)), here = try #require(controller.localScreenSize)
+        func layOut() throws -> CGRect {
+            let content = try #require(controller.window.contentView)
+            content.layoutSubtreeIfNeeded()
+            return content.bounds
+        }
+        controller.show(.part(.right))
+        var bounds = try layOut()
+        #expect(abs(bounds.width / bounds.height - here.width / here.height) < 0.02)
+        #expect(abs(view.frame.maxX - bounds.maxX) < 2 && abs(view.frame.height - bounds.height) < 2 && view.frame.minX < -100)
+        controller.show(.part(.center))
+        bounds = try layOut()
+        #expect(abs(view.frame.midX - bounds.midX) < 2)
+        #expect(!agent.received.contains { if case .fitScreen = $0 { true } else { false } })
+
+        controller.show(.fitted)
+        try await eventually { agent.received.contains(.fitScreen(windowID: screen.id, size: here)) }
+        screen.frame.size = here
+        agent.peer?.send(.screenFitted(windowID: screen.id, isFitted: true))
+        agent.peer?.send(.windows([editor, screen]))
+        try await eventually { model.windows.contains { $0.frame.size == here } }
+        bounds = try layOut()
+        #expect(abs(view.frame.width - bounds.width) < 2 && model.fitsScreen)
+        // Next time right away.
+        controller.close()
+        let count = agent.received.count
+        model.showWholeScreen()
+        try await eventually { agent.received.dropFirst(count).contains(.fitScreen(windowID: screen.id, size: here)) }
+        agent.peer?.send(.screenFitted(windowID: screen.id, isFitted: false))
+        try await eventually { !model.fitsScreen && model.errorMessage != nil }
     }
 
     @Test func newWindowsOfTheSameAppFloatAndClosedOnesGo() async throws {

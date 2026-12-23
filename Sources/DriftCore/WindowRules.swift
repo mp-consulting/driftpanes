@@ -190,6 +190,38 @@ public enum WindowRules {
         return brightness.map { UInt8(min(255, Int($0) * 255 / solid)) }
     }
 
+    /// The invisible rim around a menu since macOS 27. Its window has a hidden twin of the same app, exactly as big as the menu.
+    /// Menus that apps draw themselves have neither.
+    public static func menuMargin(of frame: CGRect, twins: [CGRect]) -> CGFloat {
+        twins.lazy.map { twin -> CGFloat in
+            let sides = [twin.minX - frame.minX, twin.minY - frame.minY, frame.maxX - twin.maxX, frame.maxY - twin.maxY]
+            let margin = sides[0]
+            return margin >= 8 && twin.width >= 4 && twin.height >= 4 && sides.allSatisfy { abs($0 - margin) <= 1 } ? margin : 0
+        }.max() ?? 0
+    }
+
+    /// The see-through rim some panels leave for a shadow they draw themselves, in pixels: the same on every side, so what fits everywhere.
+    /// A shadow is much fainter than what casts it, but that may be glass and not entirely solid.
+    public static func seeThroughRim(width: Int, height: Int, alpha: (_ x: Int, _ y: Int) -> UInt8) -> Int {
+        guard width >= 8, height >= 8 else { return 0 }
+        let solid = max(alpha(width / 2, height / 2), alpha(width / 4, height / 2), alpha(width / 2, height / 4))
+        guard solid >= 96 else { return 0 }
+        let limit = UInt8(Int(solid) * 3 / 4)
+        // The middle one of three lines: an arrow or a gap is only in one.
+        func rim(_ length: Int, _ across: Int, _ value: (_ along: Int, _ across: Int) -> UInt8) -> Int {
+            [across / 4, across / 2, across * 3 / 4].map { line in (0..<length / 2).first { value($0, line) >= limit } ?? 0 }.sorted()[1]
+        }
+        let rim = min(rim(width, height) { alpha($0, $1) }, rim(width, height) { alpha(width - 1 - $0, $1) },
+                      rim(height, width) { alpha($1, $0) }, rim(height, width) { alpha($1, height - 1 - $0) })
+        return rim * 3 < min(width, height) ? rim : 0
+    }
+
+    /// Never less than nothing, whatever the other side says.
+    public static func trimmed(_ frame: CGRect, by margin: CGFloat) -> CGRect {
+        guard margin > 0, margin * 2 < min(frame.width, frame.height) else { return frame }
+        return frame.insetBy(dx: margin, dy: margin)
+    }
+
     /// Corner radius in pixels, from the alpha values of an image's top row: the clear run before the first solid pixel.
     public static func cornerRadius(topRowAlpha alpha: some Collection<UInt8>) -> Int {
         let clear = alpha.prefix { $0 < 128 }.count

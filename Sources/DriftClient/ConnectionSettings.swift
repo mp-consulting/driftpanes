@@ -47,5 +47,8 @@ final class ConnectionSettings {
     var quality: StreamQuality { current?.quality ?? .standard }
     var hearsApps: Bool { current?.hearsApps ?? UserDefaults.standard.object(forKey: "hearsApps") as? Bool ?? true }
     var hidesScreen: Bool { current.map { $0.hidesScreen ?? true } == true }
+    var showsMenuBar: Bool { (saved ?? current)?.showsMenuBar == true }
+    var showsDock: Bool { (saved ?? current)?.showsDock == true }
+    var fitsScreen: Bool { (saved ?? current)?.fitsScreen == true }
     var isExpanded: Bool { current?.isCollapsed != true }
 }

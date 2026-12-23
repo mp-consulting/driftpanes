@@ -27,33 +27,41 @@ its own window on your desktop, with its menus in your menu bar.
 - **One local window per remote window.** Move, resize, minimize and layer it like any other, also with
   window managers. Each remote app gets its own Dock icon, marked with a small screen. There is no extra title
   bar: you drag the window by its own, and it isn't confined to the remote screen.
-- **Sound.** You hear the apps whose windows you have open, and the other Mac stays quiet meanwhile. The speaker button
-  under the window grid turns it off.
+- **Sound.** You hear the apps whose windows you have open, and the other Mac stays quiet meanwhile. **Options**
+  under the window list turns it off.
 - **Pick by sight.** The sidebar lists the remote apps with open windows. Pick one to see a live picture of each of its
   windows, or "All Windows" for everything; a slider sets the size. Click windows one by one, or tick an app or "All windows".
 - **Fill the screen.** Double-click an empty part of a remote title bar, and again to go back.
 - **All windows of an app at once.** ⌃⌥↓ spreads out the windows of the remote app you're in, like App Exposé, including
   the ones you haven't opened here.
-- **The whole screen.** It's in the list too, and opens in a window of its own. The display button, or ⇧⌘S in the window list,
+- **The whole screen.** It's in the list too, and opens in a window of its own. Screen Sharing under **Options**, or ⇧⌘S in the window list,
   opens macOS's Screen Sharing instead, through an SSH tunnel if that's how you connect. Quitting Driftpanes closes that tunnel.
+- **A wide display on a smaller screen.** **Zoom** in the title bar of a whole screen shows its left, center or right in the
+  shape of your screen, or gives that Mac's display the shape of yours until you close the window. Windows there may move then.
 - **You see what is live.** A window that is still loading is blurred and says so. When the network stalls for a few seconds,
   every window says that too, until it catches up.
 - **You see what a click does.** The window says so when a click takes long or didn't get through, and why. While the other Mac is
   locked its windows can only be watched. **Unlock…** asks for the
   password and types it on that Mac's lock screen; neither app saves it. Change the user to unlock another account: that Mac then
   shows that account's session, and the windows of the first one may stay locked. Screen Sharing is there as the other way.
-- **Black screen**: the other Mac's own displays are black while you're connected. The eye button, or the connection's settings, turns
-  that off. Esc on that Mac shows them again, and you are told. It isn't a lock: mouse and keyboard there still work.
+- **Black screen**: the other Mac's own displays are black while you're connected. **Options** under the window list, or the connection's settings, turns
+  that off. Esc on that Mac shows them again; you are told, and can make them black again. It isn't a lock: mouse and keyboard there still work.
 - **Windows at the Dock.** The popup at Driftpanes' Dock icon has a second tab with the windows open on the other Mac.
   Pick one to bring it here.
-- **Sort and filter.** The app list starts with the apps used most on the other Mac. Its menu sorts by last use or name, and shows
-  only open apps.
+- **Sort and filter.** The app list shows what is in the other Mac's Dock, starting with the apps used most there. Its menu sorts by last
+  use or name, and shows only open apps or all of them. A search always goes through all.
 - **Launcher.** Click Driftpanes' Dock icon, or "Open App…". It lists the apps on the other Mac and opens one
   there, with its window here. Quit in a remote app's Dock menu quits it on the other Mac; "Stop Mirroring" only closes its windows here.
 - **Drag files both ways.** Drop files or folders on a remote window, or drag them out of one to the Finder or an app.
 - **Menus, dropdowns, sheets and alerts** open attached to their window. New windows of an app that is already floating
   float too.
 - **Remote menus in your menu bar.** The focused app's menus are rebuilt as native menus.
+- **The other Mac's menu bar icons.** Turn on "Menu bar at the top of the screen" for a connection, or Menu Bar in **Options** under the
+  window list. Rest the pointer at the top edge, and a strip in the connection's color slides out with that Mac's Apple menu and menu bar
+  icons. What they open appears below it. It goes away when the pointer leaves, or with a click elsewhere.
+- **The other Mac's Dock.** Turn on "Dock next to this Mac's Dock" for a connection, or Dock in **Options** under the window list. Rest the
+  pointer at the edge where your Dock is, and the other Mac's slides out next to it. A click brings an app's windows forward, or opens
+  it there. Folders, minimized windows and the Trash aren't in it.
 - **Your keyboard layout.** Text arrives as you typed it, accents, emoji and input methods included, and ⌘A is ⌘A even
   when one Mac is AZERTY and the other QWERTY.
 - **Clipboard** for text, rich text, links, images and PDFs. Yours is sent only when you move into a remote window.
@@ -68,7 +76,8 @@ its own window on your desktop, with its menus in your menu bar.
 - **Settings** in both apps with ⌘,: opening at login, updates and the shared menu bar icon here; the pairing code, port, paired Macs and permissions in the
   agent. While a remote window has the keyboard, ⌘, opens the remote app's settings instead. **Settings…** in the Driftpanes menu always opens these.
 - **Connection list** with Macs on the local network, by address, or over SSH.
-- **Several Macs at once.** The window list shows each connected Mac with its apps, which you can fold away. Every connection has a color, which marks its
+- **Several Macs at once.** The window list shows each connected Mac with its apps, which you can fold away. The launcher at the Dock icon has a tab
+  for each, or press ⌘1, ⌘2 and so on. Every connection has a color, which marks its
   apps' icons in the Dock. Copy on one Mac and paste on another, or drag files from one to the other.
   Its windows have a soft halo in that color. A slider in the connection's settings makes it a thin border, a smaller or larger glow, or turns it off. Where a window touches the menu bar
   or the edge of the screen, a thin line inside it takes the halo's place.
@@ -105,8 +114,8 @@ Both Macs need macOS 14 or later.
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/editor-dark.png"><img src="docs/screenshots/editor.png" width="440" alt="Editing an SSH connection"></picture>
 
 **Performance** is per connection, as in Screen Sharing. Standard works on most networks: 30 pictures a second and at most
-8 Mbit/s per window. High Performance is smoother and sharper with 60 pictures a second, and needs a fast network. The gauge
-button below the window list switches while you're connected.
+8 Mbit/s per window. High Performance is smoother and sharper with 60 pictures a second, and needs a fast network. **Options**
+below the window list switches while you're connected.
 
 SSH connections run `/usr/bin/ssh`, so your keys, config and known hosts apply. The key must work without typing a
 password, and you need to have connected to the host once in Terminal to accept its host key.
@@ -125,6 +134,7 @@ password, and you need to have connected to the host once in Terminal to accept 
   both Macs ask a public STUN server (Cloudflare or Google) for their own address to do this. It sees that address, and nothing else.
 - Codes, keys and the activity log are stored in `~/Library/Application Support/Driftpane/`, in files only your account can read.
 - Input only reaches windows you have floated, and their pop-ups. Floating the whole screen opens up all of it.
+  Showing the menu bar opens up the Apple menu, the icons and what opens from them.
 
 ## Limits
 
@@ -145,7 +155,7 @@ password, and you need to have connected to the host once in Terminal to accept 
 - Sound needs macOS 14.2 on the other Mac. It is sent as AAC, up to 160 kbit/s. On an uneven network it lags a little more, up to
   1.5 s, instead of breaking up.
 - Password prompts may show up blank, because macOS can keep them out of recordings. Answer them on the other Mac, or through
-  the Screen Sharing button. Screen Sharing has to be turned on there, in System Settings → General → Sharing.
+  Screen Sharing under Options. Screen Sharing has to be turned on there, in System Settings → General → Sharing.
 - A double-click only fills the screen when the remote app treats it as one on its title bar. On the title text it may not.
 - When an app won't take the size a window manager asks for, its picture is shrunk to fit.
 - One client at a time. A new one replaces the old one.

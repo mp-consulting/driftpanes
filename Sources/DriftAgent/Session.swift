@@ -14,6 +14,11 @@ final class Session {
     private let clipboard: Clipboard
     private let windows: FloatedWindows
     private let popups: PopupTracker
+    private let menuBar: FloatedMenuBar
+    /// The displays with another size than their own, by the whole screen they were changed for.
+    private var fitted: [CGWindowID: CGDirectDisplayID] = [:]
+    /// Displays may be gone for a moment while one changes.
+    private var screensSettle: ContinuousClock.Instant?
     private let resizer: WindowResizer
     private let pictures: WindowPictures
     private let launcher: AppLauncher
@@ -32,6 +37,7 @@ final class Session {
     private var isLocked = false
     private var isRefreshing = false
     private var needsAnotherRefresh = false
+    private var refreshes = 0
     private var sentWindows: [RemoteWindow]?
     private var sentStatus: AgentStatus?
 
@@ -44,6 +50,7 @@ final class Session {
         clipboard = system.makeClipboard()
         windows = FloatedWindows(peer: peer, system: system)
         popups = PopupTracker(peer: peer, system: system, windows: windows)
+        menuBar = FloatedMenuBar(peer: peer, system: system, windows: windows)
         resizer = WindowResizer(peer: peer, system: system, windows: windows, control: control)
         pictures = WindowPictures(peer: peer, windows: windows)
         launcher = AppLauncher(peer: peer, windows: windows, note: note)
@@ -58,7 +65,7 @@ final class Session {
                     await refresh()
                 }
                 files.lookForDrag()
-                if !windows.isEmpty { await lookAtScreen() }
+                if !windows.isEmpty || menuBar.isOpen { await lookAtScreen() }
                 sound.follow()
                 followMediaWay()
                 // Menus have to appear quickly, but only matter while something is floating.
@@ -69,6 +76,8 @@ final class Session {
 
     func end() {
         loop?.cancel()
+        fitted.keys.forEach(unfitScreen)
+        menuBar.close()
         pictures.end()
         launcher.end()
         windows.end()
@@ -107,7 +116,7 @@ final class Session {
     func handle(_ message: ClientMessage) {
         switch message {
         // Everything that ends in a click, a key or a window that moves happens in order.
-        case .mouse, .scroll, .key, .releaseAllInput, .focus, .resize, .resizing, .performMenuItem, .startStream, .stopStream, .curtain, .unlock,
+        case .mouse, .scroll, .key, .releaseAllInput, .closeMenus, .focus, .resize, .resizing, .performMenuItem, .startStream, .stopStream, .curtain, .fitScreen, .unlock,
              .takeFileDrag, .dropDraggedFiles, .quitApp, .requestMenu:
             lane.run { [weak self] in await self?.replay(message) }
         case .dropFiles(let id, let windowID, let position):
@@ -139,19 +148,31 @@ final class Session {
         // Nothing meant for a window may end up in the lock screen's password field.
         case .scroll(let input) where isLocked && !RemoteWindow.isScreen(input.windowID): break
         case .key(let input) where input.isDown && isLocked && !RemoteWindow.isScreen(input.windowID): break
+        // The menu bar takes keys only for what is open, and the wheel only over itself.
+        case .scroll(let input) where RemoteWindow.isMenuBar(input.windowID) && !CGRect(x: 0, y: 0, width: 1, height: 1).contains(input.position): break
+        case .key(let input) where input.isDown && RemoteWindow.isMenuBar(input.windowID) && !menuBar.takesKeys: break
+        case .closeMenus: if !isLocked { await menuBar.closeMenus(with: control) }
         case .scroll(let input): if let window = windows.target(input.windowID) { control.handle(input, in: window) }
-        case .key(let input): if let window = windows.target(input.windowID) { await control.handle(input, in: window) }
+        case .key(let input):
+            guard let window = windows.target(input.windowID) else { return }
+            if input.isDown, RemoteWindow.isMenuBar(input.windowID) { menuBar.pressed(input) }
+            await control.handle(input, in: window)
         case .releaseAllInput:
             files.mouseReleased()
             control.releaseAll()
         case .focus(let id): if let window = windows.target(id) { await control.focus(window) }
+        case .startStream(let id) where RemoteWindow.isMenuBar(id): menuBar.open()
+        case .stopStream(let id) where RemoteWindow.isMenuBar(id): menuBar.close()
         case .startStream(let id):
             let isNew = !windows.isStreaming(id)
             await windows.start(id)
             if isNew, windows.isStreaming(id) {
                 note(.window, RemoteWindow.isScreen(id) ? "Showed the whole screen" : "Showed a window of \(windows.catalog.listed.first { $0.id == id }?.app ?? "an app")")
             }
-        case .stopStream(let id): windows.stop(id)
+        case .stopStream(let id):
+            windows.stop(id)
+            unfitScreen(id)
+        case .fitScreen(let id, let size): await fitScreen(id, to: size)
         case .resize(let id, let size, let fills):
             guard let window = windows.target(id), window.screen == nil else { return }
             await resizer.resize(window, to: size, fills: fills)
@@ -173,13 +194,13 @@ final class Session {
         case .curtain(let isOn): await setCurtain(isOn)
         case .unlock(let user, let password): await unlock(user, with: password)
         case .takeFileDrag(let id): files.take(id)
-        case .dropDraggedFiles(let id, let windowID, let position): await files.dropDragged(id, on: windows.target(windowID), at: position)
+        case .dropDraggedFiles(let id, let windowID, let position) where !RemoteWindow.isMenuBar(windowID): await files.dropDragged(id, on: windows.target(windowID), at: position)
         default: break
         }
     }
 
     private func drop(_ dropped: [URL], on windowID: CGWindowID, at position: CGPoint) async -> Bool {
-        await files.drop(dropped, on: windows.target(windowID), at: position)
+        RemoteWindow.isMenuBar(windowID) ? false : await files.drop(dropped, on: windows.target(windowID), at: position)
     }
 
     private func unlockProblem(_ user: String, with password: String) async -> UnlockProblem? {
@@ -209,6 +230,28 @@ final class Session {
         await refresh()
     }
 
+    // MARK: Size of the screen
+
+    private func fitScreen(_ id: CGWindowID, to size: CGSize?) async {
+        guard let size else { return unfitScreen(id) }
+        guard windows.isStreaming(id), ScreenMode.isPossible(size), let display = windows.catalog.display(id) else { return }
+        let isFitted = system.fitScreen(display.id, size)
+        if isFitted {
+            fitted[id] = display.id
+            screensSettle = .now + .seconds(8)
+            note(.screen, "Changed the size of the screen")
+        }
+        peer.send(.screenFitted(windowID: id, isFitted: isFitted))
+        await refresh()
+    }
+
+    private func unfitScreen(_ id: CGWindowID) {
+        guard let display = fitted.removeValue(forKey: id) else { return }
+        screensSettle = .now + .seconds(8)
+        _ = system.fitScreen(display, nil)
+        note(.screen, "Brought back the size of the screen")
+    }
+
     // MARK: Curtain
 
     private func setCurtain(_ isOn: Bool) async {
@@ -220,8 +263,7 @@ final class Session {
         }
         // Whole screens leave it out before it's there, or the client would see black.
         windows.hidesOwnWindows = true
-        while isRefreshing, !isEnded { try? await Task.sleep(for: .milliseconds(20)) }
-        await refresh()
+        await refreshAnew()
         guard !isEnded else { return }
         if curtain.show() { note(.screen, "Made the screen black") } else { curtainEnded(.notAllowed) }
     }
@@ -244,9 +286,15 @@ final class Session {
         if let state { isLocked = state.isLocked }
         // A button that was already down still has to come up.
         if isLocked, input.phase != .up, !RemoteWindow.isScreen(input.windowID) { return .locked }
-        guard let window = windows.target(input.windowID) else { return .windowGone }
+        let isMenuBar = RemoteWindow.isMenuBar(input.windowID)
+        guard let input = isMenuBar ? await menuBar.prepare(input) : input, let window = windows.target(input.windowID) else {
+            // The menu bar can go while a button is down, such as when an app fills the screen.
+            if isMenuBar, input.phase == .up { control.releaseAll() }
+            return .windowGone
+        }
         if state?.canControl == false { return .notAllowed }
-        if input.button == 0, input.phase == .down { files.mousePressed(in: window.id) }
+        if input.phase == .up, window.isPopup { menuBar.released(over: window.id) }
+        if input.button == 0, input.phase == .down, !isMenuBar { files.mousePressed(in: window.id) }
         let before = window.screen == nil && !window.isPopup ? system.frame(window.id) : nil
         defer {
             if let before, input.button == 0, input.phase == .up, input.clickCount == 2, input.position.y * before.height < Self.titleBarHeight {
@@ -289,18 +337,26 @@ final class Session {
 
     // MARK: Windows
 
-    /// Only one runs at a time, so an older list can't overwrite a newer one.
+    /// Only one runs at a time, so an older list can't overwrite a newer one. Asked for meanwhile, the next one goes by itself:
+    /// requests can come faster than windows are listed, and whoever waits here, such as the input lane, would never get away.
     private func refresh() async {
         guard !isRefreshing else {
             needsAnotherRefresh = true
             return
         }
         isRefreshing = true
-        repeat {
-            needsAnotherRefresh = false
-            await refreshOnce()
-        } while needsAnotherRefresh && !isEnded
+        needsAnotherRefresh = false
+        await refreshOnce()
+        refreshes += 1
         isRefreshing = false
+        if needsAnotherRefresh, !isEnded { Task { await refresh() } }
+    }
+
+    /// Waits for one that begins now or later.
+    private func refreshAnew() async {
+        let needed = refreshes + (isRefreshing ? 2 : 1)
+        await refresh()
+        while refreshes < needed, !isEnded { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
     private func refreshOnce() async {
@@ -318,13 +374,14 @@ final class Session {
         do {
             let loaded = try await system.loadCatalog(windows.floating, popups.sheets)
             guard !isEnded else { return }
+            if let screensSettle, screensSettle > .now, loaded.displays.count < windows.catalog.displays.count { return }
             windows.catalog = loaded
         } catch {
             return log.error("Listing windows failed: \(error)")
         }
 
         for id in windows.floating where id != resizer.resizing {
-            if let frame = windows.catalog.all[id]?.frame ?? windows.catalog.display(id)?.frame { await windows.aim(id, at: frame) }
+            if let frame = windows.catalog.all[id]?.frame ?? windows.catalog.display(id)?.frame ?? windows.menuBarAreas[id] { await windows.aim(id, at: frame) }
         }
         let listed = windows.catalog.listed
         guard listed != sentWindows else { return }
@@ -350,10 +407,16 @@ final class Session {
     /// Pop-ups come and go, and the pictures follow the windows.
     private func lookAtScreen() async {
         let onScreen = system.onScreen()
-        let (opened, hasNewApp) = await popups.track(onScreen, focused: control.focusedID)
+        await menuBar.look(at: onScreen)
+        let chosen = menuBar.opened(in: onScreen)
+        var (opened, hasNewApp) = await popups.track(onScreen, focused: control.focusedID, menuBar: menuBar.popups(in: onScreen))
+        opened += chosen.filter { !opened.contains($0) }
         let frames = Dictionary(onScreen.map { ($0.id, $0.frame) }, uniquingKeysWith: { first, _ in first })
         let floating = windows.floating
-        let sizeChanged = resizer.resizing == nil && (sentWindows ?? []).contains { floating.contains($0.id) && frames[$0.id].map(\.size) != $0.frame.size && $0.isOnScreen }
+        // Whole screens aren't among the windows.
+        let sizeChanged = resizer.resizing == nil && (sentWindows ?? []).contains {
+            floating.contains($0.id) && !RemoteWindow.isScreen($0.id) && frames[$0.id].map(\.size) != $0.frame.size && $0.isOnScreen
+        }
         // The picture has to follow the window, and a new app must be left out of it.
         for id in floating where id != resizer.resizing { if let frame = frames[id] { await windows.aim(id, at: frame) } }
         if !opened.isEmpty || sizeChanged || hasNewApp { await refresh() }

@@ -26,12 +26,14 @@ final class AppLauncher {
         iconLoop = Task {
             library = await AppLibrary.load()
             peer.send(.apps(library.apps))
-            for app in library.apps {
+            // Those in the Dock are shown bigger, and first.
+            let dock = DockApps.tiles(library.apps)
+            for app in dock + library.apps.filter({ $0.isInDock != true }) {
                 guard let url = library.locations[app.id] else { continue }
                 // Windows come first.
                 while peer.unsentBytes > Backlog.background, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
                 guard !Task.isCancelled else { return }
-                if let png = Thumbnail.icon(NSWorkspace.shared.icon(forFile: url.path), pixels: 64) { peer.send(.launcherIcon(appID: app.id, png: png)) }
+                if let png = Thumbnail.icon(NSWorkspace.shared.icon(forFile: url.path), pixels: app.isInDock == true ? 128 : 64) { peer.send(.launcherIcon(appID: app.id, png: png)) }
                 await Task.yield()
             }
         }

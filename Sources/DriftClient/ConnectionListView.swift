@@ -103,6 +103,8 @@ struct ConnectionDraft: Identifiable {
     var code = ""
     var quality = StreamQuality.standard
     var hidesScreen = true
+    var showsMenuBar = false
+    var showsDock = false
     /// What the editor doesn't show stays as it is.
     private var original: SavedConnection?
     var color = ConnectionColor.blue
@@ -125,6 +127,8 @@ struct ConnectionDraft: Identifiable {
         code = connection.key == nil ? PairingCode(connection.code)?.formatted ?? connection.code : ""
         quality = connection.quality ?? .standard
         hidesScreen = connection.hidesScreen ?? true
+        showsMenuBar = connection.showsMenuBar ?? false
+        showsDock = connection.showsDock ?? false
         original = connection
         color = connection.color ?? .blue
         haloSize = connection.haloSize ?? .medium
@@ -165,6 +169,8 @@ struct ConnectionDraft: Identifiable {
         var connection = original ?? SavedConnection(id: id, name: shownName, route: route, code: code)
         (connection.name, connection.route, connection.code) = (shownName, route, code)
         (connection.quality, connection.hidesScreen, connection.color, connection.haloSize) = (quality, hidesScreen, color, haloSize)
+        connection.showsMenuBar = showsMenuBar
+        connection.showsDock = showsDock
         return connection
     }
 }
@@ -247,10 +253,21 @@ struct ConnectionEditor: View {
             } footer: {
                 Text("Hides what you do from people next to it. Anyone there can end it with Esc, so it doesn't replace locking.").foregroundStyle(.secondary)
             }
+            Section {
+                Toggle("Menu bar at the top of the screen", isOn: $draft.showsMenuBar)
+            } footer: {
+                Text("Rest the pointer at the top edge, and the other Mac's Apple menu and menu bar icons slide out.").foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Dock next to this Mac's Dock", isOn: $draft.showsDock)
+            } footer: {
+                Text("Rest the pointer at the edge where your Dock is, and the other Mac's Dock slides out.").foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
-        .frame(width: 440)
-        .fixedSize(horizontal: false, vertical: true)
+        // Fits every Mac's screen, whatever is added. The rest scrolls.
+        .frame(width: 440, height: 540)
+        .scrollIndicatorsFlash(onAppear: true)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             ToolbarItem(placement: .confirmationAction) {

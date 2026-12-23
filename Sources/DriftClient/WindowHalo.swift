@@ -42,6 +42,32 @@ struct CoveredSides: OptionSet {
         if window.minX - screen.minX < least { insert(.left) }
         if screen.maxX - window.maxX < least { insert(.right) }
     }
+
+    /// A line just inside these sides of a window. In a corner with a side that isn't covered it gets thinner until it's gone, because from
+    /// there on the border runs outside: both next to each other would be twice as thick.
+    func line(in window: CGRect, radius: CGFloat, width: CGFloat) -> CGPath {
+        let radius = min(radius, window.width / 2, window.height / 2)
+        let outline = CGPath(roundedRect: window, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        let left = contains(.left) ? width : 0, right = contains(.right) ? width : 0, top = contains(.top) ? width : 0, bottom = contains(.bottom) ? width : 0
+        let inner = CGRect(x: window.minX + left, y: window.minY + bottom, width: window.width - left - right, height: window.height - top - bottom)
+        guard inner.width > 0, inner.height > 0 else { return outline }
+        func corner(_ one: CGFloat, _ other: CGFloat) -> CGFloat {
+            let smaller = one > 0 && other > 0 ? width : one + other > 0 ? width * 1.5 : 0
+            return max(min(radius - smaller, inner.width / 2, inner.height / 2), 0)
+        }
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: inner.midX, y: inner.minY))
+        for (point, next, radius) in [
+            (CGPoint(x: inner.maxX, y: inner.minY), CGPoint(x: inner.maxX, y: inner.midY), corner(right, bottom)),
+            (CGPoint(x: inner.maxX, y: inner.maxY), CGPoint(x: inner.midX, y: inner.maxY), corner(right, top)),
+            (CGPoint(x: inner.minX, y: inner.maxY), CGPoint(x: inner.minX, y: inner.midY), corner(left, top)),
+            (CGPoint(x: inner.minX, y: inner.minY), CGPoint(x: inner.midX, y: inner.minY), corner(left, bottom)),
+        ] {
+            path.addArc(tangent1End: point, tangent2End: next, radius: radius)
+        }
+        path.closeSubpath()
+        return outline.subtracting(path)
+    }
 }
 
 struct HaloStyle: Equatable {
@@ -110,7 +136,6 @@ private final class GlowView: NSView {
     private let isHollow: Bool
     /// Just inside the window, on the sides where the glow can't be seen.
     private let line = CAShapeLayer()
-    private let lineSides = CAShapeLayer()
     var covered: CoveredSides = [] { didSet { if covered != oldValue { redrawLine() } } }
     var style = HaloStyle(color: .blue) { didSet { if style != oldValue { redraw() } } }
     var reach: CGFloat { style.size.reach }
@@ -124,8 +149,6 @@ private final class GlowView: NSView {
         layer = CALayer()
         wantsLayer = true
         layerContentsRedrawPolicy = .never
-        line.fillRule = .evenOdd
-        line.mask = lineSides
         layer?.addSublayer(line)
         redraw()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(redraw), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
@@ -151,27 +174,18 @@ private final class GlowView: NSView {
         return CGSize(width: min(side, bounds.width).rounded(), height: min(side, bounds.height).rounded())
     }
 
+    private static let border: CGFloat = 1.5
+    private var hasBorder: Bool { style.size == .border || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }
+
     private func redrawLine() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        let window = bounds.insetBy(dx: reach, dy: reach), width: CGFloat = 2
+        let window = bounds.insetBy(dx: reach, dy: reach), width: CGFloat = hasBorder ? Self.border : 2
         // Behind a real title bar it couldn't be seen.
         line.isHidden = !isHollow || covered.isEmpty || window.width <= width * 2 || window.height <= width * 2
         guard !line.isHidden else { return }
-        let path = CGMutablePath(), sides = CGMutablePath()
-        for inset in [0, width] {
-            let place = window.insetBy(dx: inset, dy: inset), radius = min(max(radius - inset, 0), place.width / 2, place.height / 2)
-            path.addRoundedRect(in: place, cornerWidth: radius, cornerHeight: radius)
-        }
-        // With the corners at its ends.
-        let depth = max(radius, width)
-        if covered.contains(.top) { sides.addRect(CGRect(x: window.minX, y: window.maxY - depth, width: window.width, height: depth)) }
-        if covered.contains(.bottom) { sides.addRect(CGRect(x: window.minX, y: window.minY, width: window.width, height: depth)) }
-        if covered.contains(.left) { sides.addRect(CGRect(x: window.minX, y: window.minY, width: depth, height: window.height)) }
-        if covered.contains(.right) { sides.addRect(CGRect(x: window.maxX - depth, y: window.minY, width: depth, height: window.height)) }
-        line.path = path
-        lineSides.path = sides
+        line.path = covered.line(in: window, radius: radius, width: width)
         effectiveAppearance.performAsCurrentDrawingAppearance { line.fillColor = style.color.nsColor.cgColor }
         line.opacity = isFocused || style.size == .border ? 1 : 0.6
     }
@@ -209,8 +223,8 @@ private final class GlowView: NSView {
             context.restoreGState()
         } }
         // Also around the smoke if the user asked macOS for clear edges.
-        if style.size == .border || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
-            context.addPath(outline(1.5))
+        if hasBorder {
+            context.addPath(outline(Self.border))
             context.setFillColor(tint)
             context.fillPath()
         }

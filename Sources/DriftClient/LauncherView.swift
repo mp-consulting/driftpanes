@@ -15,50 +15,39 @@ struct LauncherView: View {
     enum Tab { case apps, windows }
     @State var tab = Tab.apps
     @Environment(\.dismiss) private var dismiss
-    @State private var search = ""
+    @State var search = ""
     @State private var selection: String?
     @FocusState private var isSearching: Bool
 
     /// Kept, unlike the filter: apps missing for a reason long forgotten would only confuse.
     @AppStorage("appOrder") private var order = AppOrder.mostUsed
-    @State var isFiltered = false
+    @State var filter = AppFilter.dock
+    /// Windows that are here already.
+    @State private var isShownOnly = false
 
-    private var matches: [InstalledApp] {
-        order.sorted(model.apps.filter { (!isFiltered || $0.isRunning) && (search.isEmpty || $0.name.localizedStandardContains(search)) })
-    }
+    private var found: [InstalledApp] { order.sorted(model.apps.filter { search.isEmpty || $0.name.localizedStandardContains(search) }) }
+    /// An older agent doesn't say what is in the Dock.
+    private var appFilter: AppFilter { filter == .dock && !model.apps.contains { $0.isInDock == true } ? .all : filter }
+    private var matches: [InstalledApp] { found.filter(appFilter.includes) }
+    /// Whoever searches for an app may not know that it isn't in the Dock.
+    private var others: [InstalledApp] { appFilter == .dock && !search.isEmpty ? found.filter { !appFilter.includes($0) } : [] }
 
     private var windows: [RemoteWindow] {
         order.sorted(model.groups.flatMap(\.windows).filter {
-            (!isFiltered || model.floating.contains($0.id))
+            (!isShownOnly || model.floating.contains($0.id))
                 && (search.isEmpty || $0.title.localizedStandardContains(search) || $0.app.localizedStandardContains(search))
         }, apps: model.apps)
     }
 
     /// What the arrow keys go through.
-    private var ids: [String] { tab == .apps ? matches.map(\.id) : windows.map { String($0.id) } }
+    private var ids: [String] { tab == .apps ? (matches + others).map(\.id) : windows.map { String($0.id) } }
 
     var body: some View {
         VStack(spacing: 0) {
             if let macs, macs.connected.count > 1 {
-                Menu {
-                    Picker("Mac", selection: Binding { ObjectIdentifier(model) } set: { id in macs.connected.first { ObjectIdentifier($0) == id }.map(macs.show) }) {
-                        ForEach(macs.connected, id: \.id) { Text($0.name).tag(ObjectIdentifier($0)) }
-                    }
-                    .pickerStyle(.inline)
-                } label: {
-                    HStack(spacing: 6) {
-                        ConnectionBadge(color: model.color, size: 20)
-                        Text(model.name).font(.headline).lineLimit(1)
-                        Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
-                    }
-                    .contentShape(.rect)
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .padding(.top, 12)
-                .help("Show another connected Mac")
+                MacSwitcher(macs: macs.connected.map { MacSwitcher.Mac(id: ObjectIdentifier($0), name: $0.name, color: $0.color) },
+                            selection: Binding { ObjectIdentifier(model) } set: { id in macs.connected.first { ObjectIdentifier($0) == id }.map(macs.show) })
+                    .padding([.top, .horizontal], 12)
             }
             if showWindows != nil {
                 Picker("Show", selection: $tab) {
@@ -90,6 +79,14 @@ struct LauncherView: View {
                         List(selection: $selection) {
                             if tab == .apps {
                                 ForEach(matches) { app in row(app.id, title: app.name, icon: model.appIcons[app.id]) }
+                                if !others.isEmpty {
+                                    Section("Not in the Dock") {
+                                        ForEach(others) { app in row(app.id, title: app.name, icon: model.appIcons[app.id]) }
+                                    }
+                                }
+                                if appFilter == .dock, search.isEmpty {
+                                    Button("Show All Apps") { filter = .all }.buttonStyle(.link).frame(maxWidth: .infinity).padding(.vertical, 6)
+                                }
                             } else {
                                 ForEach(windows) { windowRow($0) }
                             }
@@ -112,10 +109,11 @@ struct LauncherView: View {
         }
         .frame(width: Self.size.width, height: Self.size.height)
         .onChange(of: search) { selection = nil }
-        .onChange(of: isFiltered) { selection = nil }
+        .onChange(of: filter) { selection = nil }
+        .onChange(of: isShownOnly) { selection = nil }
         .onChange(of: tab) {
             search = ""
-            isFiltered = false
+            (filter, isShownOnly) = (.dock, false)
             selection = nil
             isSearching = true
         }
@@ -126,7 +124,16 @@ struct LauncherView: View {
         }
     }
 
-    private var filterTitle: String { tab == .apps ? "Open Apps Only" : "Shown on This Mac Only" }
+    /// Other than usual. The Dock's apps are the usual ones, and a search finds the rest too.
+    private var isFiltered: Bool { tab == .apps ? appFilter == .open : isShownOnly }
+    private var filterTitle: String {
+        guard tab == .apps else { return isShownOnly ? "Shown on This Mac Only" : "All Windows" }
+        return switch appFilter {
+        case .dock: "In the Dock"
+        case .open: "Open Apps"
+        case .all: "All Apps"
+        }
+    }
 
     /// How the list is sorted and what it leaves out.
     private var options: some View {
@@ -137,7 +144,16 @@ struct LauncherView: View {
                 Text("Name").tag(AppOrder.name)
             }
             .pickerStyle(.inline)
-            Section("Filter") { Toggle(filterTitle, isOn: $isFiltered) }
+            if tab == .apps {
+                Picker("Show", selection: Binding { appFilter } set: { filter = $0 }) {
+                    if model.apps.contains(where: { $0.isInDock == true }) { Text("In the Dock").tag(AppFilter.dock) }
+                    Text("Open Apps").tag(AppFilter.open)
+                    Text("All Apps").tag(AppFilter.all)
+                }
+                .pickerStyle(.inline)
+            } else {
+                Section("Filter") { Toggle("Shown on This Mac Only", isOn: $isShownOnly) }
+            }
         } label: {
             Image(systemName: isFiltered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                 .font(.system(size: 17))
@@ -147,9 +163,9 @@ struct LauncherView: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Sort and filter")
+        .help("Sort and filter: \(filterTitle)")
         .accessibilityLabel("Sort and filter")
-        .accessibilityValue(isFiltered ? filterTitle : "")
+        .accessibilityValue(filterTitle)
     }
 
     /// Says when it's the filter that hides everything, with the way out.
@@ -158,7 +174,7 @@ struct LauncherView: View {
             ContentUnavailableView {
                 Label("No \(search.isEmpty ? "" : "Matching ")\(tab == .apps ? "Open Apps" : "Windows on This Mac")", systemImage: "line.3.horizontal.decrease.circle")
             } actions: {
-                Button(tab == .apps ? "Show All Apps" : "Show All Windows") { isFiltered = false }
+                Button(tab == .apps ? "Show All Apps" : "Show All Windows") { (filter, isShownOnly) = (.all, false) }
             }
         } else if search.isEmpty {
             ContentUnavailableView("No Open Windows", systemImage: "macwindow")
@@ -225,7 +241,7 @@ struct LauncherView: View {
 
     private func open(_ id: String?) {
         if tab == .apps {
-            guard let app = matches.first(where: { $0.id == id }) else { return }
+            guard let app = (matches + others).first(where: { $0.id == id }) else { return }
             model.open(app)
         } else {
             guard let window = windows.first(where: { String($0.id) == id }) else { return }

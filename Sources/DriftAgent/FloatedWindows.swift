@@ -19,6 +19,11 @@ final class FloatedWindows {
     var popups: [Popup] = []
     /// The pop-ups that are attached to a window. Also from `PopupTracker`.
     var sheets: Set<CGWindowID> = []
+    /// Of pop-ups that leave one around themselves, as measured in their picture.
+    private(set) var rims: [CGWindowID: CGFloat] = [:]
+    /// Both ends of the menu bar, while the client shows it and it's there. Only `FloatedMenuBar` changes them.
+    var menuBarAreas: [CGWindowID: CGRect] = [:]
+    var onMenuBarStopped: () -> Void = {}
     /// While the curtain is there, whole screens are captured without this app.
     var hidesOwnWindows = false
     /// Before the first window of an app starts. What is already open there hasn't just opened.
@@ -35,8 +40,13 @@ final class FloatedWindows {
     func isStreaming(_ id: CGWindowID) -> Bool { streams[id] != nil }
     func pid(of id: CGWindowID) -> pid_t? { catalog.all[id]?.pid }
 
-    /// Input only ever reaches windows the user has floated, and their pop-ups. Floating a whole screen opens up all of it.
+    /// Input only ever reaches windows the user has floated, and their pop-ups. Floating a whole screen opens up all of it,
+    /// showing the menu bar only that.
     func target(_ id: CGWindowID) -> WindowTarget? {
+        if RemoteWindow.isMenuBar(id) {
+            guard isStreaming(RemoteWindow.menuBarID) else { return nil }
+            return menuBarAreas[id].map { WindowTarget(id: id, pid: 0, title: "", isPopup: false, screen: $0) }
+        }
         guard isStreaming(id) else { return nil }
         if RemoteWindow.isScreen(id) {
             return catalog.display(id).map { WindowTarget(id: id, pid: 0, title: "", isPopup: false, screen: $0.frame) }
@@ -55,13 +65,13 @@ final class FloatedWindows {
 
     func start(_ id: CGWindowID, isPopup: Bool = false) async {
         guard streams[id] == nil else { return }
-        if catalog.all[id] == nil, !RemoteWindow.isScreen(id) {
+        if catalog.all[id] == nil, !RemoteWindow.isScreen(id), !RemoteWindow.isMenuBar(id) {
             if let loaded = try? await system.loadCatalog(floating, Set(popups.map(\.id))) { catalog = loaded }
         }
         // A pop-up that closed already needs no error message.
         guard !isEnded, streams[id] == nil else { return }
         let window = catalog.all[id]
-        guard let frame = catalog.display(id)?.frame ?? window?.frame else {
+        guard let frame = catalog.display(id)?.frame ?? menuBarAreas[id] ?? window?.frame else {
             if !isPopup { peer.send(.streamFailed(windowID: id, reason: "That window is gone.")) }
             return
         }
@@ -88,24 +98,31 @@ final class FloatedWindows {
                 let size = isPopup ? aim.area.size : frame.size
                 // By itself a sheet would come with its window, whose corners differ.
                 let picture = sheets.contains(id) ? aim : WindowStream.Aim(area: CGRect(origin: .zero, size: size))
-                if let radius = await stream.cornerRadius(for: picture), radius > 0 || !isPopup {
-                    peer.send(.cornerRadius(windowID: id, points: radius))
+                let findsRim = isPopup && aim.margin == 0 && !sheets.contains(id)
+                if let shape = await stream.shape(for: picture, findsRim: findsRim), streams[id] === stream {
+                    if shape.cornerRadius > 0 || !isPopup { peer.send(.cornerRadius(windowID: id, points: shape.cornerRadius)) }
+                    // The next look at the screen passes it on. While it opens, a panel may still be too faint to tell.
+                    if findsRim, shape.rim >= 2 { rims[id] = shape.rim }
                 }
                 if isPopup { try? await Task.sleep(for: .milliseconds(700)) }
             }
         }
     }
 
-    func stop(_ id: CGWindowID) { streams.removeValue(forKey: id)?.stop() }
+    func stop(_ id: CGWindowID) {
+        rims[id] = nil
+        streams.removeValue(forKey: id)?.stop()
+    }
 
     /// Those that are gone from this Mac.
     func stopClosed() {
-        for id in floating where catalog.all[id] == nil && catalog.display(id) == nil { stop(id) }
+        for id in floating where catalog.all[id] == nil && catalog.display(id) == nil && !RemoteWindow.isMenuBar(id) { stop(id) }
     }
 
     private func stopped(_ id: CGWindowID, reason: String, isPopup: Bool) {
         guard streams[id] != nil else { return }
         stop(id)
+        if RemoteWindow.isMenuBar(id) { return onMenuBarStopped() }
         // A window that simply closed is reported by the window list.
         if !isPopup, system.frame(id) != nil || catalog.display(id) != nil { peer.send(.streamFailed(windowID: id, reason: reason)) }
     }
@@ -133,6 +150,7 @@ final class FloatedWindows {
 
     private func currentAim(_ id: CGWindowID, at frame: CGRect, withRoom: Bool = false) -> WindowStream.Aim {
         if let display = catalog.display(id) { return WindowStream.Aim(area: display.frame, display: display.source, hiddenApps: hiddenApps) }
+        if RemoteWindow.isMenuBar(id) { return WindowStream.Aim(area: frame, display: catalog.displays.first?.source, hiddenApps: hiddenApps) }
         // Captured by itself, a sheet comes with the whole window it is attached to, squeezed into its size.
         let isLoose = popups.contains { $0.id == id } && !sheets.contains(id)
         if !isLoose, catalog.all[id]?.isOnScreen == true, let display = catalog.displays.first(where: { $0.frame.contains(frame) }) {
@@ -142,7 +160,8 @@ final class FloatedWindows {
         let screen = CGDisplayBounds(CGMainDisplayID())
         let room = CGSize(width: max(frame.width, screen.width), height: max(frame.height, screen.height))
         // Captured by itself, a window's position doesn't matter.
-        return WindowStream.Aim(area: CGRect(origin: .zero, size: withRoom ? room : frame.size), hasRoom: withRoom)
+        return WindowStream.Aim(area: CGRect(origin: .zero, size: withRoom ? room : frame.size), hasRoom: withRoom,
+                                margin: popups.first { $0.id == id }?.margin ?? 0)
     }
 
     /// `withRoom` captures the whole area the window may grow into, so video goes on undisturbed during a resize.

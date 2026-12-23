@@ -173,7 +173,7 @@ struct Screenshots {
         macs.show(model)
         try await capture(MainView(macs: macs), title: "Driftpanes", size: NSSize(width: 860, height: 640), name: "windows", sidebar: AppSidebar(macs: macs))
         let apps = ["Calculator", "Calendar", "Dictionary", "Mail", "Maps", "Notes", "Photos", "Preview", "Reminders", "TextEdit"]
-        agent.peer?.send(.apps(apps.map { InstalledApp(id: $0, name: $0) }))
+        agent.peer?.send(.apps(apps.map { InstalledApp(id: $0, name: $0, isInDock: ["Calendar", "Mail", "Maps", "Notes", "Photos", "Reminders"].contains($0)) }))
         for app in apps {
             let icon = NSWorkspace.shared.icon(forFile: "/System/Applications/\(app).app")
             agent.peer?.send(.launcherIcon(appID: app, png: try picture(64, 64) { icon.draw(in: $0) }))

@@ -1,5 +1,6 @@
 import AppKit
 import DriftCore
+import SwiftUI
 
 /// Has no title bar of its own: the remote window's title bar is in the picture.
 private final class FloatingWindow: NSWindow {
@@ -29,13 +30,17 @@ private final class FloatingWindow: NSWindow {
 private final class ScreenFrame: NSView {
     private let picture: RemoteView
     var screenSize: CGSize { didSet { needsLayout = true } }
+    /// What fits into the window. The rest of the screen is outside of it.
+    var area: CGRect { didSet { needsLayout = true } }
 
     init(picture: RemoteView, screenSize: CGSize) {
         self.picture = picture
         self.screenSize = screenSize
+        area = CGRect(origin: .zero, size: screenSize)
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = .black
+        layer?.masksToBounds = true
         addSubview(picture)
     }
 
@@ -44,7 +49,9 @@ private final class ScreenFrame: NSView {
 
     override func layout() {
         super.layout()
-        picture.frame = WindowRules.fitting(screenSize, in: bounds)
+        let shown = WindowRules.fitting(area.size, in: bounds), scale = shown.width / max(area.width, 1)
+        // Only the left and right are ever cut off, so it doesn't matter which way up the view is.
+        picture.frame = CGRect(x: shown.minX - area.minX * scale, y: shown.minY, width: screenSize.width * scale, height: screenSize.height * scale)
     }
 }
 
@@ -89,6 +96,12 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
     private var isMatchingRemote = false
     private var pendingLiveSize: Task<Void, Never>?
     private(set) var halo: WindowHalo?
+    // These are for a whole screen.
+    private var part = ScreenPart.all
+    /// Whether the display there was asked to take the shape of this one.
+    var isFitted = false
+    var macName = "The other Mac"
+    var onFit: ((Bool) -> Void)?
     private var cornerRadius: CGFloat
     private(set) var popups: [UInt32: (popup: Popup, window: NSWindow, view: RemoteView)] = [:]
 
@@ -123,6 +136,7 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
             window.contentView = view
         }
         window.delegate = self
+        if remote.isScreen { addScreenButton() }
         if !remote.isScreen {
             view.onButton = { [weak self] button, click in
                 guard let self else { return }
@@ -169,6 +183,64 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
     }
 
     func close() { window.close() }
+
+    // MARK: Fitting the remote display
+
+    var localScreenSize: CGSize? { (window.screen ?? .main)?.frame.size }
+
+    private func addScreenButton() {
+        let button = NSButton(title: "Zoom", image: NSImage(systemSymbolName: "rectangle.center.inset.filled", accessibilityDescription: nil) ?? NSImage(), target: self, action: #selector(showScreenMenu))
+        button.bezelStyle = .accessoryBarAction
+        button.controlSize = .small
+        button.imagePosition = .imageLeading
+        button.toolTip = "Zoom to a part of this display, or give it the shape of yours"
+        button.sizeToFit()
+        let holder = NSView(frame: CGRect(x: 0, y: 0, width: button.frame.width + 10, height: 28))
+        button.setFrameOrigin(CGPoint(x: 0, y: (28 - button.frame.height) / 2))
+        button.autoresizingMask = [.minYMargin, .maxYMargin]
+        holder.addSubview(button)
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .trailing
+        accessory.view = holder
+        window.addTitlebarAccessoryViewController(accessory)
+    }
+
+    @objc private func showScreenMenu(_ button: NSButton) {
+        let popover = NSPopover()
+        popover.behavior = .transient
+        let isWide = localScreenSize.map { ScreenPart.isWide(remote.frame.size, for: $0) } == true
+        popover.contentViewController = NSHostingController(rootView: ScreenMenu(
+            name: macName, isWide: isWide || isFitted, isFullScreen: window.styleMask.contains(.fullScreen), choice: isFitted ? .fitted : .part(part),
+            choose: { [weak self, weak popover] in
+                self?.show($0)
+                popover?.close()
+            },
+            fillScreen: { [weak self, weak popover] in
+                popover?.close()
+                self?.window.toggleFullScreen(nil)
+            }))
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .maxY)
+    }
+
+    func show(_ choice: ScreenMenu.Choice) {
+        part = if case .part(let part) = choice { part } else { .all }
+        if (choice == .fitted) != isFitted { onFit?(choice == .fitted) }
+        showPart()
+    }
+
+    /// While the display has the shape of this one, a part is all of it.
+    private func showPart() {
+        guard let frame = window.contentView as? ScreenFrame else { return }
+        let old = frame.area.size
+        frame.area = localScreenSize.map { part.area(of: remote.frame.size, for: $0) } ?? CGRect(origin: .zero, size: remote.frame.size)
+        let new = frame.area.size
+        window.contentAspectRatio = new
+        // Another shape, so the window gets one that suits it.
+        guard abs(old.width / old.height / (new.width / new.height) - 1) > 0.02, !window.styleMask.contains(.fullScreen) else { return }
+        let size = window.frameRect(forContentRect: CGRect(origin: .zero, size: new.scaled(by: Self.scale(showing: new, on: window.screen ?? .main) * 0.85))).size
+        let place = CGRect(x: window.frame.midX - size.width / 2, y: window.frame.midY - size.height / 2, width: size.width, height: size.height)
+        window.setFrame(window.constrainFrameRect(place, to: window.screen), display: true)
+    }
 
     // MARK: Updates from the agent
 
@@ -266,22 +338,23 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         }
         for popup in current {
             let entry = popups[popup.id] ?? {
-                let popupWindow = FloatingWindow(size: popup.frame.size.scaled(by: scale), isPopup: true)
+                let popupWindow = FloatingWindow(size: popup.visibleFrame.size.scaled(by: scale), isPopup: true)
                 let view = RemoteView(windowID: popup.id, isPopup: true, scale: scale, files: files, send: send)
                 popupWindow.contentView = view
                 return (popup, popupWindow, view)
             }()
             let isNew = popups[popup.id] == nil
             popups[popup.id] = (popup, entry.window, entry.view)
+            entry.view.margin = popup.visibleFrame.minX - popup.frame.minX
             entry.window.setFrame(localFrame(of: popup), display: true)
             if isNew { window.addChildWindow(entry.window, ordered: .above) }
         }
     }
 
     private func localFrame(of popup: Popup) -> CGRect {
-        let size = popup.frame.size.scaled(by: scale)
-        return CGRect(x: window.frame.minX + popup.offset.x * scale,
-                      y: window.frame.maxY - popup.offset.y * scale - size.height, width: size.width, height: size.height)
+        let size = popup.visibleFrame.size.scaled(by: scale), offset = popup.visibleOffset
+        return CGRect(x: window.frame.minX + offset.x * scale,
+                      y: window.frame.maxY - offset.y * scale - size.height, width: size.width, height: size.height)
     }
 
     private func updateTitle() {
@@ -293,7 +366,7 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         if let screen = window.contentView as? ScreenFrame {
             guard screen.screenSize != remote.frame.size else { return }
             screen.screenSize = remote.frame.size
-            return window.contentAspectRatio = remote.frame.size
+            return showPart()
         }
         guard !window.inLiveResize, !view.isMouseDown, pendingSize == nil else { return }
         let isAnswering = space.map { ContinuousClock.now < $0.until } ?? false

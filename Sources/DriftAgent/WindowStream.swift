@@ -3,12 +3,19 @@ import CoreMedia
 import DriftCore
 import ScreenCaptureKit
 
+/// In points.
+nonisolated struct WindowShape: Sendable, Equatable {
+    var cornerRadius: Double
+    var rim = 0.0
+}
+
 /// The video of one window. Tests have one that captures nothing.
 nonisolated protocol WindowStreaming: AnyObject, Sendable {
     func start(_ aim: WindowStream.Aim) async throws
     func update(_ aim: WindowStream.Aim, changesFilter: Bool) async throws
     func use(_ quality: StreamQuality, for aim: WindowStream.Aim) async throws
-    func cornerRadius(for aim: WindowStream.Aim) async -> Double?
+    /// `findsRim` looks for a see-through one. Otherwise it's the aim's margin.
+    func shape(for aim: WindowStream.Aim, findsRim: Bool) async -> WindowShape?
     func requestKeyframe()
     func stop()
 }
@@ -28,6 +35,8 @@ nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput,
         var hiddenApps: [SCRunningApplication] = []
         /// `area` is bigger than the window, whose size may change meanwhile.
         var hasRoom = false
+        /// The invisible rim of a menu. It's captured too, but its corners are further in.
+        var margin: CGFloat = 0
 
         func isSame(as other: Aim) -> Bool {
             area == other.area && hasRoom == other.hasRoom && display?.displayID == other.display?.displayID
@@ -154,28 +163,37 @@ nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput,
         return configuration
     }
 
-    /// The video has no transparency, so the client needs the corner radius to clip its window the same way.
-    func cornerRadius(for aim: Aim) async -> Double? {
+    /// The video has no transparency, so the client needs the corner radius to clip its window the same way, and the see-through rim to cut it off.
+    func shape(for aim: Aim, findsRim: Bool) async -> WindowShape? {
         guard window != nil else { return nil }
         let filter = filter(for: aim)
         let configuration = configuration(for: aim, filter)
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.backgroundColor = .clear
-        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration),
-              let row = image.cropping(to: CGRect(x: 0, y: 0, width: image.width, height: 1)) else { return nil }
-        var pixels = [UInt8](repeating: 0, count: row.width * 4)
-        let isDrawn = pixels.withUnsafeMutableBytes { bytes in
-            guard let context = CGContext(data: bytes.baseAddress, width: row.width, height: 1, bitsPerComponent: 8,
-                                          bytesPerRow: row.width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-            context.draw(row, in: CGRect(x: 0, y: 0, width: row.width, height: 1))
-            return true
+        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) else { return nil }
+        let scale = Double(filter.pointPixelScale), width = image.width
+        var rim = Int((aim.margin * scale).rounded())
+        if findsRim {
+            guard let pixels = Self.pixels(of: image) else { return nil }
+            rim = WindowRules.seeThroughRim(width: width, height: image.height) { pixels[($1 * width + $0) * 4 + 3] }
         }
-        guard isDrawn else { return nil }
+        guard let row = image.cropping(to: CGRect(x: rim, y: rim, width: width - 2 * rim, height: 1)), let pixels = Self.pixels(of: row) else { return nil }
         let starts = stride(from: 0, to: pixels.count, by: 4)
         let alpha = aim.display == nil ? starts.map { pixels[$0 + 3] }
             : WindowRules.alpha(ofRowOnBlack: starts.map { max(pixels[$0], pixels[$0 + 1], pixels[$0 + 2]) })
-        return Double(WindowRules.cornerRadius(topRowAlpha: alpha)) / Double(filter.pointPixelScale)
+        return WindowShape(cornerRadius: Double(WindowRules.cornerRadius(topRowAlpha: alpha)) / scale, rim: Double(rim) / scale)
+    }
+
+    private static func pixels(of image: CGImage) -> [UInt8]? {
+        var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        let isDrawn = pixels.withUnsafeMutableBytes { bytes in
+            guard let context = CGContext(data: bytes.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
+                                          bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return true
+        }
+        return isDrawn ? pixels : nil
     }
 
     // MARK: SCStream callbacks (output arrives on `queue`)

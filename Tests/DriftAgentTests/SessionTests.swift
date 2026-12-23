@@ -19,9 +19,11 @@ final class FakeControl: InputControl {
     var focusedID: CGWindowID?
     var pressProblem: ClickProblem?
     var pressPoint = CGPoint.zero
+    var positions: [Double] = []
 
     func handle(_ input: MouseInput, in window: WindowTarget) async -> Bool {
         log.append("\(input.phase) \(window.id)")
+        positions.append(input.position.x)
         return false
     }
     func handle(_ input: ScrollInput, in window: WindowTarget) { log.append("scroll \(window.id)") }
@@ -50,14 +52,16 @@ final class FakeControl: InputControl {
 }
 
 nonisolated final class FakeStream: WindowStreaming {
-    struct State { var keyframes = 0, isStopped = false, aims: [WindowStream.Aim] = [], measured: [CGRect] = [] }
+    struct State { var keyframes = 0, isStopped = false, aims: [WindowStream.Aim] = [], measured: [CGRect] = [], rim = 0.0 }
     let state = OSAllocatedUnfairLock(initialState: State())
     func start(_ aim: WindowStream.Aim) async throws { state.withLock { $0.aims.append(aim) } }
     func update(_ aim: WindowStream.Aim, changesFilter: Bool) async throws { state.withLock { $0.aims.append(aim) } }
     func use(_ quality: StreamQuality, for aim: WindowStream.Aim) async throws {}
-    func cornerRadius(for aim: WindowStream.Aim) async -> Double? {
-        state.withLock { $0.measured.append(aim.area) }
-        return 16
+    func shape(for aim: WindowStream.Aim, findsRim: Bool) async -> WindowShape? {
+        state.withLock {
+            $0.measured.append(aim.area)
+            return WindowShape(cornerRadius: 16, rim: findsRim ? $0.rim : aim.margin)
+        }
     }
     func requestKeyframe() { state.withLock { $0.keyframes += 1 } }
     func stop() { state.withLock { $0.isStopped = true } }
@@ -74,6 +78,18 @@ final class FakeMac {
                    WindowInfo(id: 2, pid: 900, layer: 0, alpha: 1, frame: CGRect(x: 500, y: 10, width: 400, height: 300), title: "Two", isOnScreen: true)]
     var sheets: Set<CGWindowID> = []
     var dropped: [String] = []
+    var icons: [pid_t: [CGRect]] = [901: [CGRect(x: 706, y: 3, width: 24, height: 24)], 902: [CGRect(x: 900, y: 0, width: 90, height: 30)]]
+    var frontmostApp: pid_t = 900
+    var isSearchStuck = false
+    /// How long listing the windows takes.
+    var listingTime = Duration.zero
+    /// Listed, but not on the screen.
+    var unseen: Set<CGWindowID> = []
+    var rims: [CGWindowID: Double] = [:]
+    var screenSize = CGSize(width: 1000, height: 800)
+    var canFit = true
+    var hasSecondScreen = false
+    var fits: [CGSize?] = []
     /// How often the windows are still listed without a screen once it has been woken. `nil` while it's awake.
     var wakesAfter: Int?
     private var isWaking = false
@@ -86,22 +102,36 @@ final class FakeMac {
         var system = AgentSystem()
         system.state = { [self] in state }
         system.loadCatalog = { [self] _, attached in
+            if listingTime > .zero { try await Task.sleep(for: listingTime) }
             let all = windows.map { WindowCatalog.Window(id: $0.id, pid: $0.pid, title: $0.title, frame: $0.frame, isOnScreen: true) }
             return WindowCatalog(
                 all: Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) }),
-                listed: [RemoteWindow(id: RemoteWindow.screenID(0), app: "Whole Screen", title: "Screen", frame: CGRect(x: 0, y: 0, width: 1000, height: 800))]
+                listed: [RemoteWindow(id: RemoteWindow.screenID(0), app: "Whole Screen", title: "Screen", frame: CGRect(origin: .zero, size: screenSize))]
                     + windows.filter { $0.layer == 0 && !attached.contains($0.id) }.map { RemoteWindow(id: $0.id, app: "App", title: $0.title, frame: $0.frame) },
-                displays: isAsleep() ? [] : [.init(id: 1, frame: CGRect(x: 0, y: 0, width: 1000, height: 800))])
+                displays: isAsleep() ? [] : [.init(id: 1, frame: CGRect(origin: .zero, size: screenSize))]
+                    + (hasSecondScreen ? [.init(id: 2, frame: CGRect(x: 5000, y: 0, width: 1000, height: 800))] : []))
         }
         system.mainDisplay = { 1 }
+        system.fitScreen = { [self] _, size in
+            fits.append(size)
+            if canFit { screenSize = size ?? CGSize(width: 1000, height: 800) }
+            return canFit
+        }
         system.wakeScreen = { [self] in isWaking = true }
-        system.onScreen = { [self] in windows }
+        system.onScreen = { [self] in windows.filter { !unseen.contains($0.id) } }
         system.frame = { [self] id in windows.first { $0.id == id }?.frame }
         system.isSheet = { [self] in sheets.contains($0.id) }
+        system.menuBarIcons = { [self] _ in
+            while isSearchStuck, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+            return icons
+        }
+        system.frontmostApp = { [self] in frontmostApp }
         system.makeControl = { [control] in control }
         system.makeClipboard = { [pasteboard] in Clipboard(pasteboard: pasteboard) }
         system.makeStream = { [self] id, _, _, _, _ in
             let stream = FakeStream()
+            let rim = rims[id] ?? 0
+            stream.state.withLock { $0.rim = rim }
             streams[id] = stream
             return stream
         }
@@ -294,6 +324,203 @@ struct SessionTests {
         mac.windows.removeAll { $0.id == 5 }
         try await eventually { mac.received.contains(.popups([])) }
         #expect(mac.streams[5]?.state.withLock { $0.isStopped } == true && mac.streams[6] == nil)
+    }
+
+    private let bar = WindowInfo(id: 40, pid: 1, layer: 24, alpha: 1, frame: CGRect(x: 0, y: 0, width: 1000, height: 30))
+    private func popups() -> [Popup] { mac.received.lazy.reversed().compactMap { if case .popups(let popups) = $0 { popups } else { nil } }.first ?? [] }
+    private func pressBar(_ id: CGWindowID, x: Double, y: Double = 0.5) -> ClientMessage {
+        .mouse(MouseInput(windowID: id, phase: .down, button: 0, position: CGPoint(x: x, y: y), clickCount: 1, modifiers: 0))
+    }
+
+    @Test func theMenuBarShowsItsIconsAndTakesClicksOnly() async throws {
+        defer { mac.stop() }
+        let icons = RemoteWindow.menuBarID, apple = RemoteWindow.appleMenuID
+        mac.windows.append(bar)
+        try await mac.connect()
+        // Not before it was asked for.
+        mac.peer?.send(pressBar(icons, x: 0.5))
+        #expect(try await log() == [])
+        try await mac.float(icons)
+        #expect(mac.streams[icons]?.state.withLock { $0.aims.first?.area } == CGRect(x: 700, y: 0, width: 300, height: 30))
+        try await eventually { mac.received.contains(.menuBar(icons: CGSize(width: 300, height: 30))) }
+        mac.peer?.send(pressBar(apple, x: 0.5))
+        // Typing would reach the app in front.
+        mac.peer?.send(key("a", icons))
+        mac.peer?.send(key("a", 1))
+        mac.peer?.send(.resize(windowID: icons, size: CGSize(width: 9, height: 9), fills: false))
+        #expect(try await log() == ["down \(apple)"])
+        // An app fills the screen, and would get the click.
+        mac.windows.removeAll { $0.id == 40 }
+        mac.peer?.send(pressBar(icons, x: 0.5))
+        #expect(try await log() == [])
+        try await eventually { mac.received.contains(.menuBar(icons: nil)) }
+        // The button may have been down when that happened.
+        mac.peer?.send(.mouse(MouseInput(windowID: icons, phase: .up, button: 0, position: .zero, clickCount: 1, modifiers: 0)))
+        #expect(try await log() == ["release"])
+        mac.windows.append(bar)
+        try await Task.sleep(for: .milliseconds(100))
+        mac.state.isLocked = true
+        mac.peer?.send(pressBar(icons, x: 0.5))
+        #expect(try await log() == [])
+        mac.peer?.send(.stopStream(windowID: icons))
+        try await eventually { mac.streams[icons]?.state.withLock { $0.isStopped } == true }
+    }
+
+    @Test func theScreenKeepsItsNewSizeOnlyWhileItIsShown() async throws {
+        defer { mac.stop() }
+        let id = RemoteWindow.screenID(0), size = CGSize(width: 1440, height: 900)
+        try await mac.connect()
+        // Not for a screen nobody sees.
+        mac.peer?.send(.fitScreen(windowID: id, size: size))
+        try await mac.float(id)
+        #expect(mac.fits.isEmpty)
+        mac.peer?.send(.fitScreen(windowID: id, size: size))
+        try await eventually { mac.received.contains(.screenFitted(windowID: id, isFitted: true)) && mac.streams[id]?.state.withLock { $0.aims.last?.area.size } == size }
+        mac.peer?.send(.stopStream(windowID: id))
+        try await eventually { mac.fits == [size, nil] }
+        mac.peer?.send(.startStream(windowID: id))
+        mac.peer?.send(.fitScreen(windowID: id, size: size))
+        try await eventually { mac.fits.count == 3 }
+        mac.peer?.close()
+        try await eventually { mac.fits == [size, nil, size, nil] }
+    }
+
+    /// Listing windows takes longer than the pause between two looks at the screen, each of which may ask for a new list.
+    @Test(arguments: [[], [1]] as [Set<CGWindowID>])
+    func clicksGoOnAfterTheScreenChangedItsSize(unseen: Set<CGWindowID>) async throws {
+        defer { mac.stop() }
+        let id = RemoteWindow.screenID(0)
+        try await mac.connect()
+        try await mac.float(id)
+        try await mac.float(1)
+        mac.listingTime = .milliseconds(120)
+        mac.unseen = unseen
+        try await Task.sleep(for: .milliseconds(300))
+        // At different moments, so that some come while no list is being made.
+        for width in 0..<10 {
+            mac.peer?.send(.fitScreen(windowID: id, size: CGSize(width: 1440 + width, height: 900)))
+            try await Task.sleep(for: .milliseconds(197))
+        }
+        mac.peer?.send(press(id))
+        try await eventually { mac.received.contains(.clicked(windowID: id, problem: nil)) }
+        mac.peer?.send(.curtain(false))
+        mac.peer?.send(press(1))
+        try await eventually { mac.received.contains { if case .clicked(windowID: 1, _) = $0 { true } else { false } } }
+    }
+
+    @Test func twoScreensKeepTheirNewSizes() async throws {
+        defer { mac.stop() }
+        mac.hasSecondScreen = true
+        let ids = [RemoteWindow.screenID(0), RemoteWindow.screenID(1)], size = CGSize(width: 1440, height: 900)
+        try await mac.connect()
+        for id in ids {
+            try await mac.float(id)
+            mac.peer?.send(.fitScreen(windowID: id, size: size))
+            try await eventually { mac.received.contains(.screenFitted(windowID: id, isFitted: true)) }
+        }
+        #expect(mac.fits == [size, size])
+    }
+
+    @Test func saysWhenTheScreenCannotTakeThatSize() async throws {
+        defer { mac.stop() }
+        mac.canFit = false
+        try await mac.connect()
+        try await mac.float(RemoteWindow.screenID(0))
+        mac.peer?.send(.fitScreen(windowID: RemoteWindow.screenID(0), size: CGSize(width: 1440, height: 900)))
+        try await eventually { mac.received.contains(.screenFitted(windowID: RemoteWindow.screenID(0), isFitted: false)) }
+    }
+
+    @Test func aSlowSearchForIconsDoesNotHoldUpTheMenuBar() async throws {
+        defer { mac.stop() }
+        mac.isSearchStuck = true
+        mac.windows.append(bar)
+        try await mac.connect()
+        try await mac.float(RemoteWindow.menuBarID)
+        #expect(mac.streams[RemoteWindow.menuBarID]?.state.withLock { $0.aims.first?.area } == CGRect(x: 500, y: 0, width: 500, height: 30))
+        mac.isSearchStuck = false
+        try await eventually { mac.received.contains(.menuBar(icons: CGSize(width: 300, height: 30))) }
+    }
+
+    @Test func whatOpensFromTheMenuBarComesAlong() async throws {
+        defer { mac.stop() }
+        let icons = RemoteWindow.menuBarID
+        func menu(_ id: CGWindowID, _ pid: pid_t, _ layer: Int, _ frame: CGRect) -> WindowInfo { WindowInfo(id: id, pid: pid, layer: layer, alpha: 1, frame: frame) }
+        mac.windows += [bar, menu(50, 903, 25, CGRect(x: 700, y: 34, width: 200, height: 60))]
+        try await mac.connect()
+        try await mac.float(icons)
+        mac.peer?.send(pressBar(icons, x: 0.1))
+        #expect(try await log() == ["down \(icons)"])
+        // Its menu, something elsewhere, and what was there already.
+        // The window of a macOS 27 menu is bigger than what shows of it, and begins above the bar.
+        var status = menu(51, 901, 101, CGRect(x: 625, y: -45, width: 350, height: 450))
+        status.margin = 75
+        mac.windows += [status, menu(52, 904, 101, CGRect(x: 100, y: 400, width: 200, height: 300))]
+        try await eventually { popups().map(\.id) == [51] }
+        #expect(popups().first?.parentID == icons && popups().first?.visibleOffset == CGPoint(x: 0, y: 30))
+        mac.windows.append(menu(53, 901, 101, CGRect(x: 500, y: 200, width: 200, height: 100)))
+        try await eventually { popups().map(\.id) == [51, 53] }
+        try await mac.eventuallyStreams(53)
+        for id: CGWindowID in [50, 52, 53] { mac.peer?.send(press(id)) }
+        mac.peer?.send(key("a", icons))
+        #expect(try await log() == ["down 53", "key a \(icons)"])
+        mac.peer?.send(.closeMenus)
+        #expect(try await log() == ["key  \(icons)", "key  \(icons)"])
+        mac.windows.removeAll { $0.id == 51 || $0.id == 53 }
+        try await eventually { popups().isEmpty }
+        // A panel that leaves the keyboard to the app in front.
+        mac.peer?.send(pressBar(icons, x: 0.9))
+        #expect(try await log() == ["down \(icons)"])
+        mac.windows.append(menu(54, 902, 25, CGRect(x: 760, y: 34, width: 236, height: 300)))
+        try await eventually { popups().map(\.id) == [54] }
+        mac.peer?.send(key("a", icons))
+        #expect(try await log() == [])
+        mac.frontmostApp = 902
+        mac.peer?.send(key("b", icons))
+        // Past another icon on the way out: the click that closes the panel is for its own.
+        mac.peer?.send(.mouse(MouseInput(windowID: icons, phase: .move, button: 0, position: CGPoint(x: 0.1, y: 0.5), clickCount: 0, modifiers: 0)))
+        mac.peer?.send(.closeMenus)
+        #expect(try await log() == ["key b \(icons)", "move \(icons)", "down \(icons)", "up \(icons)"])
+        #expect(mac.control.positions.suffix(3) == [0.1, 0.9, 0.9])
+    }
+
+    /// Such as Panes' grid, which another app opens in the middle of the screen, long after the click on the icon.
+    @Test(arguments: [901, 905] as [pid_t])
+    func whatIsChosenFromAMenuComesAlong(pid: pid_t) async throws {
+        defer { mac.stop() }
+        let icons = RemoteWindow.menuBarID
+        func window(_ id: CGWindowID, _ pid: pid_t, _ layer: Int, _ frame: CGRect) -> WindowInfo { WindowInfo(id: id, pid: pid, layer: layer, alpha: 1, frame: frame, isOnScreen: true) }
+        mac.windows.append(bar)
+        try await mac.connect()
+        try await mac.float(icons)
+        mac.peer?.send(pressBar(icons, x: 0.1))
+        #expect(try await log() == ["down \(icons)"])
+        mac.windows.append(window(51, 901, 101, CGRect(x: 700, y: 30, width: 200, height: 300)))
+        try await eventually { popups().map(\.id) == [51] }
+        try await mac.eventuallyStreams(51)
+        // Nobody chose this one.
+        mac.windows.append(window(52, 906, 101, CGRect(x: 100, y: 400, width: 200, height: 300)))
+        try await Task.sleep(for: .milliseconds(100))
+        mac.peer?.send(.mouse(MouseInput(windowID: 51, phase: .up, button: 0, position: CGPoint(x: 0.5, y: 0.5), clickCount: 1, modifiers: 0)))
+        #expect(try await log() == ["up 51"])
+        // The grid leaves room for its shadow.
+        mac.rims = [60: 20]
+        // The menu may still be fading out. The one app has it open, the other hasn't.
+        mac.windows += [window(60, pid, 101, CGRect(x: 300, y: 400, width: 200, height: 150)), window(61, 907, 0, CGRect(x: 100, y: 100, width: 300, height: 200))]
+        try await eventually { popups().map(\.id) == [51, 60] && mac.received.contains(.windowOpened(windowID: 61)) }
+        mac.windows.removeAll { $0.id == 51 }
+        try await eventually { popups().map(\.id) == [60] }
+        // It hangs where the menu was: 730 is where the icon was pressed.
+        try await eventually { popups().first?.margin == 20 }
+        #expect(popups().first?.visibleOffset == CGPoint(x: 730 - 80 - 700, y: 34))
+        try await mac.eventuallyStreams(60)
+        // Its preview of where a window goes, under the grid.
+        mac.windows.append(window(62, pid, 100, CGRect(x: 0, y: 30, width: 500, height: 700)))
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(popups().map(\.id) == [60])
+        mac.peer?.send(press(60))
+        mac.peer?.send(.closeMenus)
+        #expect(try await log() == ["down 60", "key  \(icons)", "key  \(icons)"])
+        #expect(!mac.received.contains(.windowOpened(windowID: 1)))
     }
 
     @Test func aNewWindowIsAnnouncedButNotASheet() async throws {

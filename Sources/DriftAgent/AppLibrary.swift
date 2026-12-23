@@ -20,7 +20,13 @@ nonisolated struct AppLibrary: Sendable {
         var library = AppLibrary()
         for folder in folders { library.add(from: URL(filePath: folder), depth: 1) }
         let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
-        for index in library.apps.indices { library.apps[index].isRunning = running.contains(library.apps[index].id) }
+        let dock = DockApps.ids(in: UserDefaults(suiteName: "com.apple.dock")?.dictionaryRepresentation() ?? [:])
+        for index in library.apps.indices {
+            let id = library.apps[index].id
+            library.apps[index].isRunning = running.contains(id)
+            library.apps[index].dockPosition = dock.firstIndex(of: id)
+            library.apps[index].isInDock = running.contains(id) || dock.contains(id)
+        }
         return library
     }
 

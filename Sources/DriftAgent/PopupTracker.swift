@@ -27,8 +27,11 @@ final class PopupTracker {
     var sheets: Set<CGWindowID> { Set(sheetChecks.filter(\.value).keys) }
 
     /// Returns the windows that have just opened, and whether an app turned up that wasn't there before.
-    func track(_ onScreen: [WindowInfo], focused: CGWindowID?) async -> (opened: [CGWindowID], hasNewApp: Bool) {
-        let (found, opened) = look(at: onScreen, focused: focused)
+    /// `menuBar` has what opened from there. An app can have a window and an icon.
+    func track(_ onScreen: [WindowInfo], focused: CGWindowID?, menuBar: [Popup] = []) async -> (opened: [CGWindowID], hasNewApp: Bool) {
+        let taken = Set(menuBar.map(\.id))
+        var (found, opened) = look(at: onScreen.filter { !taken.contains($0.id) }, focused: focused)
+        found = (found + menuBar).sorted { $0.id < $1.id }
         if found != windows.popups { await show(found) }
         return (opened, onScreen.contains { seenApps.insert($0.pid).inserted })
     }
@@ -59,9 +62,8 @@ final class PopupTracker {
             guard let parentFrame = frames[parentID] else { continue }
             found.append(Popup(id: window.id, parentID: parentID, frame: window.frame,
                                offset: CGPoint(x: window.frame.minX - parentFrame.minX, y: window.frame.minY - parentFrame.minY),
-                               isMenu: window.layer == Int(CGWindowLevelForKey(.popUpMenuWindow))))
+                               isMenu: window.layer == Int(CGWindowLevelForKey(.popUpMenuWindow)), margin: window.margin > 0 ? window.margin : windows.rims[window.id] ?? 0))
         }
-        found.sort { $0.id < $1.id }
         sheetChecks = sheetChecks.filter { frames[$0.key] != nil }
         return (found, opened)
     }

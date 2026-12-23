@@ -30,7 +30,10 @@ final class Macs {
         self.makeClipboard = makeClipboard
         store.onChange = { [weak self] in
             self?.updateDock()
-            self?.sessions.forEach { $0.updateHalos() }
+            self?.sessions.forEach {
+                $0.updateHalos()
+                $0.updateStrips()
+            }
         }
         store.onHaloPreview = { [weak self] in self?.sessions.forEach { $0.updateHalos() } }
     }
@@ -64,7 +67,10 @@ final class Macs {
         model.onPhaseChange = { [weak self] in
             self?.updateVisible()
             self?.updateDock()
+            self?.updateEdge()
         }
+        model.onStripChange = { [weak self] in self?.updateEdge() }
+        model.onDockDone = { [weak self] in self?.dockEdge.dismiss() }
         model.onDockChange = { [weak self] in self?.updateDock() }
         model.onFocus = { [weak self, weak model] in
             // Only one window has the keyboard. The menus are about to change anyway.
@@ -99,6 +105,15 @@ final class Macs {
     /// Pictures are only sent for what can be seen.
     private func updateVisible() {
         for session in sessions { session.isListVisible = isListVisible && !isChoosing && session === shown }
+    }
+
+    // MARK: Menu bars and Docks at the edges of the screen
+
+    @ObservationIgnored private lazy var topEdge = StripEdge(StripEdge.top) { [weak self] in self?.connected.compactMap(\.menuBar) ?? [] }
+    @ObservationIgnored private lazy var dockEdge = StripEdge(StripEdge.dock) { [weak self] in self?.connected.compactMap(\.dockStrip) ?? [] }
+    private func updateEdge() {
+        topEdge.isOn = connected.contains { $0.menuBar != nil }
+        dockEdge.isOn = connected.contains { $0.dockStrip != nil }
     }
 
     // MARK: Dock

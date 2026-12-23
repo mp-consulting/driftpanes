@@ -202,7 +202,6 @@ private struct WindowGridView: View {
     @Bindable var model: ClientModel
     let updater: Updater
     let name: String
-    @State private var isLauncherShown = false
     @AppStorage("pictureWidth") private var pictureWidth = 176.0
 
     /// The widest still fits the narrowest window.
@@ -239,12 +238,19 @@ private struct WindowGridView: View {
         var warnings: [String] = []
         if !status.canCapture { warnings.append("Allow Screen Recording in the agent's menu on \(name), then reopen the agent.") }
         if !status.canControl { warnings.append("Give the agent full Accessibility access from its menu on \(name) to use mouse and keyboard.") }
-        switch model.curtainEnd {
-        case .escape: warnings.append("Someone at \(name) pressed Esc, so its screen is visible again.")
-        case .notAllowed: warnings.append("The screen of \(name) can't be black: the agent needs full Accessibility access to notice Esc.")
-        case nil: break
-        }
         return warnings
+    }
+
+    /// Why the other screen isn't black, with the way back.
+    @ViewBuilder private var curtainNotice: some View {
+        if let end = model.curtainEnd {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Label(end == .escape ? "Someone at \(name) pressed Esc, so its screen is visible again."
+                    : "The screen of \(name) can't be black: the agent needs full Accessibility access to notice Esc.", systemImage: "exclamationmark.triangle")
+                Spacer(minLength: 0)
+                Button(end == .escape ? "Make Black Again" : "Try Again") { model.hidesScreen = true }.fixedSize()
+            }
+        }
     }
 
     var body: some View {
@@ -252,6 +258,7 @@ private struct WindowGridView: View {
             VStack(alignment: .leading, spacing: 16) {
                 versionNotice
                 ForEach(warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle") }
+                curtainNotice
                 if let lock = model.lock { LockBanner(lock: lock) { model.unlock() }.id(ObjectIdentifier(lock)) }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: pictureWidth, maximum: pictureWidth), spacing: 16, alignment: .top)],
                           alignment: .leading, spacing: 12) {
@@ -292,32 +299,7 @@ private struct WindowGridView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(model.isStalled ? "Nothing arrives from \(name) at the moment. The windows show their last picture."
                     : model.isDirect ? "Video and sound come straight from \(name): \(model.directSummary)" : "Connected to \(name)")
-                Toggle("Sound", systemImage: model.hearsApps ? "speaker.wave.2.fill" : "speaker.slash.fill", isOn: $model.hearsApps)
-                    .toggleStyle(.button)
-                    .labelStyle(.iconOnly)
-                    .help(model.hearsApps ? "Mute the apps on \(name)" : "Hear the apps shown here")
-                Toggle("Black Screen", systemImage: model.hidesScreen ? "eye.slash.fill" : "eye", isOn: $model.hidesScreen)
-                    .toggleStyle(.button)
-                    .labelStyle(.iconOnly)
-                    .help(model.hidesScreen ? "The screen of \(name) is black. Esc there ends it. Click to show it again." : "Make the screen of \(name) black while you use it")
-                Menu("Performance", systemImage: model.quality == .standard ? "gauge.with.dots.needle.33percent" : "gauge.with.dots.needle.67percent") {
-                    Picker("Performance", selection: $model.quality) {
-                        ForEach(StreamQuality.allCases, id: \.self) { Text($0.title) }
-                    }
-                    .pickerStyle(.inline)
-                }
-                .labelStyle(.iconOnly)
-                // Looks like the buttons next to it.
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("\(model.quality.title): \(model.quality.explanation)")
-                Button("Screen Sharing", systemImage: "rectangle.inset.filled.and.person.filled") { model.shareScreen() }
-                    .labelStyle(.iconOnly)
-                    .help("Show the whole screen of \(name) in Screen Sharing")
-                Button("Open App…") { isLauncherShown = true }
-                    .popover(isPresented: $isLauncherShown, arrowEdge: .top) { LauncherView(model: model) }
-                    .fixedSize()
-                Button(role: .destructive) { model.disconnect() } label: { Text("Disconnect").foregroundStyle(.red) }.fixedSize()
+                OptionsMenu(model: model).equatable()
             }
             .padding()
             .background(.bar)
@@ -477,5 +459,40 @@ private struct WindowCard: View {
             }
         }
         .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
+    }
+}
+
+/// Everything about the connection that isn't a window. A view of its own, because the window list is drawn again with every picture that
+/// arrives, and that would build this menu anew while it's open.
+struct OptionsMenu: View, Equatable {
+    @Bindable var model: ClientModel
+    @State private var isLauncherShown = false
+
+    nonisolated static func == (one: Self, other: Self) -> Bool { MainActor.assumeIsolated { one.model === other.model } }
+
+    var body: some View {
+        let name = model.name
+        Menu("Options") {
+            Button("Open App…", systemImage: "square.grid.2x2") { isLauncherShown = true }
+            Button("Screen Sharing", systemImage: "rectangle.inset.filled.and.person.filled") { model.shareScreen() }
+                .help("Show the whole screen of \(name) in Screen Sharing")
+            Divider()
+            Toggle("Sound", systemImage: "speaker.wave.2", isOn: $model.hearsApps)
+                .help("Hear the apps shown here")
+            Toggle("Black Screen", systemImage: "eye.slash", isOn: $model.hidesScreen)
+                .help("The screen of \(name) is black while you use it. Esc there ends it.")
+            Toggle("Menu Bar", systemImage: "menubar.rectangle", isOn: $model.showsMenuBar)
+                .help("The menu bar icons of \(name) slide out when the pointer rests at the top of the screen")
+            Toggle("Dock", systemImage: "dock.rectangle", isOn: $model.showsDock)
+                .help("The Dock of \(name) slides out when the pointer rests at the edge where your Dock is")
+            Picker("Performance", selection: $model.quality) {
+                ForEach(StreamQuality.allCases, id: \.self) { Text($0.title).help($0.explanation) }
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Button("Disconnect", systemImage: "xmark.circle", role: .destructive) { model.disconnect() }
+        }
+        .fixedSize()
+        .popover(isPresented: $isLauncherShown, arrowEdge: .top) { LauncherView(model: model) }
     }
 }

@@ -8,8 +8,8 @@ an agent on the remote Mac and a client on the user's. `README.md` covers featur
 | Target | What it is |
 |---|---|
 | `DriftCore` | Shared: messages (`Message.swift`), framing (`Wire`), TLS and pairing (`Pairing`, `PeerConnection`), HEVC (`Video`), sound (`Sound`), clipboard, keyboard layouts, file transfers (`FileTransfer`), and the pure decisions (`Input`, `WindowRules`); also `FileInbox`, which writes arriving files off the main thread, `ActivityLog` with its window, and `SettingsWindow`, the same in both apps |
-| `DriftAgent` | Menu bar app. `AgentServer` listens and keeps the paired clients; one `Session` per client passes on its messages to the parts: `FloatedWindows` (streams, what to capture, who may get input), `PopupTracker`, `WindowResizer`, `WindowPictures`, `AppLauncher`, `FloatedSound`, `AgentFiles`; `InputLane` keeps input in order; `AgentSystem` is all they need of the real Mac, and what tests replace; `WindowStream` captures and encodes; `RemoteControl` replays input; `MenuBridge` reads and presses menus; `FileDrop` starts file drags; `AppLibrary` lists apps for the launcher; `AppSound` taps the sound of floated apps; `Accessibility` wraps the C API |
-| `DriftClient` | AppKit app with SwiftUI views. `Macs` holds the connected Macs and what they share (menu bar, Dock icons, keyboard, window list); `ClientModel` is the state of one, with `AgentLink` (the way there, stalls), `ConnectionSettings` (what is saved) and `FloatingWindows` (its windows here); `ConnectionStore` is the saved list; `SavedConnection` and `SSHTunnel` get to the agent; `AgentInstaller` puts it on another Mac over SSH (`bundle.sh` packs its zip into the client); `RemoteWindowController` and `RemoteView` are a floating window, `WindowHalo` the glow around it (an attached window of its own); `FileTransfers` moves dragged and copied files; `SharedClipboard` is copy and paste with one Mac; `LauncherView` opens remote apps, at the Dock icon with `DockPlace`; `SoundPlayer` plays; `ScreenSharing` opens macOS's own; `WindowOverview` is App Exposé for a remote app; `MenuMirror` swaps the menu bar; `Updater` installs new releases (`DriftCore/Update.swift` reads them, kept like the other MP Consulting apps'); `DockIcons` runs a helper app per remote app and Mac for its Dock icon, with the badge in the color of the connection |
+| `DriftAgent` | Menu bar app. `AgentServer` listens and keeps the paired clients; one `Session` per client passes on its messages to the parts: `FloatedWindows` (streams, what to capture, who may get input), `PopupTracker`, `FloatedMenuBar` (the menu bar icons and what opens from them), `WindowResizer`, `WindowPictures`, `AppLauncher`, `FloatedSound`, `AgentFiles`; `InputLane` keeps input in order; `AgentSystem` is all they need of the real Mac, and what tests replace; `WindowStream` captures and encodes; `RemoteControl` replays input; `MenuBridge` reads and presses menus; `FileDrop` starts file drags; `AppLibrary` lists apps for the launcher; `AppSound` taps the sound of floated apps; `Accessibility` wraps the C API |
+| `DriftClient` | AppKit app with SwiftUI views. `Macs` holds the connected Macs and what they share (menu bar, Dock icons, keyboard, window list); `ClientModel` is the state of one, with `AgentLink` (the way there, stalls), `ConnectionSettings` (what is saved) and `FloatingWindows` (its windows here); `ConnectionStore` is the saved list; `SavedConnection` and `SSHTunnel` get to the agent; `AgentInstaller` puts it on another Mac over SSH (`bundle.sh` packs its zip into the client); `RemoteWindowController` and `RemoteView` are a floating window, `WindowHalo` the glow around it (an attached window of its own); `FileTransfers` moves dragged and copied files; `SharedClipboard` is copy and paste with one Mac; `LauncherView` opens remote apps, at the Dock icon with `DockPlace`, and `MacSwitcher` picks the Mac there; `SoundPlayer` plays; `ScreenSharing` opens macOS's own; `WindowOverview` is App Exposé for a remote app; `MenuMirror` swaps the menu bar; `MenuBarStrip` is another Mac's menu bar icons and Apple menu, and `DockStrip` its Dock, drawn from the launcher's list of apps; both are let out by `StripEdge` at the edge of the screen; `Updater` installs new releases (`DriftCore/Update.swift` reads them, kept like the other MP Consulting apps'); `DockIcons` runs a helper app per remote app and Mac for its Dock icon, with the badge in the color of the connection |
 | `Resources/` | The icons, drawn by `scripts/make-icon.swift` |
 
 ## Commands
@@ -33,7 +33,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
   trailer and no "Generated with Claude Code" line.
 - **The agent gives full control of a Mac.** Never accept a connection without the pairing code or a paired Mac's key, never log codes, typed
   text, clipboard content or window titles (nor keys or file names, also not in `ActivityLog`), and let input reach only floated windows and their pop-ups (`FloatedWindows.target`).
-  A floated whole screen is the exception: its input goes to whatever is there.
+  A floated whole screen is the exception: its input goes to whatever is there. The menu bar takes the mouse only on its icons and the Apple
+  menu, only while it's really there, and keys only while something of it is open (`FloatedMenuBar`).
 - **Permission prompts only from the agent's menu and settings, on a click.** Everything else uses the checks that don't prompt (`Permissions`).
 - **Drop frames before encoding, never after.** Each frame depends on the one before. `WindowStream` keeps the newest
   frame and retries, because a window that stops changing sends no more.
@@ -58,7 +59,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
   for dragged files by drag ID and index, for copied ones by copy ID, and opens apps by an ID from the agent's list, never by path.
 - The app was called Driftpane. Its bundle IDs, its folders in Application Support and Caches, the pairing salt and the Bonjour type
   keep that name: changing them loses permissions, saved connections or the connection to the other Mac.
-- Build trial versions with `DIST=~/Library/Caches/Driftpane/trial scripts/bundle.sh`: people run the apps in `dist`.
+- Build trial versions with `VERSION=<latest release>.1 DIST=~/Library/Caches/Driftpane/trial scripts/bundle.sh`, such as 0.1.4.1: people run the apps in
+  `dist`, and with the default version `Updater` would offer the last release over it, which is older.
 - The app targets are main-actor by default. Code called on capture or network queues is marked `nonisolated`.
 - **An update is only as safe as `Updater`'s signature checks.** Downloads get no quarantine flag, so Gatekeeper never looks. Releases come from
   `.github/workflows/release.yml`; the disk image must be called `Driftpanes-<version>.dmg`.
@@ -83,6 +85,15 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 - Replayed keys do reach the lock screen. It may show only a picture, a list of users or one user's password field, so `LockScreen` reads
   the names from a capture, and `RemoteControl.unlock` types only once the right user's field shows. A click brings up the names, Esc goes
   back to the list. The password is never logged or kept.
+- Two people's names there may differ only by an emoji, which text recognition doesn't read, so `EmojiMatch` looks for it in the picture. If it
+  isn't clear whose field it is, nothing is typed.
+- With several users logged in, a password field shows no name (macOS 27.3): Esc leads from it to the list, a click on a name there to that user's
+  field, again without one. So `LockScreenWay` types into a field without a name only right after its own click on the right one, forgets that click
+  when a picture is missing, and has to see everything twice.
+- On a wide screen, text recognition misses names that small on a busy wallpaper, so `LockScreen.read` also gives it the middle in enlarged pieces.
+  Test it on a busy background: on a plain one everything is found. The agent's log has every step on the lock screen, without the names.
+- A display's size is changed `.forAppOnly` (`ScreenFitter`), so macOS takes it back when the agent ends, also after a crash. Displays may be missing
+  from the list for a moment then, which must not close their windows (`Session.screensSettle`).
 - Apps under a window that covers them completely stop drawing; at an alpha of 0.999 they don't, so `Curtain` uses that,
   and captures of whole screens leave the agent out. Its event tap tells a local Esc from a replayed one by `CurtainRules.replayedTag`; without
   the tap there is no black screen. Taps see no keys during secure input, so it also polls the keyboard then.
@@ -120,6 +131,16 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
   with `responsibility_get_pid_responsible_for_pid`.
 - Whole screens are listed as windows with IDs from `RemoteWindow.screenID`, which the window server never gives out. They
   have no menus, sizes or pop-ups of their own, and get a real title bar on the client.
+- The menu bar is one window of the window server on layer 24, and gone while an app fills the screen. Its icons aren't windows (macOS 27), but
+  each app lists its own in `AXExtrasMenuBar`, the system's in `MenuBarAgent`. Asking every app takes seconds, so mostly those with icons are asked.
+  Status menus are on layer 101, popovers often on 25, with any owner, so what opens is told by when and where it appears.
+- Since macOS 27 the window of a menu has an invisible rim of 75 points, so one that hangs from the menu bar begins above it. A hidden twin of the
+  same app has the menu's own frame (`WindowRules.menuMargin`); menus that apps draw themselves have neither. The client cuts the rim off (`Popup.margin`).
+- Panels that draw their own shadow leave a see-through rim for it, which video would show as gray. `WindowStream.shape` measures it in the picture
+  (`WindowRules.seeThroughRim`), and it's cut off like that of a menu.
+- What is chosen from such a menu may open anywhere, from any app (Panes' grid: layer 101, mid-screen). `FloatedMenuBar` takes what appears within 3 s of the
+  choice and moves it under the icon (`shifts`); ordinary windows are announced with `windowOpened`. Close these with Esc: their icon would open the menu again.
+- No app hears of the pointer over the menu bar or the Dock, so `StripEdge` polls for it.
 - A capture includes the window's own minimize and close animations, with black where the window was. `PictureHold` keeps the
   last whole picture. For the red and yellow buttons, found by color (`WindowButtons`), the client hides its window first
   and passes the click on after that; it comes back if the app asks something.

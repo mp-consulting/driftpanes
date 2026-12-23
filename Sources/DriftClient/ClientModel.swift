@@ -65,6 +65,10 @@ final class ClientModel {
             guard let self, !self.clipboard.holds($0) else { return }
             link.send($0)
         }
+        floats.onStart = { [weak self] controller in
+            guard let self, fitsScreen, RemoteWindow.isScreen(controller.id) else { return }
+            link.send(.fitScreen(windowID: controller.id, size: controller.localScreenSize))
+        }
         floats.prepare = { [weak self] in self?.prepare($0) }
         floats.onChange = { [weak self] in self?.onDockChange?() }
         floats.onFocus = { [weak self] in self?.focused($0) }
@@ -78,6 +82,7 @@ final class ClientModel {
 
     private func stalled(_ isStalled: Bool) {
         floats.forEachView { $0.isStalled = isStalled }
+        updateStrips()
         guard isStalled != wasStalled else { return }
         wasStalled = isStalled
         if isStalled { note(.problem, "Stopped answering") } else { note(.connection, "Answers again") }
@@ -169,6 +174,89 @@ final class ClientModel {
     /// Why it isn't black although it should be.
     private(set) var curtainEnd: CurtainEnd?
 
+    /// Whether its menu bar icons slide out at the top of the screen.
+    var showsMenuBar: Bool {
+        get { settings.showsMenuBar }
+        set {
+            guard newValue != showsMenuBar else { return }
+            settings.change { $0.showsMenuBar = newValue }
+            updateStrips()
+        }
+    }
+    /// Whether its Dock slides out where this Mac's own is.
+    var showsDock: Bool {
+        get { settings.showsDock }
+        set {
+            guard newValue != showsDock else { return }
+            settings.change { $0.showsDock = newValue }
+            updateStrips()
+        }
+    }
+    /// Whether its display takes the shape of this Mac's while its whole screen is open here.
+    var fitsScreen: Bool {
+        get { settings.fitsScreen }
+        set {
+            guard newValue != fitsScreen else { return }
+            settings.change { $0.fitsScreen = newValue }
+            for controller in controllers.values where RemoteWindow.isScreen(controller.id) {
+                controller.isFitted = newValue
+                link.send(.fitScreen(windowID: controller.id, size: newValue ? controller.localScreenSize : nil))
+            }
+        }
+    }
+
+    @ObservationIgnored private(set) var menuBar: MenuBarStrip?
+    @ObservationIgnored private(set) var dockStrip: DockStrip?
+    /// An app was chosen there, and its windows are in front.
+    @ObservationIgnored var onDockDone: (() -> Void)?
+    /// One of them came or went.
+    @ObservationIgnored var onStripChange: (() -> Void)?
+
+    func updateStrips() {
+        let isWanted = isConnected && showsMenuBar && (status?.version ?? 0) >= 14
+        if isWanted != (menuBar != nil) {
+            menuBar?.close()
+            menuBar = isWanted ? MenuBarStrip(files: files) { [weak self] in self?.link.send($0) } : nil
+            onStripChange?()
+        }
+        menuBar?.use(name: name, color: color)
+        let wantsDock = isConnected && showsDock && (status?.version ?? 0) >= 17
+        if wantsDock != (dockStrip != nil) {
+            dockStrip?.close()
+            dockStrip = wantsDock ? DockStrip { [weak self] in self?.refreshDock() } open: { [weak self] in self?.openFromDock($0) } : nil
+            if let dockStrip {
+                for (id, icon) in appIcons { dockStrip.setIcon(icon, for: id) }
+                dockStrip.show(apps)
+                // Before it's needed, so it's there at once.
+                refreshDock()
+            }
+            onStripChange?()
+        }
+        let problem: StripProblem? = isStalled ? .stalled : lock != nil ? .locked : nil
+        menuBar?.problem = problem
+        dockStrip?.use(name: name, color: color)
+        dockStrip?.problem = problem
+    }
+
+    /// Every icon comes again with the list, so not each time it slides out.
+    private func refreshDock() {
+        guard appsAskedAt.map({ $0.duration(to: .now) > .seconds(10) }) ?? true else { return }
+        loadApps()
+    }
+
+    /// Like a click in the Dock: what is here already comes forward, the rest is opened there.
+    private func openFromDock(_ app: InstalledApp) {
+        if controllers(of: app.name).isEmpty {
+            dockStrip?.startsOpening(app.id)
+            open(app)
+        } else {
+            activate(app: app.name)
+            onDockDone?()
+        }
+    }
+
+    private func view(for id: UInt32) -> RemoteView? { menuBar?.view(for: id) ?? floats.view(for: id) }
+
     func updateHalos() { controllers.values.forEach { $0.setHalo(settings.halo) } }
 
     // MARK: Connecting
@@ -209,6 +297,9 @@ final class ClientModel {
             // The next network may need less in reserve.
             sound = SoundPlayer()
         }
+        menuBar?.close()
+        dockStrip?.close()
+        (menuBar, dockStrip, appsAskedAt) = (nil, nil, nil)
         floats.closeAll()
         windows = []
         listedApp = nil
@@ -336,7 +427,8 @@ final class ClientModel {
     private func handle(_ event: PeerConnection.Event) {
         switch event {
         case .ready: if let peer = link.peer { start(peer) }
-        case .packet(.video(let frame)): floats.view(for: frame.windowID)?.show(frame)
+        case .packet(.video(let frame)) where frame.windowID == RemoteWindow.menuBarID: menuBar?.show(frame)
+        case .packet(.video(let frame)): view(for: frame.windowID)?.show(frame)
         case .packet(.file(let chunk)): files.receive(chunk)
         case .packet(.sound(let moment)): if hearsApps { playSound(moment) }
         case .packet(.message(.agent(let message))): handle(message)
@@ -362,6 +454,7 @@ final class ClientModel {
             clipboard.takesFiles = (status.version ?? 0) >= 11
             updateLock(status)
             floats.forEachView { apply(status, to: $0) }
+            updateStrips()
         case .paired(let key):
             paired(key)
         case .windows(let windows):
@@ -375,9 +468,12 @@ final class ClientModel {
             onDockChange?()
         case .apps(let installed):
             apps = installed
+            dockStrip?.show(installed)
         case .launcherIcon(let id, let png):
             appIcons[id] = NSImage(data: png)
+            dockStrip?.setIcon(appIcons[id], for: id)
         case .appFailed(let name, let reason):
+            dockStrip?.finishedOpening()
             errorMessage = "\(name) didn't open. \(reason)"
             note(.problem, "\(name) didn't open")
         case .thumbnail(let id, let jpeg):
@@ -385,11 +481,14 @@ final class ClientModel {
             thumbnails[id] = picture
             controllers[id]?.view(for: id)?.showPreview(picture)
         case .videoFormat(let id, let sets, let pixelsPerPoint):
-            floats.view(for: id)?.setParameterSets(sets, pixelsPerPoint: pixelsPerPoint)
+            view(for: id)?.setParameterSets(sets, pixelsPerPoint: pixelsPerPoint)
         case .cornerRadius(let id, let radius):
-            floats.setCornerRadius(radius, for: id)
+            if let view = menuBar?.view(for: id) { view.setCornerRadius(radius * view.scale) } else { floats.setCornerRadius(radius, for: id) }
         case .popups(let popups):
             floats.updatePopups(popups)
+            menuBar?.updatePopups(popups)
+        case .menuBar(let icons):
+            menuBar?.resized(to: icons)
         case .windowOpened(let id):
             windowOpened(id)
         case .clicked(let id, let problem):
@@ -400,6 +499,10 @@ final class ClientModel {
             curtainEnd = reason
             note(.screen, reason == .escape ? "Someone there ended the black screen with Esc" : "The screen there couldn't be made black")
             if reason == .escape { floats.forEachView { $0.tellUncovered() } }
+        case .screenFitted(_, let isFitted):
+            guard !isFitted, fitsScreen else { return }
+            fitsScreen = false
+            errorMessage = "The display of \(name) has no size in the shape of this Mac's."
         case .windowDragStarted(let id):
             controllers[id]?.startWindowDrag()
         case .windowZoomed(let id):
@@ -415,15 +518,21 @@ final class ClientModel {
         case .copiedPrivately:
             clipboard.copiedPrivately()
         case .fileDragStarted(let id, let windowID, let dragged):
-            floats.view(for: windowID)?.remoteDragStarted(id, files: dragged)
+            view(for: windowID)?.remoteDragStarted(id, files: dragged)
         case .filesDropped(let id, let problem):
             files.dropped(id, problem: problem)
         }
     }
 
     private func windowOpened(_ id: UInt32) {
-        guard controllers[id] == nil, let window = windows.first(where: { $0.id == id }) else { return }
-        let isAwaited = openedAt.map { $0.duration(to: .now) < .seconds(40) } ?? false
+        guard let window = windows.first(where: { $0.id == id }) else { return }
+        let isAwaited = openedAt.map { $0.duration(to: .now) < .seconds(40) } ?? false || menuBar?.awaitsWindow == true
+        if openedAt != nil { dockStrip?.finishedOpening() }
+        if controllers[id] != nil {
+            // The app was asked for, and is here already.
+            if openedAt != nil, isAwaited { bringToFront(window) }
+            return openedAt = nil
+        }
         guard isAwaited || !controllers(of: window.app).isEmpty else { return }
         openedAt = nil
         // Whoever is typing somewhere else, maybe for another Mac, mustn't lose the keyboard to it.
@@ -491,6 +600,8 @@ final class ClientModel {
     private func prepare(_ controller: RemoteWindowController) {
         if let window = windows.first(where: { $0.id == controller.id }) { note(.window, window.isScreen ? "Showed the whole screen" : "Showed a window of \(window.app)") }
         controller.setHalo(settings.halo)
+        controller.onFit = { [weak self] in self?.fitsScreen = $0 }
+        (controller.isFitted, controller.macName) = (fitsScreen, name)
         guard let view = controller.view(for: controller.id) else { return }
         if let status { apply(status, to: view) }
         if let preview = thumbnails[controller.id] { view.showPreview(preview) }
@@ -548,7 +659,11 @@ final class ClientModel {
     }
 
     /// Asks each time, since apps come and go. The last list stays visible meanwhile.
-    func loadApps() { link.send(.requestApps) }
+    func loadApps() {
+        appsAskedAt = .now
+        link.send(.requestApps)
+    }
+    @ObservationIgnored private var appsAskedAt: ContinuousClock.Instant?
 
     func open(_ app: InstalledApp) {
         openedAt = .now

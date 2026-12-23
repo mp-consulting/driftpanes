@@ -15,6 +15,8 @@ final class FloatingWindows {
     @ObservationIgnored var send: (ClientMessage) -> Void = { _ in }
     /// Before a new one shows anything.
     @ObservationIgnored var prepare: (RemoteWindowController) -> Void = { _ in }
+    /// Its video has been asked for.
+    @ObservationIgnored var onStart: (RemoteWindowController) -> Void = { _ in }
     /// One opened or closed.
     @ObservationIgnored var onChange: () -> Void = {}
     @ObservationIgnored var onFocus: (UInt32) -> Void = { _ in }
@@ -40,6 +42,7 @@ final class FloatingWindows {
         ids.insert(id)
         onChange()
         send(.startStream(windowID: id))
+        onStart(controller)
         return controller
     }
 

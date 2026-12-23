@@ -23,17 +23,21 @@ struct AgentSystem {
         var assertion = IOPMAssertionID(0)
         IOPMAssertionDeclareUserActivity("Driftpanes unlock" as CFString, kIOPMUserActiveLocal, &assertion)
     }
+    /// `nil` for the size it had before. False if it can't.
+    var fitScreen: (CGDirectDisplayID, CGSize?) -> Bool = { ScreenFitter.shared.fit($0, to: $1) }
     var loadCatalog: (_ floating: Set<CGWindowID>, _ attached: Set<CGWindowID>) async throws -> WindowCatalog = {
         try await WindowCatalog.load(floating: $0, attached: $1)
     }
     /// From front to back.
-    var onScreen: () -> [WindowInfo] = { WindowInfo.onScreen() }
+    var onScreen: () -> [WindowInfo] = { WindowInfo.onScreenWithMargins() }
     var frame: (CGWindowID) -> CGRect? = { WindowInfo.frame(of: $0) }
     /// `nil` while it's too early to tell.
     var isSheet: (WindowInfo) -> Bool? = { window in
         // Sheets have no title. The best there is when Accessibility shows no windows.
         Accessibility.showsWindows(pid: window.pid) ? Accessibility.isSheet(pid: window.pid, frame: window.frame) : window.title.isEmpty
     }
+    var menuBarIcons: (_ apps: [pid_t]?) async -> [pid_t: [CGRect]] = { await MenuBarIcons.frames(of: $0) }
+    var frontmostApp: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
     var makeControl: () -> any InputControl = { RemoteControl() }
     var makeClipboard: () -> Clipboard = { Clipboard() }
     var makeStream: (_ id: CGWindowID, _ window: SCWindow?, StreamQuality, PeerConnection, _ onStop: @escaping @Sendable (String) -> Void) -> any WindowStreaming = {

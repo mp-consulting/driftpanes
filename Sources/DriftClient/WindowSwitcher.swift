@@ -123,13 +123,15 @@ enum SwitcherRow: Identifiable {
     case window(ClientModel, RemoteWindow, Macs.WindowID)
     /// Without a window there.
     case app(ClientModel, InstalledApp, mac: UUID)
+    case set(WindowSet, Macs)
 
-    enum ID: Hashable { case window(Macs.WindowID), app(mac: UUID, id: String) }
+    enum ID: Hashable { case window(Macs.WindowID), app(mac: UUID, id: String), set(WindowSet.ID) }
 
     var id: ID {
         switch self {
         case .window(_, _, let id): .window(id)
         case .app(_, let app, let mac): .app(mac: mac, id: app.id)
+        case .set(let set, _): .set(set.id)
         }
     }
 
@@ -137,6 +139,7 @@ enum SwitcherRow: Identifiable {
         switch self {
         case .window(let model, let window, _): model.bringToFront(window)
         case .app(let model, let app, _): model.open(app)
+        case .set(let set, let macs): macs.open(set)
         }
     }
 
@@ -144,6 +147,7 @@ enum SwitcherRow: Identifiable {
         switch self {
         case .window(let model, let window, _): WindowSearch.Entry(title: window.title, app: window.app, mac: model.name)
         case .app(let model, let app, _): WindowSearch.Entry(title: "", app: app.name, mac: model.name, needsName: true)
+        case .set(let set, _): WindowSearch.Entry(title: set.name, app: "", mac: "")
         }
     }
 }
@@ -175,7 +179,7 @@ final class SwitcherList {
     /// Last used first, or the best match.
     var rows: [SwitcherRow] {
         guard !query.allSatisfy(\.isWhitespace) else { return windows }
-        let all = windows + apps
+        let all = windows + macs.windowSets.sets.map { SwitcherRow.set($0, macs) } + apps
         return WindowSearch.matches(all.map(\.searched), query).map { all[$0] }
     }
 

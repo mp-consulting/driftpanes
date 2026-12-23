@@ -6,6 +6,8 @@ import SwiftUI
 struct AgentSettingsView: View {
     let server: AgentServer
     @Bindable var group: MenuBarGroup
+    /// The README's picture has its own.
+    var currentAccess: () -> Access = { .current }
     @State var access = Access.current
     @State private var port = ""
     @State private var removing: PairedClient?
@@ -37,7 +39,7 @@ struct AgentSettingsView: View {
         .task {
             // Permissions change in System Settings, and macOS doesn't tell.
             while !Task.isCancelled {
-                access = .current
+                access = currentAccess()
                 try? await Task.sleep(for: .seconds(1))
             }
         }

@@ -98,22 +98,25 @@ struct Screenshots {
 
     /// A made-up window: title bar, buttons and lines of text.
     private func sampleWindow(_ window: RemoteWindow) throws -> Data {
-        let isDark = ["Terminal", "Xcode"].contains(window.app)
-        return try picture(256, 160) { bounds in
-            (isDark ? NSColor(white: 0.13, alpha: 1) : .white).setFill()
-            bounds.fill()
-            NSColor(white: isDark ? 0.22 : 0.92, alpha: 1).setFill()
-            NSRect(x: 0, y: 136, width: 256, height: 24).fill()
-            for (index, color) in [NSColor.systemRed, .systemYellow, .systemGreen].enumerated() {
-                color.setFill()
-                NSBezierPath(ovalIn: NSRect(x: 9 + index * 15, y: 143, width: 10, height: 10)).fill()
-            }
-            let accents: [NSColor] = isDark ? [.systemTeal, .systemPink, .systemGray] : [.systemGray, .systemBlue, .systemGray]
-            for line in 0..<9 {
-                accents[(line + Int(window.id)) % 3].withAlphaComponent(0.55).setFill()
-                let width = 60 + (line * 47 + Int(window.id) * 61) % 150
-                NSBezierPath(roundedRect: NSRect(x: 16, y: 120 - line * 13, width: width, height: 5), xRadius: 2, yRadius: 2).fill()
-            }
+        try picture(256, 160) { _ in drawSample(window) }
+    }
+
+    /// 256 by 160 points.
+    private func drawSample(_ window: RemoteWindow) {
+        let isDark = ["Terminal", "Xcode"].contains(window.app), bounds = NSRect(x: 0, y: 0, width: 256, height: 160)
+        (isDark ? NSColor(white: 0.13, alpha: 1) : .white).setFill()
+        bounds.fill()
+        NSColor(white: isDark ? 0.22 : 0.92, alpha: 1).setFill()
+        NSRect(x: 0, y: 136, width: 256, height: 24).fill()
+        for (index, color) in [NSColor.systemRed, .systemYellow, .systemGreen].enumerated() {
+            color.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 9 + index * 15, y: 143, width: 10, height: 10)).fill()
+        }
+        let accents: [NSColor] = isDark ? [.systemTeal, .systemPink, .systemGray] : [.systemGray, .systemBlue, .systemGray]
+        for line in 0..<9 {
+            accents[(line + Int(window.id)) % 3].withAlphaComponent(0.55).setFill()
+            let width = 60 + (line * 47 + Int(window.id) * 61) % 150
+            NSBezierPath(roundedRect: NSRect(x: 16, y: 120 - line * 13, width: width, height: 5), xRadius: 2, yRadius: 2).fill()
         }
     }
 
@@ -180,7 +183,113 @@ struct Screenshots {
         }
         try await eventually { model.appIcons.count == apps.count }
         try await capture(LauncherView(model: model), title: "Open App", size: nil, name: "launcher")
+
+        for window in [windows[1], windows[2]] {
+            model.setFloating(window, true)
+            model.controllers[window.id]?.window.orderOut(nil)
+            model.controllers[window.id]?.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+        }
+        macs.saveWindows(as: "Release day")
+        let list = SwitcherList(macs: macs, front: nil), size = CGSize(width: SwitcherView.width, height: SwitcherView.height(rows: 6))
+        for (query, name) in [("", "switcher"), ("re", "switcher-search")] {
+            list.query = query
+            let view = SwitcherView(list: list) { _ in }.background(Color(nsColor: .windowBackgroundColor), in: .rect(cornerRadius: 16, style: .continuous))
+            try await captureBare(NSHostingView(rootView: view), size: size, name: name)
+        }
         macs.disconnectAll()
+    }
+
+    /// Without a window's frame. A material behind it is the window server's, so give it a plain color.
+    private func captureBare(_ view: NSView, size: CGSize, name: String) async throws {
+        for (suffix, appearance) in [("", NSAppearance.Name.aqua), ("-dark", .darkAqua)] {
+            let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: appearance)
+            window.contentView = view
+            window.orderFrontRegardless()
+            defer { window.close() }
+            try await Task.sleep(for: .milliseconds(700))
+            let picture = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            window.effectiveAppearance.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: picture) }
+            try #require(picture.representation(using: .png, properties: [:])).write(to: folder.appending(path: "\(name)\(suffix).png"))
+        }
+    }
+
+    private func dockStrip() throws -> NSView {
+        let strip = DockStrip(reveal: {}, open: { _ in })
+        strip.use(name: "Studio Mac", color: .blue)
+        let apps = [("Safari", "/Applications/Safari.app", true), ("Mail", "/System/Applications/Mail.app", true), ("Notes", "/System/Applications/Notes.app", true),
+                    ("Calendar", "/System/Applications/Calendar.app", false), ("Photos", "/System/Applications/Photos.app", false), ("Music", "/System/Applications/Music.app", false)]
+        strip.show(apps.map { InstalledApp(id: $0.0, name: $0.0, isRunning: $0.2, isInDock: true) })
+        for (name, path, _) in apps { strip.setIcon(NSWorkspace.shared.icon(forFile: URL(filePath: path).resolvingSymlinksInPath().path), for: name) }
+        let panel = try #require(NSApp.windows.first { $0.accessibilityLabel() == "Dock of Studio Mac" })
+        return try #require(panel.contentView)
+    }
+
+    /// Drawn by the app itself where it can be: the halos and the other Mac's Dock. The desktop and what is in the windows is made up.
+    @Test func desktop() async throws {
+        _ = NSApplication.shared
+        let size = CGSize(width: 1000, height: 600), scale = 2
+        let dock = try dockStrip()
+        try await Task.sleep(for: .milliseconds(300))
+        for (suffix, appearance) in [("", NSAppearance.Name.aqua), ("-dark", .darkAqua)] {
+            let look = try #require(NSAppearance(named: appearance)), isDark = !suffix.isEmpty
+            let result = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: Int(size.width) * scale, pixelsHigh: Int(size.height) * scale, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            result.size = size
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            let graphics = try #require(NSGraphicsContext(bitmapImageRep: result))
+            NSGraphicsContext.current = graphics
+            let bounds = NSRect(origin: .zero, size: size)
+            NSBezierPath(roundedRect: bounds, xRadius: 14, yRadius: 14).addClip()
+            NSGradient(starting: isDark ? NSColor(white: 0.16, alpha: 1) : NSColor(white: 0.93, alpha: 1), ending: isDark ? NSColor(white: 0.09, alpha: 1) : NSColor(white: 0.82, alpha: 1))?.draw(in: bounds, angle: -90)
+            NSColor(white: isDark ? 0 : 1, alpha: 0.45).setFill()
+            NSRect(x: 0, y: size.height - 26, width: size.width, height: 26).fill()
+            var x: CGFloat = 18
+            for (index, text) in ["\u{F8FF}", "Safari", "File", "Edit", "View", "History", "Bookmarks", "Window", "Help"].enumerated() {
+                let title = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13, weight: index == 1 ? .bold : .regular), .foregroundColor: isDark ? NSColor.white : .black])
+                title.draw(at: CGPoint(x: x, y: size.height - 21))
+                x += title.size().width + 18
+            }
+            // From back to front. No color for the one of this Mac.
+            for (id, app, color, frame) in [
+                (2, "Notes", nil, CGRect(x: 70, y: 235, width: 400, height: 250)), (5, "Terminal", .orange, CGRect(x: 560, y: 300, width: 368, height: 230)),
+                (1, "Notes", .blue, CGRect(x: 640, y: 92, width: 304, height: 190)), (3, "Safari", .blue, CGRect(x: 300, y: 130, width: 416, height: 260)),
+            ] as [(UInt32, String, ConnectionColor?, CGRect)] {
+                let outline = NSBezierPath(roundedRect: frame, xRadius: 12, yRadius: 12)
+                NSGraphicsContext.saveGraphicsState()
+                let shadow = NSShadow()
+                (shadow.shadowColor, shadow.shadowBlurRadius, shadow.shadowOffset) = (.black.withAlphaComponent(0.35), 40, CGSize(width: 0, height: -16))
+                shadow.set()
+                NSColor.white.setFill()
+                outline.fill()
+                NSGraphicsContext.restoreGraphicsState()
+                if let color {
+                    let halo = WindowHalo(isBehind: false)
+                    halo.appearance = look
+                    (halo.style, halo.radius, halo.isFocused) = (HaloStyle(color: color), 12, id == 3)
+                    halo.surround(frame, on: nil)
+                    let glow = try #require(halo.contentView), picture = try #require(glow.bitmapImageRepForCachingDisplay(in: glow.bounds))
+                    look.performAsCurrentDrawingAppearance { glow.cacheDisplay(in: glow.bounds, to: picture) }
+                    picture.draw(in: halo.frame, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                    halo.close()
+                }
+                NSGraphicsContext.saveGraphicsState()
+                outline.addClip()
+                let place = NSAffineTransform()
+                place.translateX(by: frame.minX, yBy: frame.minY)
+                place.scale(by: frame.width / 256)
+                place.concat()
+                drawSample(RemoteWindow(id: id, app: app, title: "", frame: .zero))
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            let strip = try #require(dock.bitmapImageRepForCachingDisplay(in: dock.bounds))
+            dock.cacheDisplay(in: dock.bounds, to: strip)
+            strip.draw(in: NSRect(x: (size.width - dock.bounds.width) / 2, y: 14, width: dock.bounds.width, height: dock.bounds.height), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            try #require(result.representation(using: .png, properties: [:])).write(to: folder.appending(path: "desktop\(suffix).png"))
+        }
     }
 
     @Test func activity() async throws {

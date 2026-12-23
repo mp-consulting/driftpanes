@@ -20,7 +20,7 @@ struct SwitcherView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").font(.system(size: 17, weight: .medium)).foregroundStyle(.secondary).accessibilityHidden(true)
-                TextField("Search windows and apps", text: $list.query)
+                TextField("Search windows, apps and window sets", text: $list.query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 18))
                     .focused($isSearching)
@@ -94,6 +94,8 @@ private struct SwitcherRowView: View {
                     isOpen: model.floating.contains(window.id), isLocked: model.lock != nil && !window.isScreen, mac: model)
         case .app(let model, let app, _):
             Content(title: app.name, detail: "Open on \(model.name)", icon: model.appIcons[app.id], symbol: "app", mac: model, namesMac: true)
+        case .set(let set, _):
+            Content(title: set.name, detail: "Window set", symbol: "macwindow.on.rectangle")
         }
     }
 
@@ -118,11 +120,11 @@ private struct SwitcherRowView: View {
             .frame(width: 30, height: 30)
             VStack(alignment: .leading, spacing: 1) {
                 Text(content.title).font(.system(size: 14)).lineLimit(1)
-                if content.detail != nil || showsMac {
+                if content.detail != nil || showsMac && content.mac != nil {
                     HStack(spacing: 5) {
                         if let detail = content.detail, !content.namesMac {
                             Text(detail)
-                            if showsMac { Text("·") }
+                            if showsMac, content.mac != nil { Text("·") }
                         }
                         if showsMac, let mac = content.mac {
                             Circle().fill(mac.color.color)

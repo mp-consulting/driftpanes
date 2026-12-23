@@ -90,6 +90,14 @@ struct SwitcherTests {
         list.query = "notes"
         // Open on one Mac, not on the other.
         #expect(titles(list) == ["Calls to make/Notes/One", "/Notes/Other"])
+        focus(first, 1)
+        first.setFloating(first.windows[0], true)
+        macs.saveWindows(as: "Calls")
+        list.query = "cal"
+        #expect(titles(list).contains("Calls//"))
+        list.query = "one"
+        // Sets belong to no Mac.
+        #expect(!titles(list).contains("Calls//"))
         list.query = "other cal"
         #expect(titles(list) == ["/Calendar/Other"])
         list.selectedRow?.open()

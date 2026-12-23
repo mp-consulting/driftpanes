@@ -356,21 +356,21 @@ struct LockScreenTests {
     }
 
     @Test(arguments: [(13.0, 1.0), (15, 1), (18, 1), (13, 2), (17, 2)])
-    func tellsTwinsApartByTheirEmoji(size: Double, scale: Double) throws {
+    func tellsTwinsApartByTheirEmoji(size: Double, scale: Double) async throws {
         let users = twins + ["Ana"]
         for user in twins {
             let other = twins.first { $0 != user }!
-            let alone = LockScreen.read(try picture([user], size: size, scale: scale), users: users)
+            let alone = await LockScreen.read(try picture([user], size: size, scale: scale), users: users)
             #expect(alone.map(\.user) == [user])
             #expect(LockScreen.step(toUnlock: user, among: users, seeing: alone) == .type)
             #expect(LockScreen.step(toUnlock: other, among: users, seeing: alone) == .goBack)
-            let both = LockScreen.read(try picture(twins, size: size, scale: scale), users: users)
+            let both = await LockScreen.read(try picture(twins, size: size, scale: scale), users: users)
             guard case .choose(let point) = LockScreen.step(toUnlock: user, among: users, seeing: both) else { Issue.record("Not found: \(both)"); continue }
             #expect(abs(point.y - (0.87 - (user == twins[0] ? 0 : 80.0 / 1440))) < 0.02)
         }
         // Neither of them.
-        #expect(LockScreen.read(try picture(["Cleo Roy 🚗"], size: size, scale: scale), users: users).allSatisfy { $0.user == nil })
-        #expect(LockScreen.read(try picture(["Cleo Roy"], size: size, scale: scale), users: users).allSatisfy { $0.user == nil })
+        #expect(await LockScreen.read(try picture(["Cleo Roy 🚗"], size: size, scale: scale), users: users).allSatisfy { $0.user == nil })
+        #expect(await LockScreen.read(try picture(["Cleo Roy"], size: size, scale: scale), users: users).allSatisfy { $0.user == nil })
     }
 }
 

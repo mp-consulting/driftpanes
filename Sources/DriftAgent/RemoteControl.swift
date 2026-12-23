@@ -209,7 +209,7 @@ final class RemoteControl: InputControl {
                 try? await Task.sleep(for: .milliseconds(1000))
                 continue
             }
-            let labels = await Self.read(picture, users: users)
+            let labels = await LockScreen.read(picture, users: users)
             let move = way.next(seeing: labels)
             isUnclear = way.wasUnclear
             // Not what is written there: that's names.
@@ -232,8 +232,6 @@ final class RemoteControl: InputControl {
     }
 
     private static let beside = CGPoint(x: 0.2, y: 0.5)
-
-    @concurrent private nonisolated static func read(_ picture: CGImage, users: [String]) async -> [LockScreen.Label] { LockScreen.read(picture, users: users) }
 
     private func clickLockScreen(_ point: CGPoint, of display: SCDisplay) {
         let point = CGPoint(x: display.frame.minX + point.x * display.frame.width, y: display.frame.minY + point.y * display.frame.height)

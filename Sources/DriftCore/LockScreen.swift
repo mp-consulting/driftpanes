@@ -109,7 +109,15 @@ public enum LockScreen {
             + [0.35, 0.55, 0.75].map { CGRect(x: 0.5 - width / 2, y: $0, width: width, height: 0.25) }
     }
 
-    public static func read(_ image: CGImage, users: [String] = []) -> [Label] {
+    /// Text recognition blocks its thread, and waits for Swift's own threads meanwhile. Those are as few as the processor's cores: with all of
+    /// them blocked here, it would never end.
+    private static let queue = DispatchQueue(label: "com.mpconsulting.driftpanes.lock-screen", qos: .userInitiated)
+
+    public static func read(_ image: CGImage, users: [String] = []) async -> [Label] {
+        await withCheckedContinuation { done in queue.async { done.resume(returning: labels(in: image, users: users)) } }
+    }
+
+    private static func labels(in image: CGImage, users: [String]) -> [Label] {
         let size = CGSize(width: image.width, height: image.height), names = Set(users)
         var labels: [Label] = []
         for label in parts(of: size).flatMap({ read($0, of: image, among: names) }) {

@@ -102,6 +102,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
   when a picture is missing, and has to see everything twice.
 - On a wide screen, text recognition misses names that small on a busy wallpaper, so `LockScreen.read` also gives it the middle in enlarged pieces.
   Test it on a busy background: on a plain one everything is found. The agent's log has every step on the lock screen, without the names.
+- Text recognition blocks its thread while it waits for Swift's own threads, which are as few as the cores, so `LockScreen.read` runs it on a queue of its own.
+  On GitHub's Macs the tests hung on that. `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 swift test` shows such hangs here: it leaves Swift one thread.
 - A display's size is changed `.forAppOnly` (`ScreenFitter`), so macOS takes it back when the agent ends, also after a crash. Displays may be missing
   from the list for a moment then, which must not close their windows (`Session.screensSettle`).
 - Apps under a window that covers them completely stop drawing; at an alpha of 0.999 they don't, so `Curtain` uses that,

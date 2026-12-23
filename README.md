@@ -34,6 +34,8 @@ its own window on your desktop, with its menus in your menu bar.
 - **Fill the screen.** Double-click an empty part of a remote title bar, and again to go back.
 - **All windows of an app at once.** ⌃⌥↓ spreads out the windows of the remote app you're in, like App Exposé, including
   the ones you haven't opened here.
+- **Switch windows from the keyboard.** ⌃⌥Tab works in any app while a Mac is connected. It lists the windows of all connected Macs, last used first;
+  press it again or use the arrow keys, and Return. Type to search, which also finds apps to open there.
 - **The whole screen.** It's in the list too, and opens in a window of its own. Screen Sharing under **Options**, or ⇧⌘S in the window list,
   opens macOS's Screen Sharing instead, through an SSH tunnel if that's how you connect. Quitting Driftpanes closes that tunnel.
 - **A wide display on a smaller screen.** **Zoom** in the title bar of a whole screen shows its left, center or right in the

@@ -437,7 +437,7 @@ final class RemoteView: NSView {
     /// Runs before the local menus, so Command shortcuts (Command-Q included) go to the remote app.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // Left to this app's own menu.
-        if Shortcut.isOverview(event) { return false }
+        if Shortcut.isOverview(event) || Shortcut.isSwitcher(event) { return false }
         if lock != nil, event.type == .keyDown, event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock) == .command,
            let edit = window?.firstResponder as? NSText {
             // The menu bar belongs to the remote app, so nothing else would paste from a password manager.

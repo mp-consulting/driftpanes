@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import DriftCore
 import MPMenuBarKit
 import SwiftUI
@@ -19,12 +20,18 @@ enum ClientApp {
     }
 }
 
-/// The one shortcut that never goes to the remote app. Like ⌃↓ for App Exposé, which macOS keeps for itself.
+/// The shortcuts that never go to the remote app. Like ⌃↓ for App Exposé, which macOS keeps for itself, and ⌘Tab.
 enum Shortcut {
     static let overview = (key: Character(UnicodeScalar(NSDownArrowFunctionKey)!), modifiers: NSEvent.ModifierFlags([.control, .option]))
 
     static func isOverview(_ event: NSEvent) -> Bool {
         event.keyCode == 125 && event.modifierFlags.intersection([.control, .option, .command, .shift]) == overview.modifiers
+    }
+
+    static let switcher = (key: "\t", modifiers: NSEvent.ModifierFlags([.control, .option]))
+
+    static func isSwitcher(_ event: NSEvent) -> Bool {
+        event.keyCode == kVK_Tab && event.modifierFlags.intersection([.control, .option, .command, .shift]) == switcher.modifiers
     }
 }
 
@@ -63,6 +70,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         SettingsView(updater: updater, group: group, checkNow: { self?.checkForUpdates() }, showConnections: { self?.showConnections() })
     }
     private lazy var overview = WindowOverview(macs: macs)
+    private lazy var switcher = WindowSwitcher(macs: macs)
+    private lazy var switcherKey = HotKey(keyCode: kVK_Tab, modifiers: controlKey | optionKey) { [weak self] in self?.switcher.advance() }
     private var launcher: NSPopover?
     private var launcherClosedAt = ContinuousClock.now - .seconds(1)
     private var launcherAnchor: NSWindow?
@@ -98,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         } onStop: { [weak macs] key in
             macs?.stopMirroring(key)
         }
+        switcher.start { [weak self] in self?.switcherKey.isOn = $0 }
         group.start()
         updater.start()
         showWindowList()
@@ -199,6 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         Task { await updater.checkAndTell() }
     }
     @objc private func showOverview() { overview.toggle() }
+    @objc private func switchWindow() { switcher.advance() }
     @objc private func showWholeScreen() { macs.target?.showWholeScreen() }
     @objc private func shareScreen() { macs.target?.shareScreen() }
     @objc private func stopMirroring() { macs.stopMirroringFocused() }
@@ -206,7 +217,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         // Builds without the team's signature can't be replaced safely.
         if item.action == #selector(checkForUpdates) { return updater.isEnabled }
-        if item.action == #selector(shareScreen) || item.action == #selector(showOverview) || item.action == #selector(showWholeScreen) { return macs.target != nil }
+        if item.action == #selector(shareScreen) || item.action == #selector(showOverview) || item.action == #selector(showWholeScreen)
+            || item.action == #selector(switchWindow) { return macs.target != nil }
         return item.action != #selector(stopMirroring) || macs.hasFocusedWindow
     }
 
@@ -224,6 +236,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         let overview = app.addItem(withTitle: "Show All Windows of the App", action: #selector(showOverview), keyEquivalent: String(Shortcut.overview.key))
         overview.keyEquivalentModifierMask = Shortcut.overview.modifiers
         overview.target = self
+        let switcher = app.addItem(withTitle: "Switch Window…", action: #selector(switchWindow), keyEquivalent: Shortcut.switcher.key)
+        switcher.keyEquivalentModifierMask = Shortcut.switcher.modifiers
+        switcher.target = self
         app.addItem(withTitle: "Show Whole Screen", action: #selector(showWholeScreen), keyEquivalent: "").target = self
         let share = app.addItem(withTitle: "Open Screen Sharing", action: #selector(shareScreen), keyEquivalent: "s")
         share.keyEquivalentModifierMask = [.command, .shift]

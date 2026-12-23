@@ -17,6 +17,11 @@ final class Macs {
     @ObservationIgnored var isListVisible = false { didSet { updateVisible() } }
     @ObservationIgnored var menus: MenuMirror? { didSet { connectMenus() } }
     @ObservationIgnored var dock: DockIcons?
+    /// A Mac came or went.
+    @ObservationIgnored var onConnectionsChange: (() -> Void)?
+    struct WindowID: Hashable { var mac: UUID, window: UInt32 }
+    /// Which windows had the keyboard, for the switcher. Kept when a Mac is gone, since it may come back.
+    private(set) var recentWindows = Recency<SwitcherRow.ID>()
     /// Outlive their connection, because Screen Sharing may still be using the tunnel.
     @ObservationIgnored private var screenSharing: [UUID: ScreenSharing] = [:]
     @ObservationIgnored private let sshExecutable: URL
@@ -68,6 +73,7 @@ final class Macs {
             self?.updateVisible()
             self?.updateDock()
             self?.updateEdge()
+            self?.onConnectionsChange?()
         }
         model.onStripChange = { [weak self] in self?.updateEdge() }
         model.onDockDone = { [weak self] in self?.dockEdge.dismiss() }
@@ -75,8 +81,17 @@ final class Macs {
         model.onFocus = { [weak self, weak model] in
             // Only one window has the keyboard. The menus are about to change anyway.
             self?.sessions.forEach { if $0 !== model { $0.loseFocus() } }
+            if let mac = model?.id, let window = model?.focusedID { self?.recentWindows.used(.window(WindowID(mac: mac, window: window))) }
         }
         updateVisible()
+    }
+
+    /// The remote window that a window here shows.
+    func window(_ window: NSWindow) -> WindowID? {
+        for model in connected {
+            if let mac = model.id, let id = model.controllers.first(where: { $0.value.window === window })?.key { return WindowID(mac: mac, window: id) }
+        }
+        return nil
     }
 
     func show(_ model: ClientModel) {

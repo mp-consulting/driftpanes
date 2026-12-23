@@ -223,14 +223,14 @@ final class ClientModel {
         let wantsDock = isConnected && showsDock && (status?.version ?? 0) >= 17
         if wantsDock != (dockStrip != nil) {
             dockStrip?.close()
-            dockStrip = wantsDock ? DockStrip { [weak self] in self?.refreshDock() } open: { [weak self] in self?.openFromDock($0) } : nil
+            dockStrip = wantsDock ? DockStrip { [weak self] in self?.refreshApps() } open: { [weak self] in self?.openFromDock($0) } : nil
             if let dockStrip {
                 dockStrip.sections = { [weak self] in self?.dockMenu(of: $0) ?? [] }
                 dockStrip.choose = { [weak self] in self?.choose($0, of: $1) }
                 for (id, icon) in appIcons { dockStrip.setIcon(icon, for: id) }
                 dockStrip.show(apps)
                 // Before it's needed, so it's there at once.
-                refreshDock()
+                refreshApps()
             }
             onStripChange?()
         }
@@ -240,8 +240,8 @@ final class ClientModel {
         dockStrip?.problem = problem
     }
 
-    /// Every icon comes again with the list, so not each time it slides out.
-    private func refreshDock() {
+    /// Every icon comes again with the list, so not each time the Dock slides out.
+    func refreshApps() {
         guard appsAskedAt.map({ $0.duration(to: .now) > .seconds(10) }) ?? true else { return }
         loadApps()
     }

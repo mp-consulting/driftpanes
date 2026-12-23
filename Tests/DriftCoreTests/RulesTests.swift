@@ -361,7 +361,8 @@ struct LockScreenTests {
         for user in twins {
             let other = twins.first { $0 != user }!
             let alone = await LockScreen.read(try picture([user], size: size, scale: scale), users: users)
-            #expect(alone.map(\.user) == [user])
+            // Some versions of macOS also read something into the background. That must be nobody's name.
+            #expect(alone.compactMap(\.user) == [user] && !LockScreen.isUnclear(user, among: users, seeing: alone), "\(alone)")
             #expect(LockScreen.step(toUnlock: user, among: users, seeing: alone) == .type)
             #expect(LockScreen.step(toUnlock: other, among: users, seeing: alone) == .goBack)
             let both = await LockScreen.read(try picture(twins, size: size, scale: scale), users: users)

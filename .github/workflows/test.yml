@@ -28,5 +28,20 @@ jobs:
           sudo xcode-select -s "$XCODE"
           swift --version
 
+      - name: Build
+        run: swift build --build-tests
+
       - name: Test
-        run: swift test
+        timeout-minutes: 10
+        # They take less than a minute. When they hang, only the stacks tell where: a blocked main thread also stops the time limits of tests.
+        run: |
+          swift test --skip-build &
+          TESTS=$!
+          for _ in $(seq 60); do kill -0 "$TESTS" 2>/dev/null || break; sleep 5; done
+          if kill -0 "$TESTS" 2>/dev/null; then
+            echo "::error::The tests hang"
+            for PID in $(pgrep -f 'swiftpm-testing|xctest'); do sample "$PID" 3 -mayDie 2>/dev/null || true; done
+            pkill -f 'swiftpm-testing|xctest' || true
+            exit 1
+          fi
+          wait "$TESTS"

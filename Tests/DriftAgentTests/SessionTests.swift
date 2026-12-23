@@ -91,6 +91,13 @@ final class FakeMac {
     var canFit = true
     var hasSecondScreen = false
     var fits: [CGSize?] = []
+    var library = AppLibrary()
+    /// By bundle identifier.
+    var running: [String: pid_t] = [:]
+    var menus: [MenuEntry] = []
+    /// What an app was told: to come forward, to quit, or what was chosen in its menus.
+    var asked: [String] = []
+    var onMenuItem: () -> Void = {}
     /// How often the windows are still listed without a screen once it has been woken. `nil` while it's awake.
     var wakesAfter: Int?
     private var isWaking = false
@@ -128,6 +135,17 @@ final class FakeMac {
             return icons
         }
         system.frontmostApp = { [self] in frontmostApp }
+        system.loadLibrary = { [self] in library }
+        system.runningApp = { [self] in running[$0] }
+        system.activateApp = { [self] in asked.append("activate \($0)") }
+        system.quitApp = { [self] in asked.append("quit \($0)") }
+        system.readMenus = { [self] _ in menus }
+        system.pressMenuItem = { [self] pid, path, title in
+            asked.append("\(title) \(path) \(pid)")
+            onMenuItem()
+            return true
+        }
+        system.newWindowTime = .seconds(1)
         system.makeControl = { [control] in control }
         system.makeClipboard = { [pasteboard] in Clipboard(pasteboard: pasteboard) }
         system.makeStream = { [self] id, _, _, _, _ in

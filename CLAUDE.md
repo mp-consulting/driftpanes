@@ -35,6 +35,7 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
   text, clipboard content or window titles (nor keys or file names, also not in `ActivityLog`), and let input reach only floated windows and their pop-ups (`FloatedWindows.target`).
   A floated whole screen is the exception: its input goes to whatever is there. The menu bar takes the mouse only on its icons and the Apple
   menu, only while it's really there, and keys only while something of it is open (`FloatedMenuBar`).
+  Without a floated window, a running app from `AppLibrary`'s list can only be asked to quit or for a new window: the enabled menu item with ⌘N, nothing else (`AppLauncher`).
 - **Permission prompts only from the agent's menu and settings, on a click.** Everything else uses the checks that don't prompt (`Permissions`).
 - **Drop frames before encoding, never after.** Each frame depends on the one before. `WindowStream` keeps the newest
   frame and retries, because a window that stops changing sends no more.
@@ -141,6 +142,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 - What is chosen from such a menu may open anywhere, from any app (Panes' grid: layer 101, mid-screen). `FloatedMenuBar` takes what appears within 3 s of the
   choice and moves it under the icon (`shifts`); ordinary windows are announced with `windowOpened`. Close these with Esc: their icon would open the menu again.
 - No app hears of the pointer over the menu bar or the Dock, so `StripEdge` polls for it.
+- `NSMenu.popUp` returns only when the menu is closed, and runs the run loop in another mode. Called from a task or the main queue it would hold up
+  everything else there, so `DockStrip` opens its menu with `RunLoop.perform`.
 - A capture includes the window's own minimize and close animations, with black where the window was. `PictureHold` keeps the
   last whole picture. For the red and yellow buttons, found by color (`WindowButtons`), the client hides its window first
   and passes the click on after that; it comes back if the app asks something.

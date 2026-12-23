@@ -170,6 +170,50 @@ struct ClientTests {
         #expect(model.dockStrip == nil)
     }
 
+    @Test func aRightClickInTheDockHasTheAppsWindows() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        agent.peer?.send(.status(AgentStatus(name: "Fake", canCapture: true, canControl: true)))
+        try await eventually { model.status != nil }
+        model.showsDock = true
+        let strip = try #require(model.dockStrip)
+        var done = 0
+        model.onDockDone = { done += 1 }
+        agent.peer?.send(.apps([InstalledApp(id: "editor", name: "Editor", isRunning: true, isInDock: true, dockPosition: 0), InstalledApp(id: "chess", name: "Chess", isInDock: true, dockPosition: 1)]))
+        agent.peer?.send(.windows([editor] + [2, 3].map { RemoteWindow(id: $0, app: "Editor", title: "Draft \($0)", frame: CGRect(x: 0, y: 0, width: 300, height: 200)) }))
+        try await eventually { strip.shownApps == ["editor", "chess"] && model.windows.count == 3 }
+        func titles(_ id: String) -> [String]? { strip.menu(of: id)?.items.map { $0.isSeparatorItem ? "-" : $0.title } }
+        func pick(_ title: String, of id: String) throws {
+            let menu = try #require(strip.menu(of: id))
+            menu.performActionForItem(at: menu.indexOfItem(withTitle: title))
+        }
+        #expect(titles("editor") == ["Notes", "Draft 2", "Draft 3", "-", "Show All Windows", "New Window", "-", "Quit"])
+        #expect(strip.menu(of: "editor")?.items.map(\.state).prefix(3) == [.on, .off, .off])
+        #expect(titles("chess") == ["Open"])
+
+        try pick("Draft 2", of: "editor")
+        #expect(model.floating == [1, 2] && done == 1)
+        try pick("Show All Windows", of: "editor")
+        #expect(model.floating == [1, 2, 3] && done == 2)
+        try pick("New Window", of: "editor")
+        #expect(strip.openingApps == ["editor"] && done == 3)
+        try await eventually { agent.received.contains(.newWindow(appID: "editor")) }
+        agent.peer?.send(.appFailed(name: "Editor", reason: "None came."))
+        try await eventually { strip.openingApps.isEmpty && model.errorMessage == "Editor didn't open a window. None came." }
+        try pick("Quit", of: "editor")
+        try await eventually { agent.received.contains(.quitRunningApp(appID: "editor")) }
+        try pick("Open", of: "chess")
+        try await eventually { agent.received.contains(.openApp(id: "chess")) }
+
+        #expect(!strip.isInUse)
+        agent.peer?.send(.status(AgentStatus(name: "Fake", canCapture: true, canControl: true, isLocked: true)))
+        try await eventually { strip.shownMessage == "Locked" }
+        #expect(strip.menu(of: "editor") == nil)
+        agent.peer?.send(.status(AgentStatus(name: "Fake", canCapture: true, canControl: true, version: 17)))
+        try await eventually { strip.shownMessage == nil }
+        #expect(titles("editor") == ["Notes", "Draft 2", "Draft 3", "-", "Show All Windows"])
+    }
+
     private func finish() {
         model.disconnect()
         agent.stop()

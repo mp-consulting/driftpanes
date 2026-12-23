@@ -40,6 +40,18 @@ struct AgentSystem {
     }
     var menuBarIcons: (_ apps: [pid_t]?) async -> [pid_t: [CGRect]] = { await MenuBarIcons.frames(of: $0) }
     var frontmostApp: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+    var loadLibrary: () async -> AppLibrary = { await AppLibrary.load() }
+    /// By bundle identifier.
+    var runningApp: (String) -> pid_t? = { id in
+        NSRunningApplication.runningApplications(withBundleIdentifier: id).first { !$0.isTerminated }?.processIdentifier
+    }
+    var activateApp: (pid_t) async -> Void = { await WindowServer.activate($0) }
+    /// The polite way: it may ask to save first.
+    var quitApp: (pid_t) -> Void = { NSRunningApplication(processIdentifier: $0)?.terminate() }
+    var readMenus: (pid_t) async -> [MenuEntry] = { await MenuBridge.read(pid: $0) }
+    var pressMenuItem: (_ app: pid_t, _ path: [Int], _ title: String) async -> Bool = { await MenuBridge.perform(pid: $0, path: $1, title: $2) }
+    /// How long an app that was asked for a new window may take.
+    var newWindowTime = Duration.seconds(10)
     var makeControl: () -> any InputControl = { RemoteControl() }
     var makeClipboard: () -> Clipboard = { Clipboard() }
     var makeStream: (_ id: CGWindowID, _ window: SCWindow?, StreamQuality, PeerConnection, _ onStop: @escaping @Sendable (String) -> Void) -> any WindowStreaming = {

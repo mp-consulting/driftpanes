@@ -3,6 +3,14 @@ import AppKit
 /// Moves windows forward without Accessibility windows, which don't exist while the login session isn't on the
 /// physical screen. Menu bars and the Dock are still there.
 enum WindowServer {
+    /// Brings an app forward, whichever window it has.
+    static func activate(_ pid: pid_t) async {
+        NSRunningApplication(processIdentifier: pid)?.activate()
+        Accessibility.set(kAXFrontmostAttribute, of: Accessibility.app(pid), to: kCFBooleanTrue)
+        // Its menus follow only then.
+        for _ in 0..<15 where NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { try? await Task.sleep(for: .milliseconds(60)) }
+    }
+
     static func raise(_ window: WindowTarget) async {
         NSRunningApplication(processIdentifier: window.pid)?.activate()
         await settle(window)

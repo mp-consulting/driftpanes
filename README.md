@@ -61,7 +61,7 @@ its own window on your desktop, with its menus in your menu bar.
   icons. What they open appears below it. It goes away when the pointer leaves, or with a click elsewhere.
 - **The other Mac's Dock.** Turn on "Dock next to this Mac's Dock" for a connection, or Dock in **Options** under the window list. Rest the
   pointer at the edge where your Dock is, and the other Mac's slides out next to it. A click brings an app's windows forward, or opens
-  it there. Folders, minimized windows and the Trash aren't in it.
+  it there. Right-click an app for its windows by name, a new window, or to quit it there. Folders, minimized windows and the Trash aren't in it.
 - **Your keyboard layout.** Text arrives as you typed it, accents, emoji and input methods included, and ⌘A is ⌘A even
   when one Mac is AZERTY and the other QWERTY.
 - **Clipboard** for text, rich text, links, images and PDFs. Yours is sent only when you move into a remote window.

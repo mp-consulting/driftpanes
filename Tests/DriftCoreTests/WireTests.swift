@@ -15,6 +15,8 @@ struct WireTests {
         .agent(.videoFormat(windowID: 1, parameterSets: [Data([1, 2]), Data()], pixelsPerPoint: 2)),
         .client(.mouse(MouseInput(windowID: 3, phase: .down, button: 1, position: CGPoint(x: 0.5, y: 1), clickCount: 2, modifiers: 1 << 20))),
         .client(.releaseAllInput),
+        .client(.newWindow(appID: "chess")),
+        .client(.quitRunningApp(appID: "chess")),
         .link(.ping),
         .shared(.clipboard(ClipboardContent(text: "hello"))),
         .agent(.menu(windowID: 1, entries: [MenuEntry(title: "File", children: [MenuEntry(title: "Open", shortcut: "o", shortcutModifiers: 1 << 20)])])),

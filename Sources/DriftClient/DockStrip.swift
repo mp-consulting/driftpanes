@@ -5,6 +5,8 @@ import DriftCore
 private final class DockTile: NSView {
     let app: InstalledApp
     var press: () -> Void = {}
+    /// False if there is nothing to show.
+    var showMenu: () -> Bool = { false }
     var image: NSImage? { didSet { picture.image = image } }
     private let picture = NSImageView()
     private let shade = NSView()
@@ -67,14 +69,34 @@ private final class DockTile: NSView {
     /// The icon in it takes no clicks of its own.
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) { picture.alphaValue = 0.55 }
+    private var isPressed = false { didSet { picture.alphaValue = isPressed ? 0.55 : 1 } }
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) { _ = showMenu() } else { isPressed = true }
+    }
+    override func rightMouseDown(with event: NSEvent) { _ = showMenu() }
     override func mouseUp(with event: NSEvent) {
-        picture.alphaValue = 1
+        guard isPressed else { return }
+        isPressed = false
         if bounds.contains(convert(event.locationInWindow, from: nil)) { press() }
     }
     override func accessibilityPerformPress() -> Bool {
         press()
         return true
+    }
+    override func accessibilityPerformShowMenu() -> Bool { showMenu() }
+}
+
+/// What a line of an app's menu does. The line keeps it.
+private final class MenuAction: NSObject {
+    private let run: () -> Void
+    private init(_ run: @escaping () -> Void) { self.run = run }
+    @objc private func pick() { run() }
+
+    static func line(for item: DockMenu.Item, run: @escaping () -> Void) -> NSMenuItem {
+        let action = MenuAction(run), line = NSMenuItem(title: item.title, action: #selector(pick), keyEquivalent: "")
+        (line.target, line.representedObject) = (action, action)
+        line.state = item.isChecked ? .on : .off
+        return line
     }
 }
 
@@ -96,8 +118,19 @@ final class DockStrip: EdgeStrip {
     private var opening: Set<String> = []
 
     private(set) var isOut = false
-    var isInUse: Bool { false }
-    var problem: StripProblem? { didSet { if problem != oldValue { layOut() } } }
+    /// Right-clicked, until its menu is gone.
+    private var openMenu: NSMenu?
+    var isInUse: Bool { openMenu != nil }
+    /// What the menu of an app has, and what was picked there.
+    var sections: (InstalledApp) -> [[DockMenu.Item]] = { _ in [] }
+    var choose: (DockMenu.Choice, InstalledApp) -> Void = { _, _ in }
+    var problem: StripProblem? {
+        didSet {
+            guard problem != oldValue else { return }
+            if problem != nil { openMenu?.cancelTracking() }
+            layOut()
+        }
+    }
 
     private static let padding: CGFloat = 8
 
@@ -149,6 +182,7 @@ final class DockStrip: EdgeStrip {
             tile.image = icons[app.id]
             tile.isOpening = opening.contains(app.id)
             tile.press = { [weak self] in self?.pressed(app) }
+            tile.showMenu = { [weak self, weak tile] in tile.flatMap { self?.showMenu(at: $0) } ?? false }
             back.addSubview(tile)
             return tile
         }
@@ -166,6 +200,46 @@ final class DockStrip: EdgeStrip {
         open(app)
     }
 
+    // MARK: Menu
+
+    private func menu(of app: InstalledApp) -> NSMenu? {
+        let sections = problem == nil ? sections(app) : []
+        guard !sections.isEmpty else { return nil }
+        let menu = NSMenu(title: app.name)
+        menu.autoenablesItems = false
+        for section in sections {
+            if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+            for item in section { menu.addItem(MenuAction.line(for: item) { [weak self] in self?.choose(item.choice, app) }) }
+        }
+        return menu
+    }
+
+    /// A menu keeps the run loop to itself, in another mode, until it closes. So it opens from the run loop and never from a task:
+    /// everything else on the main actor, such as `StripEdge` looking for the pointer, would wait for it. VoiceOver would, too.
+    private func showMenu(at tile: DockTile) -> Bool {
+        guard isOut, openMenu == nil, let menu = menu(of: tile.app) else { return false }
+        openMenu = menu
+        // Its name would be in the way.
+        hovered = nil
+        RunLoop.main.perform { [weak self, weak tile] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let tile, let menu = self.openMenu, self.isOut, self.problem == nil { menu.popUp(positioning: nil, at: self.corner(of: menu, at: tile), in: tile) }
+                self.openMenu = nil
+            }
+        }
+        return true
+    }
+
+    /// Where its top left goes, on the side away from this Mac's Dock.
+    private func corner(of menu: NSMenu, at tile: NSView) -> CGPoint {
+        switch place?.side {
+        case .minX: CGPoint(x: tile.bounds.maxX + 10, y: tile.bounds.maxY)
+        case .maxX: CGPoint(x: -10 - menu.size.width, y: tile.bounds.maxY)
+        default: CGPoint(x: 0, y: tile.bounds.maxY + 10 + menu.size.height)
+        }
+    }
+
     func startsOpening(_ id: String) { opening.insert(id); updateOpening() }
     /// Its window is here, or won't come.
     func finishedOpening() { opening = []; updateOpening() }
@@ -177,7 +251,8 @@ final class DockStrip: EdgeStrip {
         guard isOut, let place else { return [] }
         return [DockStripRules.reach(of: target, side: place.side, screen: place.screen.frame)]
     }
-    func owns(_ window: NSWindow?) -> Bool { window === panel }
+    /// While its menu is open, a click is for that or closes it.
+    func owns(_ window: NSWindow?) -> Bool { window === panel || isInUse }
     var thickness: CGFloat { (place?.side == .minY ? target.height : target.width) + 8 }
 
     func slideOut(at place: EdgePlace) {
@@ -201,6 +276,7 @@ final class DockStrip: EdgeStrip {
     func slideIn() {
         guard isOut else { return }
         isOut = false
+        openMenu?.cancelTracking()
         hovered = nil
         let end = tucked
         animate(.easeIn) { panel in
@@ -213,6 +289,7 @@ final class DockStrip: EdgeStrip {
 
     func close() {
         isOut = false
+        openMenu?.cancelTracking()
         label.close()
         panel.close()
     }
@@ -295,6 +372,7 @@ final class DockStrip: EdgeStrip {
 
     /// Told by `StripEdge`: the panel never has the keyboard, and macOS tells only few of those about the pointer.
     func pointerMoved(to point: CGPoint) {
+        guard !isInUse else { return }
         let inside = CGPoint(x: point.x - panel.frame.minX, y: point.y - panel.frame.minY)
         hovered = tiles.first { !$0.isHidden && $0.frame.contains(inside) }
     }
@@ -324,5 +402,6 @@ final class DockStrip: EdgeStrip {
     var frame: CGRect { target }
     var content: NSView { back }
     func tileFrame(_ id: String) -> CGRect? { tiles.first { $0.app.id == id }?.frame }
+    func menu(of id: String) -> NSMenu? { tiles.first { $0.app.id == id }.flatMap { menu(of: $0.app) } }
     func press(_ id: String) { tiles.first { $0.app.id == id }?.press() }
 }

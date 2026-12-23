@@ -225,6 +225,8 @@ final class ClientModel {
             dockStrip?.close()
             dockStrip = wantsDock ? DockStrip { [weak self] in self?.refreshDock() } open: { [weak self] in self?.openFromDock($0) } : nil
             if let dockStrip {
+                dockStrip.sections = { [weak self] in self?.dockMenu(of: $0) ?? [] }
+                dockStrip.choose = { [weak self] in self?.choose($0, of: $1) }
                 for (id, icon) in appIcons { dockStrip.setIcon(icon, for: id) }
                 dockStrip.show(apps)
                 // Before it's needed, so it's there at once.
@@ -253,6 +255,35 @@ final class ClientModel {
             activate(app: app.name)
             onDockDone?()
         }
+    }
+
+    private func dockMenu(of app: InstalledApp) -> [[DockMenu.Item]] {
+        DockMenu.sections(for: app, windows: windows, here: floating, takesCommands: (status?.version ?? 0) >= 18)
+    }
+
+    private func choose(_ choice: DockMenu.Choice, of app: InstalledApp) {
+        guard isConnected, !isStalled, lock == nil else { return }
+        switch choice {
+        case .window(let id):
+            if let window = windows.first(where: { $0.id == id }) { bringToFront(window) }
+        case .showAll:
+            for window in windows where window.app == app.name && !window.isScreen { setFloating(window, true) }
+            activate(app: app.name)
+        case .open:
+            dockStrip?.startsOpening(app.id)
+            open(app)
+        case .newWindow:
+            dockStrip?.startsOpening(app.id)
+            openedAt = .now
+            link.send(.newWindow(appID: app.id))
+        case .quit:
+            link.send(.quitRunningApp(appID: app.id))
+            // It may ask to save first.
+            activate(app: app.name)
+        }
+        // Whether it runs has changed, so the next look needs a new list.
+        if choice == .open || choice == .quit { appsAskedAt = nil }
+        onDockDone?()
     }
 
     private func view(for id: UInt32) -> RemoteView? { menuBar?.view(for: id) ?? floats.view(for: id) }
@@ -522,8 +553,8 @@ final class ClientModel {
             dockStrip?.setIcon(appIcons[id], for: id)
         case .appFailed(let name, let reason):
             dockStrip?.finishedOpening()
-            errorMessage = "\(name) didn't open. \(reason)"
-            note(.problem, "\(name) didn't open")
+            errorMessage = "\(name) didn't open a window. \(reason)"
+            note(.problem, "\(name) didn't open a window")
         case .thumbnail(let id, let jpeg):
             guard windows.contains(where: { $0.id == id }), let picture = NSImage(data: jpeg) else { return }
             thumbnails[id] = picture

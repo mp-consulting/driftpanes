@@ -288,6 +288,10 @@ public enum ClientMessage: Codable, Sendable, Equatable {
     case openApp(id: String)
     /// Quits the app the window belongs to, the polite way: it may ask to save first.
     case quitApp(windowID: UInt32)
+    /// The same for an app from the list, which may have no window here.
+    case quitRunningApp(appID: String)
+    /// Chooses what has ⌘N in the menus of a running app from the list. Answered with `windowOpened` or `appFailed`.
+    case newWindow(appID: String)
     /// The size so far while the user is still dragging. `resize` follows at the end.
     case resizing(windowID: UInt32, size: CGSize)
     case mouse(MouseInput)

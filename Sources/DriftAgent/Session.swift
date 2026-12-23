@@ -53,7 +53,7 @@ final class Session {
         menuBar = FloatedMenuBar(peer: peer, system: system, windows: windows)
         resizer = WindowResizer(peer: peer, system: system, windows: windows, control: control)
         pictures = WindowPictures(peer: peer, windows: windows)
-        launcher = AppLauncher(peer: peer, windows: windows, note: note)
+        launcher = AppLauncher(peer: peer, system: system, windows: windows, note: note)
         sound = FloatedSound(peer: peer, windows: windows)
         files = AgentFiles(peer: peer, control: control, system: system, note: note)
         loop = Task { [weak self] in
@@ -117,7 +117,7 @@ final class Session {
         switch message {
         // Everything that ends in a click, a key or a window that moves happens in order.
         case .mouse, .scroll, .key, .releaseAllInput, .closeMenus, .focus, .resize, .resizing, .performMenuItem, .startStream, .stopStream, .curtain, .fitScreen, .unlock,
-             .takeFileDrag, .dropDraggedFiles, .quitApp, .requestMenu:
+             .takeFileDrag, .dropDraggedFiles, .quitApp, .quitRunningApp, .newWindow, .requestMenu:
             lane.run { [weak self] in await self?.replay(message) }
         case .dropFiles(let id, let windowID, let position):
             files.arrive(id) { [weak self, lane] in
@@ -189,6 +189,8 @@ final class Session {
             guard let window = windows.target(id), window.screen == nil, let app = NSRunningApplication(processIdentifier: window.pid) else { return }
             note(.app, "Quit \(app.localizedName ?? "an app")")
             app.terminate()
+        case .quitRunningApp(let id): launcher.quit(id)
+        case .newWindow(let id): await launcher.openWindow(of: id)
         // Its window may only just be opening.
         case .requestMenu(let id): sendMenu(of: id)
         case .curtain(let isOn): await setCurtain(isOn)

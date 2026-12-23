@@ -1,0 +1,108 @@
+[← Driftpanes](../README.md)
+
+# Reference
+
+For steps, see the [how-to guides](how-to.md). For the reasons, see [About Driftpanes](about.md).
+
+- [Requirements](#requirements)
+- [Ways to connect](#ways-to-connect)
+- [Connection settings](#connection-settings)
+- [App settings](#app-settings)
+- [Shortcuts](#shortcuts)
+- [Files and clipboard](#files-and-clipboard)
+- [Reconnecting](#reconnecting)
+- [Virtual microphones](#virtual-microphones)
+- [Known limits](#known-limits)
+- [Where things are stored](#where-things-are-stored)
+
+## Requirements
+
+| | Your Mac | The other Mac |
+|---|---|---|
+| App | Driftpanes | Driftpanes Agent, same version |
+| macOS | 14 or later | 14 or later, 14.2 for sound |
+| Permissions | Microphone, only to use it there | Screen Recording and full Accessibility access. Access to selected apps only isn't enough. |
+| State | | Logged in and unlocked, with a real or virtual display |
+
+## Ways to connect
+
+| Connect by | Finds | You enter |
+|---|---|---|
+| Local network | A Mac on the same network, by itself | Pairing code |
+| Address | A fixed address or a VPN | IP address or host name, port if not 47800, pairing code |
+| SSH | A Mac you reach with `ssh` | `user@host` or an alias, agent port if not 47800, pairing code |
+
+SSH connections run `/usr/bin/ssh`, with your keys, config and known hosts.
+
+## Connection settings
+
+Those marked * are also under **Options** below the window list while you're connected.
+
+| Setting | Default | What it does |
+|---|---|---|
+| Color | | Marks the Mac's Dock icons, windows, menu bar and Dock |
+| Halo | Medium glow | The edge around its windows: off, a thin border, or a small, medium or large glow |
+| Performance * | Standard | Standard: 30 pictures a second, up to 8 Mbit/s per window. High Performance: 60 pictures a second, for fast networks |
+| Black screen * | On | The other Mac's displays are black while you're connected. Esc there ends it |
+| Menu bar * | Off | Its menu bar icons and Apple menu slide out at the top edge |
+| Dock * | Off | Its Dock slides out next to yours, without folders, minimized windows and the Trash |
+| Notifications * | Off | Its notifications show up here |
+
+**Options** also has **Sound**, on by default, and **Microphone**, off for every new connection.
+
+## App settings
+
+| App | Settings |
+|---|---|
+| Driftpanes | Open at login, reconnect to the last Macs at launch, the shared MP menu bar icon, daily update check |
+| Driftpanes Agent | Open at login, the shared MP menu bar icon, pairing code, port, paired Macs, permissions |
+
+## Shortcuts
+
+| Keys | Where | What they do |
+|---|---|---|
+| ⌃⌥Tab | Any app, while a Mac is connected | Switch to a window, app or window set |
+| ⌃⌥↓ | A remote window | Show all windows of its app |
+| Double-click a title bar | A remote window | Fill your screen, and again to go back |
+| ⇧⌘S | Driftpanes | Open Screen Sharing |
+| ⌘1, ⌘2 … | Launcher | Go to that Mac |
+| ⌘, | Driftpanes and the agent | Open the settings. In a remote window it opens the remote app's |
+
+## Files and clipboard
+
+| What | Limit |
+|---|---|
+| Clipboard | Text, rich text, links, images, PDFs and files. Items that password managers mark as private are never sent |
+| Files copied here | Up to 20 MB and 2000 files go along when you move into a remote window. More are copied when you press ⌘V there; Paste in a menu doesn't know about those |
+| Files copied there | Up to 200 MB and 2000 files. Drag out anything larger |
+| Dragging out of a window | Files only, not pictures from a web page, for example |
+
+## Reconnecting
+
+After a lost connection Driftpanes tries again for 10 minutes, and opens the same windows in the same places. When another Mac takes over, it doesn't.
+Waking a Mac takes up to 45 seconds.
+
+## Virtual microphones
+
+BlackHole, Loopback, Soundflower and VB-Cable work, as long as the device keeps its name. With several, BlackHole 2ch is used. The microphone turns off when you disconnect,
+when the other Mac locks or stops answering, and when you unplug it.
+
+## Known limits
+
+- The agent serves one Mac at a time. A new one replaces the one before.
+- With different versions the Macs still connect, so that you can update, but some things may not work.
+- Password prompts may show up blank. Answer them on the other Mac or through Screen Sharing.
+- When a remote app won't take the size a window manager asks for, its picture is shrunk to fit.
+- While a window hangs off the edge of the remote screen, macOS shows a sharing symbol in place of its red, yellow and green buttons.
+- When the remote session isn't on that Mac's physical screen, windows can't grow beyond the remote screen.
+- Notifications that a Focus holds back don't come, nor any while the Mac is locked. Their buttons and replies stay there.
+- Wi-Fi is less reliable than Ethernet for waking a Mac. A MacBook on battery with its lid closed doesn't wake.
+- With the microphone on, sound from your speakers isn't filtered out.
+
+## Where things are stored
+
+| Folder | What's in it |
+|---|---|
+| `~/Library/Application Support/Driftpane/` | Connections, codes, keys, window sets and the activity log, readable only by your account |
+| `~/Library/Application Support/Driftpane/Dropped` | On the other Mac: files you dropped or pasted, removed a week after their last change |
+| `~/Library/Caches/Driftpane/Copied` | On your Mac: files copied there, removed just as late |

@@ -1,0 +1,121 @@
+[← Driftpanes](../README.md)
+
+# How-to guides
+
+New here? [Get started](get-started.md) first. For every option and limit, see the [reference](reference.md).
+
+- [How to connect over SSH](#how-to-connect-over-ssh)
+- [How to connect from outside your network](#how-to-connect-from-outside-your-network)
+- [How to open an app that has no window yet](#how-to-open-an-app-that-has-no-window-yet)
+- [How to switch windows from the keyboard](#how-to-switch-windows-from-the-keyboard)
+- [How to save a set of windows](#how-to-save-a-set-of-windows)
+- [How to move files between the Macs](#how-to-move-files-between-the-macs)
+- [How to use your microphone in an app there](#how-to-use-your-microphone-in-an-app-there)
+- [How to get the other Mac's notifications](#how-to-get-the-other-macs-notifications)
+- [How to reach the other Mac's menu bar and Dock](#how-to-reach-the-other-macs-menu-bar-and-dock)
+- [How to use the whole screen](#how-to-use-the-whole-screen)
+- [How to unlock the other Mac](#how-to-unlock-the-other-mac)
+- [How to wake the other Mac](#how-to-wake-the-other-mac)
+- [How to update](#how-to-update)
+- [How to take away a Mac's access](#how-to-take-away-a-macs-access)
+- [How to find out what happened](#how-to-find-out-what-happened)
+
+## How to connect over SSH
+
+Use this for a Mac you already reach with `ssh`. Remote Login has to be on there.
+
+1. In Terminal, connect to it once with `ssh`, to accept its host key. The key you use must work without typing a password.
+2. In Driftpanes, add a connection and set **Connect by** to SSH. Enter `user@host`, or an alias from `~/.ssh/config`.
+3. If the agent isn't on that Mac yet, click **Install or Update…**. It is copied there and opened, and the pairing code is filled in.
+4. Allow Screen Recording and Accessibility on that Mac, as in [step 2 of Get started](get-started.md), then connect.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/editor-dark.png"><img src="screenshots/editor.png" width="440" alt="Editing an SSH connection"></picture>
+
+## How to connect from outside your network
+
+Use SSH, or a VPN such as Tailscale with **Connect by** set to the address. Don't forward the agent's port to the internet.
+
+## How to open an app that has no window yet
+
+Click Driftpanes' Dock icon, or choose **Options** → **Open App…**. Pick an app: it opens on the other Mac, with its window here. If an app isn't listed, search for
+it, or choose to show all apps in the menu next to the search field.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/launcher-dark.png"><img src="screenshots/launcher.png" width="320" alt="The launcher: a search field above the apps of the other Mac"></picture>
+
+## How to switch windows from the keyboard
+
+- To go to any window of any connected Mac, press ⌃⌥Tab. Press it again or use the arrow keys, then Return. Type to search. Apps without a window and saved window sets
+  come up too.
+- To see all windows of the remote app you're in, press ⌃⌥↓.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/switcher-dark.png"><img src="screenshots/switcher.png" width="480" alt="The switcher: a search field above the windows of the connected Macs, last used first"></picture>
+
+## How to save a set of windows
+
+1. Open the windows you want, from one or more Macs, and arrange them.
+2. In the Driftpanes menu, choose **Window Sets** → **Save Current Windows…** and name the set.
+
+To bring it back, pick it from the same menu, from the menu of the Dock icon, or, while a Mac is connected, by searching for its name with ⌃⌥Tab. Driftpanes connects to the Macs it needs and opens apps that have no window.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/switcher-search-dark.png"><img src="screenshots/switcher-search.png" width="480" alt="Searching for re in the switcher finds the window set Release day, two apps and a screen"></picture>
+
+## How to move files between the Macs
+
+- To copy or move by hand, drag files onto a remote window, or out of one.
+- To use the clipboard, copy in the Finder on one Mac and press ⌘V on the other.
+
+If macOS on the other Mac asks for permission in the middle of a drag, choose **Allow Desktop, Documents and Downloads…** in the agent's menu.
+
+## How to use your microphone in an app there
+
+1. On the other Mac, install [BlackHole](https://existential.audio/blackhole/), or run `brew install blackhole-2ch`.
+2. Choose **Options** → **Microphone** under the window list. The first time, macOS asks whether Driftpanes may use the microphone.
+3. In the app on the other Mac, choose BlackHole as the microphone.
+4. Put on headphones. Otherwise the other people hear themselves through your speakers.
+
+If you connect again, turn it on again: it's off for every new connection.
+
+## How to get the other Mac's notifications
+
+1. Turn on **Notifications** under **Options**, or in the connection's settings.
+2. On the other Mac, open System Settings → Notifications and allow notifications when mirroring or sharing the display. Otherwise macOS holds them back.
+
+Click a notification to go to its app.
+
+## How to reach the other Mac's menu bar and Dock
+
+Turn on **Menu Bar** or **Dock** under **Options**. Then rest the pointer at the top edge of your screen, or at the edge where your Dock is, and the other Mac's slides out.
+Right-click an app in that Dock for its windows, a new window, or to quit it there.
+
+## How to use the whole screen
+
+- To get it as a window, pick the screen in the window list.
+- If that Mac's display is wider than yours, use **Zoom** in the window's title bar to show a part of it, or to give the display the shape of yours
+  until you close the window.
+- To use macOS's Screen Sharing instead, press ⇧⌘S. It must be turned on there, in System Settings → General → Sharing.
+
+## How to unlock the other Mac
+
+Click **Unlock…** on one of its windows and enter the password. To unlock another account, change the user first. If that doesn't work, use Screen Sharing instead.
+
+## How to wake the other Mac
+
+Connect to it as usual. For this to work:
+
+- "Wake for network access" is on there, in System Settings → Energy, or Battery → Options.
+- You are on the same local network, and have connected to it before.
+
+## How to update
+
+Choose **Check for Updates…** in the Driftpanes menu. If the agent on the other Mac is older, **Update Agent** replaces it over SSH. Without SSH, install
+the new agent there by hand.
+
+## How to take away a Mac's access
+
+In the agent's **Settings…**, remove the Mac under **Paired Macs**. If someone may have seen the pairing code, click **New** next to it.
+
+## How to find out what happened
+
+Choose **Activity…** in the Driftpanes menu, or in the agent's. Search it, filter it by kind, time or Mac, or drag across the chart to pick a time.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/activity-dark.png"><img src="screenshots/activity.png" width="640" alt="The activity window: kinds of events on the left, a chart by time and the list of events on the right"></picture>

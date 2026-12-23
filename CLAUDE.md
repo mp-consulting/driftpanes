@@ -1,7 +1,7 @@
 # Driftpanes
 
 Shows windows of a remote Mac as separate local windows. Two Swift apps, macOS 14+, one dependency (menubar-kit, the menu bar icon shared with the other MP Consulting apps):
-an agent on the remote Mac and a client on the user's. `README.md` follows [Diátaxis](https://diataxis.fr): one tutorial, how-to guides by task, reference as tables, and an explanation. Put new things under the kind they are, not in a feature list.
+an agent on the remote Mac and a client on the user's. `README.md` is only the front page. The documentation is in `docs/`, after [Diátaxis](https://diataxis.fr): `get-started.md` (a tutorial), `how-to.md` (one task each), `reference.md` (tables) and `about.md` (why). Put new things under the kind they are, not in a feature list.
 
 ## Layout
 

@@ -103,7 +103,7 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 - A display's size is changed `.forAppOnly` (`ScreenFitter`), so macOS takes it back when the agent ends, also after a crash. Displays may be missing
   from the list for a moment then, which must not close their windows (`Session.screensSettle`).
 - Apps under a window that covers them completely stop drawing; at an alpha of 0.999 they don't, so `Curtain` uses that,
-  and captures of whole screens leave the agent out. Its event tap tells a local Esc from a replayed one by `CurtainRules.replayedTag`; without
+  and captures leave the agent out. macOS lists the agent as an app only once it has a window, so `Session.setCurtain` waits for that before other windows open. Its event tap tells a local Esc from a replayed one by `CurtainRules.replayedTag`; without
   the tap there is no black screen. Taps see no keys during secure input, so it also polls the keyboard then.
 - An app can have its main window on layer 8, like Keynote's welcome screen: whatever looks for the topmost window has to count the floated one on
   any layer (`WindowInfo.top`).

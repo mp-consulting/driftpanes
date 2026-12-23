@@ -52,10 +52,16 @@ final class FakeControl: InputControl {
 }
 
 nonisolated final class FakeStream: WindowStreaming {
-    struct State { var keyframes = 0, isStopped = false, aims: [WindowStream.Aim] = [], measured: [CGRect] = [], rim = 0.0, isAttached = false }
+    struct State { var keyframes = 0, isStarted = false, startTime = Duration.zero, isStopped = false, aims: [WindowStream.Aim] = [], measured: [CGRect] = [], rim = 0.0, isAttached = false }
     let state = OSAllocatedUnfairLock(initialState: State())
-    func start(_ aim: WindowStream.Aim) async throws { state.withLock { $0.aims.append(aim) } }
-    func update(_ aim: WindowStream.Aim, changesFilter: Bool) async throws { state.withLock { $0.aims.append(aim) } }
+    func start(_ aim: WindowStream.Aim) async throws {
+        state.withLock { $0.aims.append(aim) }
+        let time = state.withLock { $0.startTime }
+        if time > .zero { try await Task.sleep(for: time) }
+        state.withLock { $0.isStarted = true }
+    }
+    /// Until it has started it takes nothing, like the real one.
+    func update(_ aim: WindowStream.Aim, changesFilter: Bool) async throws { state.withLock { if $0.isStarted { $0.aims.append(aim) } } }
     func use(_ quality: StreamQuality, for aim: WindowStream.Aim) async throws {}
     func shape(for aim: WindowStream.Aim, findsRim: Bool) async -> WindowShape? {
         state.withLock {
@@ -89,6 +95,8 @@ final class FakeMac {
     var rims: [CGWindowID: Double] = [:]
     /// Menus that come with their window when they are captured by themselves.
     var attached: Set<CGWindowID> = []
+    /// How long a capture takes to start.
+    var startTime = Duration.zero
     var screenSize = CGSize(width: 1000, height: 800)
     var canFit = true
     var hasSecondScreen = false
@@ -170,7 +178,8 @@ final class FakeMac {
             let stream = FakeStream()
             let rim = rims[id] ?? 0
             let isAttached = attached.contains(id)
-            stream.state.withLock { ($0.rim, $0.isAttached) = (rim, isAttached) }
+            let startTime = startTime
+            stream.state.withLock { ($0.rim, $0.isAttached, $0.startTime) = (rim, isAttached, startTime) }
             streams[id] = stream
             return stream
         }
@@ -373,6 +382,16 @@ struct SessionTests {
         #expect(mac.control.log == ["focus 1"])
         mac.control.isStuck = false
         #expect(try await log() == ["focus 1", "key a 1"])
+    }
+
+    /// What to leave out may change meanwhile, too: after a reconnect the black screen comes with the windows.
+    @Test func aCaptureThatIsStartingGetsItsLatestAim() async throws {
+        defer { mac.stop() }
+        try await mac.connect()
+        mac.startTime = .milliseconds(400)
+        try await mac.float(1)
+        mac.windows[0].frame.size.width = 500
+        try await eventually { mac.streams[1]?.state.withLock { $0.isStarted && $0.aims.last?.area.width == 500 } == true }
     }
 
     /// Slack's are attached to its window, and would show all of that in the size of the menu.

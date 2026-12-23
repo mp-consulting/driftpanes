@@ -96,6 +96,10 @@ final class FloatedWindows {
             }
             // It may have been closed while capture was starting.
             guard streams[id] === stream else { return stream.stop() }
+            // Or have got another aim, which a capture that is still starting doesn't take.
+            if let latest = aims[id], !latest.isSame(as: aim) {
+                do { try await stream.update(latest, changesFilter: true) } catch { log.error("Correcting capture failed: \(error)") }
+            }
             // Pop-ups once more when they have finished opening: until then they may be smaller.
             for _ in 0..<(isPopup ? 2 : 1) {
                 guard streams[id] === stream, let aim = aims[id] else { return }
@@ -179,6 +183,9 @@ final class FloatedWindows {
         return WindowStream.Aim(area: CGRect(origin: .zero, size: withRoom ? room : frame.size), hasRoom: withRoom,
                                 margin: popups.first { $0.id == id }?.margin ?? 0)
     }
+
+    /// Whether captures can leave this app out: only once macOS lists it, which takes a window of its own.
+    var knowsOwnApp: Bool { catalog.apps.contains { $0.processID == ProcessInfo.processInfo.processIdentifier } }
 
     /// `withRoom` captures the whole area the window may grow into, so video goes on undisturbed during a resize.
     func aim(_ id: CGWindowID, at frame: CGRect, withRoom: Bool = false) async {

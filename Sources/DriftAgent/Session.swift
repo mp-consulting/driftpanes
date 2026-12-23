@@ -278,7 +278,15 @@ final class Session {
         windows.hidesOwnWindows = true
         await refreshAnew()
         guard !isEnded else { return }
-        if curtain.show() { note(.screen, "Made the screen black") } else { curtainEnded(.notAllowed) }
+        guard curtain.show() else { return curtainEnded(.notAllowed) }
+        note(.screen, "Made the screen black")
+        // The windows that open next, such as those from before a reconnect, would show the curtain otherwise.
+        for _ in 0..<10 {
+            await refreshAnew()
+            if isEnded || windows.knowsOwnApp { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        log.error("The black screen can't be left out of captures")
     }
 
     private func curtainEnded(_ reason: CurtainEnd) {

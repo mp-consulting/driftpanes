@@ -47,6 +47,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
   old session. Otherwise `replaced` tells the other, which closes by itself: TCP drops
   what was sent last when the agent closes with input unread. To an agent that can't say it (before
   version 18), a client doesn't connect again by itself, unless it gave up on a silent connection (`ClientModel.mayReconnect`, `Reconnect`).
+- **A click can lead to another app.** `AppHandoff` decides which app came forward because of a click, Return or a menu command in a floating window, and
+  `appCameForward` has the client open its front window. Not when the clicked app has just quit or hidden, and not for a floated whole screen.
 - **Trust a local port only if our own `ssh` listens there** (`SSHTunnel.listens`). Screen Sharing sends a password through it.
 - **Input stays in order, and holds up nothing else.** `AgentServer.serve` handles one message at a time and never waits. What ends in a
   click, a key, the clipboard or a window that moves goes through `InputLane` (`Session.replay`); the rest is done at once. Don't start a task per message.

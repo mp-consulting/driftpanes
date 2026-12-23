@@ -42,6 +42,8 @@ final class Session {
     private var refreshes = 0
     private var sentWindows: [RemoteWindow]?
     private var sentStatus: AgentStatus?
+    /// From a click until the app it may bring up has a window.
+    private var handoff: AppHandoff?
 
     init(peer: PeerConnection, name: String, system: AgentSystem = AgentSystem(), note: @escaping (ActivityEvent.Kind, String) -> Void = { _, _ in }) {
         self.note = note
@@ -142,7 +144,9 @@ final class Session {
         case .watchNotifications(let isOn): notifications.watch(isOn)
         case .microphone(let isOn): if isOn { microphone.turnOn() } else { microphone.turnOff() }
         case .requestApps: launcher.sendApps()
-        case .openApp(let id): launcher.open(id)
+        case .openApp(let id):
+            handoff = nil
+            launcher.open(id)
         case .requestFile(let dragID, let index, let transferID): files.send(dragID: dragID, index: index, transferID: transferID)
         case .requestCopiedFiles(let id, let transferID): files.sendCopied(id, transferID: transferID)
         // `AgentServer` sees to these.
@@ -152,6 +156,7 @@ final class Session {
 
     /// One at a time, in the order they came.
     private func replay(_ message: ClientMessage) async {
+        expectApp(after: message)
         switch message {
         case .mouse(let input):
             let problem = await click(input)
@@ -210,6 +215,30 @@ final class Session {
         case .dropDraggedFiles(let id, let windowID, let position) where !RemoteWindow.isMenuBar(windowID): await files.dropDragged(id, on: windows.target(windowID), at: position)
         default: break
         }
+    }
+
+    /// Clicks, Return and menu commands may bring up another app. Whatever else the user does with another app ends the wait:
+    /// it comes forward because of that.
+    private func expectApp(after message: ClientMessage) {
+        switch message {
+        case .mouse(let input) where input.phase == .up && input.button == 0: expectApp(from: input.windowID)
+        case .key(let input) where input.isDown && [36, 76].contains(input.keyCode): expectApp(from: input.windowID)
+        case .mouse(let input) where input.phase == .down: handoff = nil
+        case .key(let input) where input.isDown: keepExpecting(from: input.windowID)
+        case .scroll(let input): keepExpecting(from: input.windowID)
+        case .focus(let id), .resize(let id, _, _), .requestMenu(let id): keepExpecting(from: id)
+        case .newWindow, .quitApp, .quitRunningApp, .curtain, .unlock: handoff = nil
+        default: break
+        }
+    }
+
+    /// A whole screen shows the other app anyway, and `FloatedMenuBar` sees to what opens from there.
+    private func expectApp(from id: CGWindowID) {
+        handoff = windows.target(id).flatMap { $0.screen == nil ? AppHandoff(source: $0.pid, front: system.frontmostApp()) : nil }
+    }
+
+    private func keepExpecting(from id: CGWindowID) {
+        if windows.target(id)?.pid != handoff?.source { handoff = nil }
     }
 
     private func drop(_ dropped: [URL], on windowID: CGWindowID, at position: CGPoint) async -> Bool {
@@ -347,6 +376,7 @@ final class Session {
     private func performMenuItem(_ id: CGWindowID, path: [Int], title: String) async {
         guard let window = windows.target(id), window.screen == nil else { return }
         await control.focus(window)
+        expectApp(from: id)
         // In its own task: a menu item that opens a modal dialog can take a while to answer.
         Task {
             if await !MenuBridge.perform(pid: window.pid, path: path, title: title) {
@@ -445,5 +475,17 @@ final class Session {
         for id in floating where id != resizer.resizing { if let frame = frames[id] { await windows.aim(id, at: frame) } }
         if !opened.isEmpty || sizeChanged || hasNewApp { await refresh() }
         for id in opened where windows.catalog.listed.contains(where: { $0.id == id }) { peer.send(.windowOpened(windowID: id)) }
+        lookForApp(in: onScreen)
+    }
+
+    /// The front window of the app that a click brought up.
+    private func lookForApp(in onScreen: [WindowInfo]) {
+        guard var expected = handoff else { return }
+        let front = system.frontmostApp(), floating = windows.floating
+        let listed = Set(windows.catalog.listed.map(\.id))
+        let step = expected.next(front: front, isSourceVisible: onScreen.contains { $0.pid == expected.source && floating.contains($0.id) },
+                                 window: onScreen.first { $0.pid == front && listed.contains($0.id) }?.id)
+        handoff = step == .wait ? expected : nil
+        if case .open(let id) = step { peer.send(.appCameForward(windowID: id)) }
     }
 }

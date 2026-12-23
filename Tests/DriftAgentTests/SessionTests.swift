@@ -677,6 +677,51 @@ struct SessionTests {
         #expect(!mac.received.contains(.windowOpened(windowID: 1)))
     }
 
+    /// Such as a link in a chat that opens in the browser.
+    @Test func anAppThatAClickBringsUpIsAnnounced() async throws {
+        defer { mac.stop() }
+        mac.windows.append(WindowInfo(id: 20, pid: 910, layer: 0, alpha: 1, frame: CGRect(x: 0, y: 0, width: 500, height: 400), isOnScreen: true))
+        mac.windows.append(WindowInfo(id: 21, pid: 910, layer: 0, alpha: 1, frame: CGRect(x: 0, y: 0, width: 500, height: 400), isOnScreen: true))
+        try await mac.connect()
+        try await mac.float(1)
+        func announced() -> [UInt32] { mac.received.compactMap { if case .appCameForward(let id) = $0 { id } else { nil } } }
+
+        // Nobody clicked: someone at that Mac did it, or the app itself.
+        mac.frontmostApp = 910
+        try await Task.sleep(for: .milliseconds(500))
+        mac.frontmostApp = 900
+        mac.peer?.send(press(1))
+        mac.peer?.send(press(1, .up))
+        #expect(try await log() == ["down 1", "up 1"])
+        try await Task.sleep(for: .milliseconds(100))
+        mac.frontmostApp = 910
+        try await eventually { announced() == [20] }
+
+        // Once for each click, and not when the clicked app goes away.
+        mac.frontmostApp = 900
+        mac.peer?.send(press(1, .up))
+        _ = try await log()
+        mac.unseen = [1, 2]
+        mac.frontmostApp = 910
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(announced() == [20])
+    }
+
+    /// The user went on in a window of that app: it's in front because of that.
+    @Test func anAppTheUserGoesToIsNotAnnounced() async throws {
+        defer { mac.stop() }
+        mac.windows.append(WindowInfo(id: 20, pid: 910, layer: 0, alpha: 1, frame: CGRect(x: 0, y: 0, width: 500, height: 400), isOnScreen: true))
+        try await mac.connect()
+        try await mac.float(1)
+        try await mac.float(20)
+        mac.peer?.send(press(1, .up))
+        mac.peer?.send(.focus(windowID: 20))
+        _ = try await log()
+        mac.frontmostApp = 910
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(!mac.received.contains(.appCameForward(windowID: 20)))
+    }
+
     @Test func aNewWindowIsAnnouncedButNotASheet() async throws {
         defer { mac.stop() }
         try await mac.connect()

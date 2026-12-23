@@ -236,6 +236,8 @@ public enum AgentMessage: Codable, Sendable, Equatable {
     case popups([Popup])
     /// An app with a floating window opened another window.
     case windowOpened(windowID: UInt32)
+    /// What the user did in a floating window brought up another app, such as a link that opens in the browser. This is that app's front window.
+    case appCameForward(windowID: UInt32)
     /// The user is dragging the window by its title bar: the client moves its own window from here on.
     case windowDragStarted(windowID: UInt32)
     case menu(windowID: UInt32, entries: [MenuEntry])

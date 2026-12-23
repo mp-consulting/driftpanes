@@ -1225,6 +1225,21 @@ struct ClientTests {
         try await eventually { !model.fitsScreen && model.errorMessage != nil }
     }
 
+    @Test func anAppThatAClickBroughtUpOpensHere() async throws {
+        defer { finish() }
+        let controller = try await connectAndFloat()
+        let browser = [2, 3].map { RemoteWindow(id: $0, app: "Browser", title: "", frame: CGRect(x: 0, y: 0, width: 300, height: 200)) }
+        agent.peer?.send(.windows([editor] + browser))
+        controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+        agent.peer?.send(.appCameForward(windowID: 2))
+        try await eventually { model.floating == [1, 2] }
+        // Only the one in front, and it isn't closed when it's here already.
+        agent.peer?.send(.appCameForward(windowID: 2))
+        agent.peer?.send(.appCameForward(windowID: 99))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(model.floating == [1, 2])
+    }
+
     @Test func newWindowsOfTheSameAppFloatAndClosedOnesGo() async throws {
         defer { finish() }
         _ = try await connectAndFloat()

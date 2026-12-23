@@ -736,6 +736,10 @@ final class ClientModel {
             menuBar?.resized(to: icons)
         case .windowOpened(let id):
             windowOpened(id)
+        case .appCameForward(let id):
+            guard let window = windows.first(where: { $0.id == id }) else { return }
+            // By now the user may be typing somewhere else.
+            if hasFocusedWindow { bringToFront(window) } else if controllers[id] == nil { floats.openInBackground(window) }
         case .clicked(let id, let problem):
             floats.view(for: id)?.clickAnswered(problem)
         case .unlockFailed(let problem):

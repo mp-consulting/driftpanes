@@ -111,7 +111,7 @@ struct MicrophoneTests {
         try await turnOn(model, one)
         one.peer?.send(status(isLocked: true))
         try await eventually { !model.usesMicrophone }
-        #expect(!recorder.isRecording)
+        #expect(!recorder.isRecording && model.errorMessage?.contains("was locked, so the microphone is off") == true)
         model.usesMicrophone = true
         #expect(!model.usesMicrophone && model.errorMessage?.contains("locked") == true)
         one.peer?.send(status())
@@ -121,13 +121,14 @@ struct MicrophoneTests {
         try await turnOn(model, one)
         model.stallTime = .seconds(-1)
         try await eventually { model.isStalled && !model.usesMicrophone }
-        #expect(!recorder.isRecording)
+        #expect(!recorder.isRecording && model.errorMessage?.contains("stopped answering, so the microphone is off") == true)
         model.stallTime = .seconds(60)
         try await eventually { !model.isStalled }
 
         try await turnOn(model, one)
+        model.errorMessage = nil
         model.disconnect()
-        #expect(!model.usesMicrophone && !recorder.isRecording)
+        #expect(!model.usesMicrophone && !recorder.isRecording && model.errorMessage == nil)
     }
 
     @Test func explainsWhyItIsOff() async throws {

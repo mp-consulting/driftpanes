@@ -43,7 +43,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
   (`DockIcons.Key`, `RemoteView.performDragOperation`). An agent serves one client at a time.
 - **One Mac never takes the keyboard from another.** A window the agent opens by itself stays behind unless the user asked for the app or is already
   using that Mac (`ClientModel`, `windowOpened`): they may be typing a password.
-- **Two clients never fight over an agent.** The newest one wins, and `replaced` tells the other, which closes by itself: TCP drops
+- **Two clients never fight over an agent.** The newest one wins, unless it came back by itself (`usesKey`, `isReturning`): then it only follows its own
+  old session. Otherwise `replaced` tells the other, which closes by itself: TCP drops
   what was sent last when the agent closes with input unread. To an agent that can't say it (before
   version 18), a client doesn't connect again by itself, unless it gave up on a silent connection (`ClientModel.mayReconnect`, `Reconnect`).
 - **Trust a local port only if our own `ssh` listens there** (`SSHTunnel.listens`). Screen Sharing sends a password through it.
@@ -104,6 +105,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 - Apps under a window that covers them completely stop drawing; at an alpha of 0.999 they don't, so `Curtain` uses that,
   and captures of whole screens leave the agent out. Its event tap tells a local Esc from a replayed one by `CurtainRules.replayedTag`; without
   the tap there is no black screen. Taps see no keys during secure input, so it also polls the keyboard then.
+- An app can have its main window on layer 8, like Keynote's welcome screen: whatever looks for the topmost window has to count the floated one on
+  any layer (`WindowInfo.top`).
 - Context menus are windows on layer 101 and alerts on 8, owned by the app. Sheets and open panels are on layer 0 like
   ordinary windows, also owned by the app; an open panel takes over 2 s to appear the first time. `Accessibility.isSheet`
   tells sheets apart: they aren't in the app's `AXWindows`.

@@ -30,6 +30,14 @@ import Testing
         #expect(ids([place("A", 1)], []).isEmpty)
     }
 
+    @Test func aMinimizedWindowIsNotReplaced() {
+        var hidden = place("A", 1)
+        hidden.isMinimized = true
+        func found(_ windows: [RemoteWindow]) -> [UInt32] { WindowPlace.matches([hidden], in: windows, replacesMinimized: false).map(\.window.id) }
+        #expect(found([window("A", 7)]).isEmpty && found([window("A", 7), window("A", 1)]) == [1])
+        #expect(ids([hidden], [window("A", 7)]) == [[1, 7]])
+    }
+
     @Test func staysOnAScreenThatExists() {
         let main = CGRect(x: 0, y: 0, width: 1600, height: 1000), right = CGRect(x: 1600, y: 0, width: 1000, height: 800)
         func frame(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, on screens: [CGRect]) -> CGRect? {

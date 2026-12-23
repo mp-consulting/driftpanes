@@ -3,7 +3,7 @@ import DriftCore
 
 /// One app in the strip.
 private final class DockTile: NSView {
-    let app: InstalledApp
+    var app: InstalledApp { didSet { showState() } }
     var press: () -> Void = {}
     /// False if there is nothing to show.
     var showMenu: () -> Bool = { false }
@@ -24,10 +24,14 @@ private final class DockTile: NSView {
         dot.wantsLayer = true
         dot.layer?.backgroundColor = NSColor.white.cgColor
         dot.layer?.cornerRadius = 2
-        dot.isHidden = !app.isRunning
         [shade, picture, dot].forEach(addSubview)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
+        showState()
+    }
+
+    private func showState() {
+        dot.isHidden = !app.isRunning
         setAccessibilityLabel(app.name)
         setAccessibilityValue(app.isRunning ? "Open" : nil)
     }
@@ -176,12 +180,17 @@ final class DockStrip: EdgeStrip {
     func show(_ apps: [InstalledApp]) {
         let shown = DockApps.tiles(apps)
         guard shown != tiles.map(\.app) else { return }
+        // Often only how much they were used is new. Fresh tiles would blink, and lose a click that is under way.
+        if shown.map(\.id) == tiles.map(\.app.id) {
+            for (tile, app) in zip(tiles, shown) { tile.app = app }
+            return
+        }
         tiles.forEach { $0.removeFromSuperview() }
         tiles = shown.map { app in
             let tile = DockTile(app)
             tile.image = icons[app.id]
             tile.isOpening = opening.contains(app.id)
-            tile.press = { [weak self] in self?.pressed(app) }
+            tile.press = { [weak self, weak tile] in if let tile { self?.pressed(tile.app) } }
             tile.showMenu = { [weak self, weak tile] in tile.flatMap { self?.showMenu(at: $0) } ?? false }
             back.addSubview(tile)
             return tile

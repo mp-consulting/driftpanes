@@ -35,6 +35,9 @@ final class WindowSets {
 
     func delete(_ set: WindowSet) throws { try change(sets.filter { $0.name != set.name }) }
 
+    /// For a new one, until the user has a better name.
+    var freeName: String { (1...).lazy.map { "Window Set \($0)" }.first { name in !self.sets.contains { $0.name == name } } ?? "" }
+
     private func change(_ new: [WindowSet]) throws {
         try file?.save(new)
         sets = new
@@ -65,7 +68,7 @@ final class WindowSetsMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
         guard !sets.isEmpty else { return }
         let delete = NSMenu(title: "Delete")
         for set in sets { delete.addItem(withTitle: set.name, action: #selector(remove), keyEquivalent: "").target = self }
-        menu.addItem(withTitle: "Delete", action: nil, keyEquivalent: "").submenu = delete
+        menu.addItem(withTitle: "Delete…", action: nil, keyEquivalent: "").submenu = delete
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool { item.action != #selector(save) || macs.hasOpenWindows }
@@ -79,7 +82,16 @@ final class WindowSetsMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
         macs.open(set)
     }
 
-    @objc private func remove(_ item: NSMenuItem) { set(for: item).map(macs.delete) }
+    @objc private func remove(_ item: NSMenuItem) {
+        guard let set = set(for: item) else { return }
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.messageText = "Delete the window set “\(set.name)”?"
+        alert.informativeText = "The windows themselves stay open."
+        alert.addButton(withTitle: "Delete").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn { macs.delete(set) }
+    }
 
     @objc private func save() {
         NSApp.activate()
@@ -87,6 +99,7 @@ final class WindowSetsMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
         alert.messageText = "Save the open windows as a set"
         alert.informativeText = "Opening it later brings back the windows of all connected Macs where they are now. A set with the same name is replaced."
         field.placeholderString = "Name"
+        field.stringValue = macs.windowSets.freeName
         alert.accessoryView = field
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")

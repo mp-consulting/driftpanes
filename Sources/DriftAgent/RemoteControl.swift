@@ -74,6 +74,8 @@ final class RemoteControl: InputControl {
         if input.phase == .down { pressProblem = nil }
         if window.screen == nil, input.phase == .down {
             await focus(window)
+            // Not on a lock screen that came up meanwhile.
+            guard !Permissions.isLocked else { return false }
             // Another window may still cover this one, and mustn't get the click.
             guard let frame = WindowInfo.frame(of: window.id) else {
                 pressProblem = .windowGone
@@ -132,6 +134,8 @@ final class RemoteControl: InputControl {
         if !Self.isReachable(window, at: PointerMapper.point(input.position, in: covered)) {
             // Scrolling sends dozens of these. When it didn't work, the rest mustn't wait for it, too.
             guard raiseFailure.map({ $0.id != window.id || $0.time.duration(to: .now) > .seconds(2) }) ?? true else { return }
+            // Another window gets the keyboard by that, so the next key has to ask for its own again.
+            if focusedID != window.id { focusedID = nil }
             guard await bringToTop(window, at: { PointerMapper.point(input.position, in: $0) }) else { return }
         }
         // It may have moved on its way.
@@ -351,7 +355,7 @@ final class RemoteControl: InputControl {
             let handle = grip.handle, probe = CGPoint(x: handle.x - 8, y: handle.y - 8)
             // Raising takes a third of a second, so only if needed.
             if !Self.isOnTop(window, at: probe, frame: frame) { _ = await bringToTop(window) { _ in probe } }
-            if Self.isReachable(window, at: probe) {
+            if Self.isReachable(window, at: probe), !Permissions.isLocked {
                 resize.grip = grip
                 mouse(.move, at: handle)
                 try? await Task.sleep(for: .milliseconds(30))
@@ -455,17 +459,17 @@ final class RemoteControl: InputControl {
 
     /// True when the topmost ordinary window at `point` belongs to the window's app.
     static func isReachable(_ window: WindowTarget, at point: CGPoint) -> Bool {
-        window.isPopup || window.screen != nil || topWindow(at: point)?.pid == window.pid
+        window.isPopup || window.screen != nil || topWindow(at: point, for: window)?.pid == window.pid
     }
 
     /// Its own overlays, such as the window buttons, count as part of it.
     private static func isOnTop(_ window: WindowTarget, at point: CGPoint, frame: CGRect) -> Bool {
-        guard let top = topWindow(at: point) else { return false }
+        guard let top = topWindow(at: point, for: window) else { return false }
         return top.id == window.id || (top.pid == window.pid && WindowRules.isOverlay(top.frame, on: frame))
     }
 
-    private static func topWindow(at point: CGPoint) -> WindowInfo? {
-        WindowInfo.onScreen().first { $0.layer == 0 && $0.alpha > 0 && $0.frame.contains(point) }
+    private static func topWindow(at point: CGPoint, for window: WindowTarget) -> WindowInfo? {
+        WindowInfo.top(of: WindowInfo.onScreen(), at: point, for: window.id)
     }
 
     private func element(for window: WindowTarget) -> AXUIElement? {

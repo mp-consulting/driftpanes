@@ -25,6 +25,8 @@ final class AgentServer {
 
     /// Who is connected, for the log. One per session, since some of its work ends after the next one has begun.
     private final class Visitor {
+        /// Of its key.
+        var id: UUID?
         var name: String?
         var event: UUID?
     }
@@ -190,25 +192,46 @@ final class AgentServer {
         }
     }
 
+    /// Was let in while another client is connected. What it says first tells whether it takes over.
+    private final class Arrival { var isPending = false }
+
     /// Events are handled in order. `Session` lets input wait for input, and nothing else.
     /// `lockChanges` is as of when the listener that let it in was started.
     private func serve(_ peer: PeerConnection, lockChanges: Int) async {
         var wasLetIn = false
+        let arrival = Arrival()
         for await event in peer.events {
             switch event {
             case .ready:
                 // It was let in with a key that has been taken away since.
                 guard lockChanges == self.lockChanges else { return peer.close() }
-                // Only reached by a client that knows the code or has a key. The newest one wins,
-                // so a client that lost its network can come straight back.
+                // Only reached by a client that knows the code or has a key.
                 wasLetIn = true
-                endSession(isReplaced: true)
-                beginSession(peer)
+                guard session != nil else {
+                    beginSession(peer)
+                    continue
+                }
+                arrival.isPending = true
+                // Older clients may have nothing to say.
+                Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    if arrival.isPending { takeOver(arrival, with: peer, lockChanges: lockChanges) }
+                }
             case .packet(let packet):
+                if arrival.isPending {
+                    // One that comes back by itself may only follow its own old session. The user is at the other Mac now.
+                    if case .message(.client(.usesKey(let id, true))) = packet, session != nil, visitor.id != id {
+                        arrival.isPending = false
+                        log.notice("A client came back, but another one is connected")
+                        return Self.replace(peer)
+                    }
+                    takeOver(arrival, with: peer, lockChanges: lockChanges)
+                }
                 guard let session, session.peer === peer else { return }
                 switch packet {
                 case .message(.client(.pair(let id, let name, let code))): pair(id, name: name, code: code, on: peer)
-                case .message(.client(.usesKey(let id))):
+                case .message(.client(.usesKey(let id, _))):
+                    visitor.id = id
                     // Only what it says: macOS doesn't tell which key was used. All that have one are trusted alike.
                     if let name = clients.first(where: { $0.id == id })?.name { identify(name) }
                     confirm(id)
@@ -219,10 +242,29 @@ final class AgentServer {
                 case .message(.agent), .message(.link), .video: break
                 }
             case .closed(let reason):
+                arrival.isPending = false
                 if let reason { log.notice("Connection closed: \(reason, privacy: .public)") }
                 if !wasLetIn, !peer.leftWithoutTrying { activity.add(.problem, "Refused a connection \(Self.origin(of: peer))") }
                 if session?.peer === peer { endSession() }
             }
+        }
+    }
+
+    /// The newest one wins, so a client that lost its network can come straight back.
+    private func takeOver(_ arrival: Arrival, with peer: PeerConnection, lockChanges: Int) {
+        arrival.isPending = false
+        // The code or key may have been taken away while it waited.
+        guard lockChanges == self.lockChanges else { return peer.close() }
+        endSession(isReplaced: true)
+        beginSession(peer)
+    }
+
+    /// The client hears of it and closes by itself. Closing right behind the message can lose it on the way, and that client would come back.
+    private static func replace(_ peer: PeerConnection) {
+        peer.send(.replaced)
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+            peer.close()
         }
     }
 
@@ -255,22 +297,11 @@ final class AgentServer {
         endSession()
     }
 
-    /// A client that is replaced hears of it and closes by itself. Closing right behind the message can lose it on the way,
-    /// and that client would come back.
     func endSession(isReplaced: Bool = false) {
         guard let session else { return }
         activity.add(.connection, "Disconnected", mac: visitor.name)
         session.end()
-        if isReplaced {
-            let old = session.peer
-            old.send(.replaced)
-            Task {
-                try? await Task.sleep(for: .seconds(5))
-                old.close()
-            }
-        } else {
-            session.peer.close()
-        }
+        if isReplaced { Self.replace(session.peer) } else { session.peer.close() }
         self.session = nil
         isConnected = false
         state = "Waiting for a connection"

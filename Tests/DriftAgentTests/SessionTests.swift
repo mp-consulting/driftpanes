@@ -269,6 +269,50 @@ struct SessionTests {
         #expect(!mac.received.contains(.replaced))
     }
 
+    /// Keynote's welcome screen is on the layer of modal panels, above another app's window.
+    @Test func aWindowOnAnotherLayerCanBeOnTop() {
+        func window(_ id: CGWindowID, _ pid: pid_t, _ layer: Int) -> WindowInfo {
+            WindowInfo(id: id, pid: pid, layer: layer, alpha: 1, frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        }
+        let windows = [window(9, 1, 2147483628), window(5, 2, 8), window(4, 3, 0), window(3, 2, 0)], point = CGPoint(x: 50, y: 50)
+        #expect(WindowInfo.top(of: windows, at: point, for: 5)?.id == 5)
+        #expect(WindowInfo.top(of: windows, at: point, for: 3)?.id == 4 && WindowInfo.top(of: windows, at: point, for: 4)?.id == 4)
+        #expect(WindowInfo.top(of: windows, at: CGPoint(x: 150, y: 50), for: 5) == nil)
+        #expect(WindowRules.isMainLayer(0, hasOrdinaryWindow: true) && WindowRules.isMainLayer(8, hasOrdinaryWindow: false))
+        #expect(!WindowRules.isMainLayer(8, hasOrdinaryWindow: true) && !WindowRules.isMainLayer(3, hasOrdinaryWindow: false))
+    }
+
+    /// Such as a laptop that wakes up while the user works on another Mac.
+    @Test func aReturningClientOnlyFollowsItself() async throws {
+        defer { mac.stop() }
+        try await mac.connect()
+        let first = UUID()
+        mac.peer?.send(.usesKey(id: first))
+        try await mac.float(1)
+        func come(back id: UUID) async throws -> [AgentMessage] {
+            let port = try #require(mac.server.listeningPort.flatMap(NWEndpoint.Port.init(rawValue:)))
+            let peer = PeerConnection(NWConnection(host: "127.0.0.1", port: port, using: mac.server.code.key.connecting()))
+            peer.start()
+            var messages: [AgentMessage] = []
+            for await event in peer.events {
+                switch event {
+                case .ready: peer.send(.usesKey(id: id, isReturning: true))
+                case .packet(.message(.agent(let message))):
+                    messages.append(message)
+                    if message == .replaced { return messages }
+                    if case .windows = message { return messages }
+                case .closed: return messages
+                default: break
+                }
+            }
+            return messages
+        }
+        #expect(try await come(back: UUID()) == [.replaced])
+        #expect(!mac.isClosed && !mac.received.contains(.replaced))
+        #expect(try await come(back: first).contains { if case .windows = $0 { true } else { false } })
+        try await eventually { mac.received.contains(.replaced) }
+    }
+
     @Test func inputOnlyReachesFloatedWindows() async throws {
         defer { mac.stop() }
         try await mac.connect()

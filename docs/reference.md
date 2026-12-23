@@ -80,6 +80,7 @@ Those marked * are also under **Options** below the window list while you're con
 ## Reconnecting
 
 After a lost connection Driftpanes tries again for 10 minutes, and opens the same windows in the same places. When another Mac takes over, it doesn't.
+Minimized windows don't come back, and a Mac that went to sleep isn't woken.
 Waking a Mac takes up to 45 seconds.
 
 ## Virtual microphones

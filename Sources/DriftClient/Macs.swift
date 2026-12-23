@@ -59,6 +59,8 @@ final class Macs {
     /// The one a command is for: whose window has the keyboard, or else the one in the window list.
     var target: ClientModel? { connected.first(where: \.hasFocusedWindow) ?? connected.first { $0 === shown } ?? connected.first }
 
+    @ObservationIgnored var onAttention: (() -> Void)?
+
     func session(for connection: SavedConnection) -> ClientModel? { active.first { $0.id == connection.id } }
 
     /// Goes to the Mac if it's connected already.
@@ -86,6 +88,7 @@ final class Macs {
             self?.updateEdge()
             self?.onConnectionsChange?()
         }
+        model.onAttention = { [weak self] in self?.onAttention?() }
         model.onStripChange = { [weak self] in self?.updateEdge() }
         model.onDockDone = { [weak self] in self?.dockEdge.dismiss() }
         model.onDockChange = { [weak self] in self?.updateDock() }

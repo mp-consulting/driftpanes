@@ -6,6 +6,9 @@ public enum WindowRules {
     /// Layers of the Dock, the menu bar and menu bar icons.
     private static let systemLayers: Set<Int> = [20, 24, 25]
 
+    /// Whether a window on this layer can stand for its app. A modal one can while it's all there is, such as a welcome screen.
+    public static func isMainLayer(_ layer: Int, hasOrdinaryWindow: Bool) -> Bool { layer == 0 || (layer == 8 && !hasOrdinaryWindow) }
+
     /// Menus are on layer 101, alerts on 8, floating panels on 3.
     public static func isPopupLayer(_ layer: Int) -> Bool {
         (1..<1000).contains(layer) && !systemLayers.contains(layer)

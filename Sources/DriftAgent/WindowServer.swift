@@ -39,7 +39,7 @@ enum WindowServer {
     }
 
     static func isFrontmostOfApp(_ window: WindowTarget) -> Bool {
-        WindowInfo.onScreen().first { $0.layer == 0 && $0.pid == window.pid }?.id == window.id
+        WindowInfo.onScreen().first { ($0.layer == 0 || $0.id == window.id) && $0.pid == window.pid }?.id == window.id
     }
 
     /// Brings a minimized window back through its picture in the Dock, or else the way a click on the app's Dock icon does.

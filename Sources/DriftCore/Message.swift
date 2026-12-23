@@ -276,8 +276,9 @@ public enum ClientMessage: Codable, Sendable, Equatable {
     /// Asks for a key of its own, with the pairing code as proof: a client that has a key can't get another one.
     /// `id` stays the same for a connection, so pairing again replaces the old key.
     case pair(id: UUID, name: String, code: String)
-    /// Sent once the key is saved, and at the start of every connection with it.
-    case usesKey(id: UUID)
+    /// Sent once the key is saved, and at the start of every connection with it. `isReturning` when the client came back by itself:
+    /// then it doesn't take the agent from another one.
+    case usesKey(id: UUID, isReturning: Bool? = nil)
     /// While the window list is visible.
     /// How wide the window pictures should be, in pixels. `nil` stops them.
     case watchThumbnails(width: Int?, app: String? = nil)

@@ -26,7 +26,7 @@ final class FloatingWindows {
     init(files: FileTransfers) { self.files = files }
 
     @discardableResult
-    func open(_ window: RemoteWindow) -> RemoteWindowController {
+    func open(_ window: RemoteWindow, at place: WindowPlace? = nil) -> RemoteWindowController {
         let id = window.id
         let controller = RemoteWindowController(
             window,
@@ -42,6 +42,8 @@ final class FloatingWindows {
         ids.insert(id)
         onChange()
         send(.startStream(windowID: id))
+        // First, because a whole screen can take the shape of the screen it's on here.
+        if let place { controller.showInBackground(at: place) }
         onStart(controller)
         return controller
     }
@@ -67,7 +69,9 @@ final class FloatingWindows {
     func openInBackground(_ window: RemoteWindow) { open(window).showInBackground(position: controllers.count - 1) }
 
     /// The same where it was before. One that is open already goes there.
-    func openInBackground(_ window: RemoteWindow, at place: WindowPlace) { (controllers[window.id] ?? open(window)).showInBackground(at: place) }
+    func openInBackground(_ window: RemoteWindow, at place: WindowPlace) {
+        if let controller = controllers[window.id] { controller.showInBackground(at: place) } else { open(window, at: place) }
+    }
 
     /// Of the open windows, from back to front. Minimized ones come first.
     var places: [WindowPlace] {

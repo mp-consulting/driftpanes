@@ -20,7 +20,9 @@ final class ClientModel {
     /// What the launcher can open, and their icons by app ID.
     private(set) var apps: [InstalledApp] = []
     private(set) var appIcons: [String: NSImage] = [:]
-    var errorMessage: String?
+    var errorMessage: String? { didSet { if errorMessage != nil { onAttention?() } } }
+    /// There's something to see in the window list, which may be closed or behind other windows.
+    @ObservationIgnored var onAttention: (() -> Void)?
 
     @ObservationIgnored private let activity: ActivityLog
     private let link: AgentLink
@@ -89,11 +91,13 @@ final class ClientModel {
     private func note(_ kind: ActivityEvent.Kind, _ text: String) { activity.add(kind, text, mac: name) }
 
     @ObservationIgnored private var wasStalled = false
+    /// The connection went while the microphone was on. Said once it's back, because trying again clears what was said before.
+    @ObservationIgnored private var hasLostMicrophone = false
 
     private func stalled(_ isStalled: Bool) {
         floats.forEachView { $0.isStalled = isStalled }
         updateStrips()
-        if isStalled { microphone.turnOff() }
+        if isStalled { if microphone.cut(.interrupted) { hasLostMicrophone = true } } else { hasLostMicrophone = false }
         guard isStalled != wasStalled else { return }
         wasStalled = isStalled
         if isStalled { note(.problem, "Stopped answering") } else { note(.connection, "Answers again") }
@@ -400,6 +404,7 @@ final class ClientModel {
     func disconnect() {
         if isConnected { note(.connection, "Disconnected") }
         (reconnect, lossMessage, requestedPlaces) = (nil, nil, nil)
+        (agentVersion, hasLostMicrophone) = (0, false)
         stopWaking()
         tearDown()
     }
@@ -444,8 +449,10 @@ final class ClientModel {
     @ObservationIgnored private var connectedAt = SuspendingClock.now
     /// Tests shorten it.
     @ObservationIgnored var reconnectUnit = Duration.seconds(1)
+    /// As it said last. A connection that breaks right away hasn't heard it.
+    @ObservationIgnored private var agentVersion = 0
     /// Older agents don't say that another client took over. Coming back to one of them could take the connection from that client.
-    private var mayReconnect: Bool { (status?.version ?? 0) >= 18 || link.hasGivenUp }
+    private var mayReconnect: Bool { agentVersion >= 18 || link.hasGivenUp }
 
     private func tearDown() {
         // Before the windows close. An attempt that failed has none to remember.
@@ -497,12 +504,14 @@ final class ClientModel {
         clipboard.use(peer)
         retryUntil = nil
         stopWaking()
-        if let key = settings.current?.key { peer.send(.usesKey(id: key.id)) }
+        if let key = settings.current?.key { peer.send(.usesKey(id: key.id, isReturning: reconnect == nil ? nil : true)) }
         peer.send(.quality(quality))
         peer.send(.streamSound(hearsApps))
         if hidesScreen { peer.send(.curtain(true)) }
         updateNotifications()
         if isListVisible { watchThumbnails() }
+        if hasLostMicrophone { errorMessage = MicrophoneProblem.interrupted.explanation(for: name) }
+        hasLostMicrophone = false
     }
 
     private func ended(_ reason: String?) {
@@ -524,6 +533,7 @@ final class ClientModel {
             return
         }
         if isConnected {
+            if microphone.state != .off { hasLostMicrophone = true }
             // One that ends right away each time isn't asked again and again.
             let isNew = reconnect == nil || connectedAt.duration(to: .now) > reconnectUnit * 60
             if !mayReconnect { reconnect = nil } else if isNew { reconnect = Reconnect(unit: reconnectUnit) }
@@ -532,7 +542,13 @@ final class ClientModel {
         }
         // It is awake then, but doesn't know this Mac any more. That error says more than the loss.
         let wasRefused = link.wasRefused
-        if !wasRefused, let pause = reconnect?.next(), let latest = settings.latest { return retry(latest, after: pause) }
+        if !wasRefused, let pause = reconnect?.next(), let latest = settings.latest {
+            let hadWindows = !floats.places.isEmpty
+            retry(latest, after: pause)
+            // They are all gone now, and only the window list says why.
+            if hadWindows { onAttention?() }
+            return
+        }
         let loss = wasRefused ? nil : lossMessage
         (reconnect, lossMessage) = (nil, nil)
         stopWaking()
@@ -551,8 +567,7 @@ final class ClientModel {
             try? await Task.sleep(for: pause)
             guard !Task.isCancelled else { return }
             retrying = nil
-            // The editor may have changed it meanwhile.
-            wake()
+            // Without waking it: someone may just have put it to sleep. The editor may have changed the connection meanwhile.
             attempt(settings.latest ?? connection)
             if phase == .disconnected { stopWaking() }
         }
@@ -668,6 +683,7 @@ final class ClientModel {
         switch message {
         case .status(let status):
             self.status = status
+            agentVersion = status.version ?? 0
             pairIfNeeded(status)
             if let addresses = status.wakeAddresses { settings.keep(wakeAddresses: addresses) }
             clipboard.takesFiles = (status.version ?? 0) >= 11
@@ -782,7 +798,7 @@ final class ClientModel {
     private func updateLock(_ status: AgentStatus) {
         let wasUnlocking = lock?.isInScreenSharing == true
         if (status.isLocked == true) != (lock != nil) { note(.screen, lock == nil ? "Locked" : "Unlocked") }
-        if status.isLocked == true { microphone.turnOff() }
+        if status.isLocked == true { microphone.cut(.lockedMeanwhile) }
         if status.isLocked != true {
             lock = nil
             // Screen Sharing is in front, and the user wants to go on where they were.
@@ -861,7 +877,7 @@ final class ClientModel {
                 requestedPlaces = nil
                 open(requested)
             } else {
-                for match in WindowPlace.matches(settings.latest?.places ?? [], in: windows) { floats.openInBackground(match.window, at: match.place) }
+                for match in WindowPlace.matches(settings.latest?.places ?? [], in: windows, replacesMinimized: false) { floats.openInBackground(match.window, at: match.place) }
             }
         }
         guard let waiting = awaited else { return }

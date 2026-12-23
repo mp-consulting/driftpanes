@@ -17,6 +17,8 @@ struct MicrophoneSystem {
 
 enum MicrophoneProblem: Equatable {
     case notAllowed, noMicrophone, microphoneGone, agentIsOlder, locked, stalled
+    /// While it was on.
+    case lockedMeanwhile, interrupted
     case there(MicrophoneState)
 
     func explanation(for mac: String) -> String {
@@ -27,6 +29,8 @@ enum MicrophoneProblem: Equatable {
         case .agentIsOlder: "The agent on \(mac) is too old for the microphone. Update it first."
         case .locked: "\(mac) is locked. Unlock it before you turn on the microphone."
         case .stalled: "\(mac) doesn't answer at the moment. Turn on the microphone once it does."
+        case .lockedMeanwhile: "\(mac) was locked, so the microphone is off. Unlock it, then turn the microphone on again."
+        case .interrupted: "\(mac) stopped answering, so the microphone is off. Turn it on again once \(mac) answers."
         case .there(.noDevice):
             """
             Apps on \(mac) can only record from an audio device, so it needs a virtual one. Install BlackHole on that Mac, from its site \
@@ -87,6 +91,14 @@ final class Microphone {
         if state != .asking { peer()?.send(.microphone(false)) }
         if isOn { note("Microphone off") }
         (state, device) = (.off, nil)
+    }
+
+    /// Someone may be talking, so they have to hear of it. Returns whether there was anything to turn off.
+    @discardableResult
+    func cut(_ problem: MicrophoneProblem) -> Bool {
+        guard state != .off else { return false }
+        fail(problem)
+        return true
     }
 
     func fail(_ problem: MicrophoneProblem) {

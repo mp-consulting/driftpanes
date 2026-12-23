@@ -217,7 +217,7 @@ struct ReconnectTests {
         let sets = WindowSets(file: file).sets
         #expect(sets.map(\.name) == ["Work"] && sets == macs.windowSets.sets && sets[0].parts[0].places.count == 2)
         let menu = try #require(WindowSetsMenu(macs: macs).makeItem().submenu)
-        #expect(menu.items.map(\.title) == ["Work", "", "Save Current Windows…", "Delete"])
+        #expect(menu.items.map(\.title) == ["Work", "", "Save Current Windows…", "Delete…"])
         model.disconnect()
 
         macs.open(sets[0])

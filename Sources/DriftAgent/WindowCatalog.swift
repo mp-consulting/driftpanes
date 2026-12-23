@@ -42,6 +42,12 @@ nonisolated struct WindowInfo {
         return shown
     }
 
+    /// The topmost ordinary window at `point` of `windows`, which are in order. The window `id` counts on any layer: an app can put its
+    /// main window on the one of modal panels, as Keynote does with its welcome screen.
+    static func top(of windows: [WindowInfo], at point: CGPoint, for id: CGWindowID) -> WindowInfo? {
+        windows.first { ($0.layer == 0 || $0.id == id) && $0.alpha > 0 && $0.frame.contains(point) }
+    }
+
     static func onScreen() -> [WindowInfo] { list(.optionOnScreenOnly, relativeTo: kCGNullWindowID) }
 
     static func frame(of id: CGWindowID) -> CGRect? { list(.optionIncludingWindow, relativeTo: id).first?.frame }
@@ -94,11 +100,13 @@ struct WindowCatalog {
     static func load(floating: Set<CGWindowID>, attached: Set<CGWindowID>) async throws -> WindowCatalog {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         let ownID = ProcessInfo.processInfo.processIdentifier
+        // Apps with an ordinary window. Anything modal is a pop-up of that.
+        let ordinary = Set(content.windows.filter { $0.isOnScreen && $0.windowLayer == 0 && WindowRules.isListable($0.frame.size) }.compactMap { $0.owningApplication?.processID })
         let listed = content.windows.filter { window in
             if floating.contains(window.windowID) { return true }
             guard !attached.contains(window.windowID),
                   let app = window.owningApplication, app.processID != ownID, !app.applicationName.isEmpty else { return false }
-            return window.isOnScreen && window.windowLayer == 0 && WindowRules.isListable(window.frame.size)
+            return window.isOnScreen && WindowRules.isMainLayer(window.windowLayer, hasOrdinaryWindow: ordinary.contains(app.processID)) && WindowRules.isListable(window.frame.size)
         }
         let displays = content.displays.sorted { ($0.displayID == CGMainDisplayID() ? 0 : 1, $0.displayID) < ($1.displayID == CGMainDisplayID() ? 0 : 1, $1.displayID) }
         let screens = displays.enumerated().map { index, display in

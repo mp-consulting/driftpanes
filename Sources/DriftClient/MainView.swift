@@ -49,7 +49,7 @@ private struct ConnectingView: View {
             ProgressView(isUpdating ? "Updating the agent on \(name)…" : isWaking ? "Waking \(name)…" : isReconnecting ? "Reconnecting to \(name)…" : "Connecting to \(name)…")
             Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
             // Always takes its place, so nothing jumps.
-            Text("On a slow network this can take up to a minute.")
+            Text(isReconnecting ? "Driftpanes keeps trying for ten minutes." : "On a slow network this can take up to a minute.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .opacity(isSlow ? 1 : 0)
@@ -302,10 +302,9 @@ private struct WindowGridView: View {
                 .help(model.isStalled ? "Nothing arrives from \(name) at the moment. The windows show their last picture."
                     : model.isDirect ? "Video and sound come straight from \(name): \(model.directSummary)" : "Connected to \(name)")
                 if model.microphone.isOn {
-                    Label("Microphone on", systemImage: "mic.fill")
-                        .foregroundStyle(.orange)
+                    Label { Text("Microphone on") } icon: { Image(systemName: "mic.fill").foregroundStyle(.orange) }
                         .fixedSize()
-                        .help("Apps on \(name) can record from \(model.microphone.device ?? "it"). Options turns it off.")
+                        .help("Apps on \(name) can record from \(model.microphone.device ?? "it"). Options and the Driftpanes menu turn it off.")
                 }
                 OptionsMenu(model: model).equatable()
             }

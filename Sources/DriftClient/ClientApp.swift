@@ -109,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         } onStop: { [weak macs] key in
             macs?.stopMirroring(key)
         }
+        macs.onAttention = { [weak self] in self?.showProblem() }
         switcher.start { [weak self] in self?.switcherKey.isOn = $0 }
         // Without a bundle, as with `swift run`, macOS would end the app.
         if Bundle.main.bundleIdentifier != nil {
@@ -208,6 +209,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         UserDefaults.standard.set(NSStringFromSize(window.contentRect(forFrameRect: window.frame).size), forKey: Self.listSizeKey)
     }
 
+    /// Without taking the keyboard from what the user is typing in, here or in another app.
+    private func showProblem() {
+        if window.isMiniaturized { window.deminiaturize(nil) } else { window.orderFront(nil) }
+        if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
+    }
+
     @objc private func showWindowList() { window.makeKeyAndOrderFront(nil) }
     @objc private func showConnections() {
         macs.isChoosing = true
@@ -223,6 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     @objc private func switchWindow() { switcher.advance() }
     @objc private func showWholeScreen() { macs.target?.showWholeScreen() }
     @objc private func shareScreen() { macs.target?.shareScreen() }
+    @objc private func turnOffMicrophone() { macs.active.forEach { $0.usesMicrophone = false } }
     @objc private func stopMirroring() { macs.stopMirroringFocused() }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -230,6 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         if item.action == #selector(checkForUpdates) { return updater.isEnabled }
         if item.action == #selector(shareScreen) || item.action == #selector(showOverview) || item.action == #selector(showWholeScreen)
             || item.action == #selector(switchWindow) { return macs.target != nil }
+        if item.action == #selector(turnOffMicrophone) { return macs.active.contains(where: \.usesMicrophone) }
         return item.action != #selector(stopMirroring) || macs.hasFocusedWindow
     }
 
@@ -255,6 +264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         share.keyEquivalentModifierMask = [.command, .shift]
         share.target = self
         app.addItem(windowSetsMenu.makeItem())
+        app.addItem(withTitle: "Turn Off Microphone", action: #selector(turnOffMicrophone), keyEquivalent: "").target = self
         app.addItem(withTitle: "Stop Mirroring This Window", action: #selector(stopMirroring), keyEquivalent: "").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Driftpanes", action: #selector(NSApplication.hide), keyEquivalent: "h")

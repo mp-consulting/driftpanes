@@ -20,7 +20,8 @@ public struct WindowPlace: Codable, Sendable, Equatable {
 
     /// Which window belongs where, in the order of `places`: the same one if it's still there, or else another of its app, the most similar
     /// size first. Places without a window are left out. IDs start over when that Mac restarts, so the app has to be the same, too.
-    public static func matches(_ places: [WindowPlace], in windows: [RemoteWindow]) -> [(place: WindowPlace, window: RemoteWindow)] {
+    /// Minimized windows aren't in the list of a new connection. Unless `replacesMinimized`, no other one takes their place.
+    public static func matches(_ places: [WindowPlace], in windows: [RemoteWindow], replacesMinimized: Bool = true) -> [(place: WindowPlace, window: RemoteWindow)] {
         var found: [Int: RemoteWindow] = [:], free = windows
         func claim(_ window: RemoteWindow, for index: Int) {
             found[index] = window
@@ -30,7 +31,7 @@ public struct WindowPlace: Codable, Sendable, Equatable {
             if let same = free.first(where: { $0.id == place.windowID && $0.app == place.app }) { claim(same, for: index) }
         }
         while true {
-            let pairs = places.enumerated().filter { found[$0.offset] == nil }.flatMap { index, place in
+            let pairs = places.enumerated().filter { found[$0.offset] == nil && (replacesMinimized || !$0.element.isMinimized) }.flatMap { index, place in
                 free.filter { $0.app == place.app && !$0.isScreen }.map { (index: index, window: $0, difference: place.difference(to: $0)) }
             }
             guard let best = pairs.min(by: { $0.difference < $1.difference }) else { break }

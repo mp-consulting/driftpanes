@@ -33,6 +33,9 @@ final class ClientModel {
     @ObservationIgnored private lazy var sound = SoundPlayer()
     /// Tests listen here instead of making noise.
     @ObservationIgnored lazy var playSound: (Sound) -> Void = { [weak self] in self?.sound.play($0) }
+    let microphone = Microphone()
+    /// It's about to be turned on. Only one Mac gets it.
+    @ObservationIgnored var onMicrophone: (() -> Void)?
     /// When the user opened an app there, until its window comes or they go on with another Mac.
     @ObservationIgnored private var openedAt: ContinuousClock.Instant?
 
@@ -61,6 +64,12 @@ final class ClientModel {
         files.onDone = { [weak self] in self?.note(.files, "\($1 ? "Sent" : "Received") \(ActivityEvent.items($0))") }
         self.clipboard.show = { [weak self] in self?.floats.showNote($0) }
         link.onEvent = { [weak self] in self?.handle($0) }
+        microphone.peer = { [weak self] in self?.link.peer }
+        microphone.note = { [weak self] in self?.note(.connection, $0) }
+        microphone.onProblem = { [weak self] in
+            guard let self else { return }
+            errorMessage = $0.explanation(for: name)
+        }
         link.onStall = { [weak self] in self?.stalled($0) }
         floats.send = { [weak self] in
             guard let self, !self.clipboard.holds($0) else { return }
@@ -84,6 +93,7 @@ final class ClientModel {
     private func stalled(_ isStalled: Bool) {
         floats.forEachView { $0.isStalled = isStalled }
         updateStrips()
+        if isStalled { microphone.turnOff() }
         guard isStalled != wasStalled else { return }
         wasStalled = isStalled
         if isStalled { note(.problem, "Stopped answering") } else { note(.connection, "Answers again") }
@@ -418,6 +428,7 @@ final class ClientModel {
         wasStalled = false
         // First, so closing the floating windows below sends nothing.
         link.close()
+        microphone.turnOff()
         clipboard.use(nil)
         files.use(nil)
         if wasOpen {
@@ -642,6 +653,8 @@ final class ClientModel {
             curtainEnd = reason
             note(.screen, reason == .escape ? "Someone there ended the black screen with Esc" : "The screen there couldn't be made black")
             if reason == .escape { floats.forEachView { $0.tellUncovered() } }
+        case .microphoneState(let state):
+            microphone.answered(state)
         case .screenFitted(_, let isFitted):
             guard !isFitted, fitsScreen else { return }
             fitsScreen = false
@@ -694,6 +707,7 @@ final class ClientModel {
     private func updateLock(_ status: AgentStatus) {
         let wasUnlocking = lock?.isInScreenSharing == true
         if (status.isLocked == true) != (lock != nil) { note(.screen, lock == nil ? "Locked" : "Unlocked") }
+        if status.isLocked == true { microphone.turnOff() }
         if status.isLocked != true {
             lock = nil
             // Screen Sharing is in front, and the user wants to go on where they were.

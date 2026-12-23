@@ -215,7 +215,8 @@ final class AgentServer {
                 case .message(.client(let message)): session.handle(message)
                 case .message(.shared(let message)): session.handle(message)
                 case .file(let chunk): session.handle(chunk)
-                case .message(.agent), .message(.link), .video, .sound: break
+                case .sound(let sound): session.handle(sound)
+                case .message(.agent), .message(.link), .video: break
                 }
             case .closed(let reason):
                 if let reason { log.notice("Connection closed: \(reason, privacy: .public)") }

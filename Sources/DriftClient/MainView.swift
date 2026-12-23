@@ -152,8 +152,8 @@ struct AppSidebar: View {
 
     /// Stands for all windows of the Mac.
     private func macRow(_ model: ClientModel) -> some View {
-        row(model.name, of: model, windows: model.isConnected ? model.overview(of: nil) : nil, state: model.lock == nil ? nil : "locked") {
-            ConnectionBadge(color: model.color, symbol: model.lock == nil ? "display" : "lock.fill", size: 22)
+        row(model.name, of: model, windows: model.isConnected ? model.overview(of: nil) : nil, state: model.lock != nil ? "locked" : model.microphone.isOn ? "microphone on" : nil) {
+            ConnectionBadge(color: model.color, symbol: model.lock != nil ? "lock.fill" : model.microphone.isOn ? "mic.fill" : "display", size: 22)
         }
         .fontWeight(.semibold)
         .contextMenu {
@@ -300,6 +300,12 @@ private struct WindowGridView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(model.isStalled ? "Nothing arrives from \(name) at the moment. The windows show their last picture."
                     : model.isDirect ? "Video and sound come straight from \(name): \(model.directSummary)" : "Connected to \(name)")
+                if model.microphone.isOn {
+                    Label("Microphone on", systemImage: "mic.fill")
+                        .foregroundStyle(.orange)
+                        .fixedSize()
+                        .help("Apps on \(name) can record from \(model.microphone.device ?? "it"). Options turns it off.")
+                }
                 OptionsMenu(model: model).equatable()
             }
             .padding()
@@ -480,6 +486,8 @@ struct OptionsMenu: View, Equatable {
             Divider()
             Toggle("Sound", systemImage: "speaker.wave.2", isOn: $model.hearsApps)
                 .help("Hear the apps shown here")
+            Toggle("Microphone", systemImage: "mic", isOn: $model.usesMicrophone)
+                .help("Apps on \(name) can record from the microphone of this Mac, until you disconnect")
             Toggle("Black Screen", systemImage: "eye.slash", isOn: $model.hidesScreen)
                 .help("The screen of \(name) is black while you use it. Esc there ends it.")
             Toggle("Menu Bar", systemImage: "menubar.rectangle", isOn: $model.showsMenuBar)

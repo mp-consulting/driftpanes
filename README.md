@@ -29,6 +29,8 @@ its own window on your desktop, with its menus in your menu bar.
   bar: you drag the window by its own, and it isn't confined to the remote screen.
 - **Sound.** You hear the apps whose windows you have open, and the other Mac stays quiet meanwhile. **Options**
   under the window list turns it off.
+- **Your microphone in apps there,** for calls and voice messages. Turn on **Microphone** in **Options**. It's off for every new connection, only one
+  Mac gets it at a time, and the window list says while it's on. The other Mac needs a virtual audio device for it: see [Microphone](#microphone).
 - **Pick by sight.** The sidebar lists the remote apps with open windows. Pick one to see a live picture of each of its
   windows, or "All Windows" for everything; a slider sets the size. Click windows one by one, or tick an app or "All windows".
 - **Fill the screen.** Double-click an empty part of a remote title bar, and again to go back.
@@ -126,6 +128,17 @@ below the window list switches while you're connected.
 SSH connections run `/usr/bin/ssh`, so your keys, config and known hosts apply. The key must work without typing a
 password, and you need to have connected to the host once in Terminal to accept its host key.
 
+## Microphone
+
+Apps can only record from an audio device, so the other Mac needs a virtual one. Driftpanes doesn't install it, and doesn't change the sound settings there.
+
+1. On the other Mac, install [BlackHole](https://existential.audio/blackhole/), or run `brew install blackhole-2ch`. Loopback, Soundflower and VB-Cable
+   work too, if the device has kept its name. With several, BlackHole 2ch is used.
+2. Choose **Options** → **Microphone** under the window list. The first time, macOS asks whether Driftpanes may use the microphone.
+3. In the app on the other Mac, or in System Settings → Sound → Input there, choose BlackHole as the microphone.
+
+It turns off when you disconnect, when the other Mac locks or stops answering, and when you unplug the microphone. Choose another input on this Mac, and it follows.
+
 ## Security
 
 - The pairing code is a 100-bit secret used as the TLS pre-shared key. **Anyone who has it can see and control the Mac
@@ -139,6 +152,8 @@ password, and you need to have connected to the host once in Terminal to accept 
   connection. Everything else, and video when that fails, stays on the main connection. Over SSH, or for an address on the internet,
   both Macs ask a public STUN server (Cloudflare or Google) for their own address to do this. It sees that address, and nothing else.
 - Codes, keys and the activity log are stored in `~/Library/Application Support/Driftpane/`, in files only your account can read.
+- The microphone is only opened while **Microphone** is on. Its sound is encrypted like everything else and never saved, but any app on the other Mac that may use
+  the microphone there can record it from the virtual device.
 - Input only reaches windows you have floated, and their pop-ups. Floating the whole screen opens up all of it.
   Showing the menu bar opens up the Apple menu, the icons and what opens from them.
 
@@ -162,6 +177,7 @@ password, and you need to have connected to the host once in Terminal to accept 
 - Both Macs need the same version of Driftpanes. With another one they still connect, so that you can update, but some things may not work.
 - Sound needs macOS 14.2 on the other Mac. It is sent as AAC, up to 160 kbit/s. On an uneven network it lags a little more, up to
   1.5 s, instead of breaking up.
+- With the microphone on, use headphones: what the other Mac plays through your speakers would go back into the call. It isn't filtered out.
 - Password prompts may show up blank, because macOS can keep them out of recordings. Answer them on the other Mac, or through
   Screen Sharing under Options. Screen Sharing has to be turned on there, in System Settings → General → Sharing.
 - A double-click only fills the screen when the remote app treats it as one on its title bar. On the title text it may not.

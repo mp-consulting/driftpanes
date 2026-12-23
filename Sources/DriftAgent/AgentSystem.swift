@@ -56,6 +56,8 @@ struct AgentSystem {
     var notificationCenter: () -> pid_t? = { NotificationBanners.pid }
     var banners: (pid_t) async -> [BannerElement] = { await NotificationBanners.read(pid: $0) }
     var appID: (String) -> String? = { NotificationBanners.appID($0) }
+    var audioDevices: () -> [AudioDevice] = { AudioObject.devices() }
+    var makeMicrophonePlayer: (AudioDevice) -> any MicrophonePlaying = { SoundPlayer(microphone: $0.id) }
     var makeControl: () -> any InputControl = { RemoteControl() }
     var makeClipboard: () -> Clipboard = { Clipboard() }
     var makeStream: (_ id: CGWindowID, _ window: SCWindow?, StreamQuality, PeerConnection, _ onStop: @escaping @Sendable (String) -> Void) -> any WindowStreaming = {

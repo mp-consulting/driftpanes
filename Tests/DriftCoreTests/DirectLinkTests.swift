@@ -121,6 +121,26 @@ struct DirectSealTests {
         #expect(formats == 2)
     }
 
+    @Test func theMicrophoneGoesDirectlyToo() async throws {
+        let (agent, client, listener) = try await connect(answers: true)
+        defer { agent.close(); client.close(); listener.cancel() }
+        client.lookForDirectWay(usesInternet: false)
+        try await eventually { agent.isDirect && client.isDirect }
+        let before = client.unsentBytes
+        for number in 1...30 {
+            #expect(client.takesMicrophone)
+            client.send(.sound(Sound(sampleRate: 48_000, packet: Data([UInt8(number)]))))
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(client.unsentBytes <= before + 1000)
+        var sounds: [UInt8] = []
+        for await event in agent.events {
+            if case .packet(.sound(let sound)) = event { sounds.append(sound.packet[0]) }
+            if sounds.count == 30 { break }
+        }
+        #expect(sounds == Array(1...30))
+    }
+
     /// An older agent, or one whose network doesn't allow it.
     @Test func staysOnTheMainConnectionWithoutAnAnswer() async throws {
         let (agent, client, listener) = try await connect(answers: false)

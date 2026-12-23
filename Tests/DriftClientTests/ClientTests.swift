@@ -13,6 +13,7 @@ final class FakeAgent {
     private(set) var received: [ClientMessage] = []
     private(set) var shared: [SharedMessage] = []
     private(set) var chunks: [FileChunk] = []
+    private(set) var sounds: [Sound] = []
     private(set) var peer: PeerConnection?
     private var listener: NWListener?
 
@@ -27,6 +28,7 @@ final class FakeAgent {
                 for await event in peer.events {
                     if case .packet(.message(.client(let message))) = event { self?.received.append(message) }
                     if case .packet(.message(.shared(let message))) = event { self?.shared.append(message) }
+                    if case .packet(.sound(let sound)) = event { self?.sounds.append(sound) }
                     if case .packet(.file(let chunk)) = event {
                         self?.chunks.append(chunk)
                         peer.handled(chunk)

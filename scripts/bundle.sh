@@ -26,8 +26,9 @@ BUILD=(swift build -c release --arch arm64 --arch x86_64 --scratch-path "$CACHE/
 "${BUILD[@]}"
 BIN="$("${BUILD[@]}" --show-bin-path)"
 
-bundle() { # executable, app name, bundle ID, icon, menu bar only, extra resource
-  local app="$DIST/$2.app"
+bundle() { # executable, app name, bundle ID, icon, menu bar only, extra resource, entitlements (for the microphone)
+  local app="$DIST/$2.app" microphone=""
+  if [ -n "${7:-}" ]; then microphone="<key>NSMicrophoneUsageDescription</key><string>For apps on the other Mac, while you turn Microphone on.</string>"; fi
   rm -rf "${app:?}"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   ditto --norsrc --noextattr "$BIN/$1" "$app/Contents/MacOS/$1"
@@ -52,9 +53,11 @@ bundle() { # executable, app name, bundle ID, icon, menu bar only, extra resourc
   <key>NSDocumentsFolderUsageDescription</key><string>For files you drag between your Macs.</string>
   <key>NSDownloadsFolderUsageDescription</key><string>For files you drag between your Macs.</string>
   <key>NSBonjourServices</key><array><string>_driftpane._tcp</string></array>
+  $microphone
 </dict></plist>
 PLIST
-  codesign --force --options runtime "$TIMESTAMP" --sign "${SIGN_IDENTITY:--}" "$app"
+  # The hardened runtime keeps the microphone away without its entitlement.
+  codesign --force --options runtime "$TIMESTAMP" ${7:+--entitlements "$7"} --sign "${SIGN_IDENTITY:--}" "$app"
   codesign --verify --strict "$app"
   if [ -n "${NOTARY_PROFILE:-}" ]; then
     ditto -c -k --keepParent "$app" "$DIST/$2.zip"
@@ -68,4 +71,4 @@ PLIST
 
 bundle DriftAgent "Driftpanes Agent" com.mpconsulting.DriftpaneAgent agent true
 # The client can install the agent on other Macs.
-bundle DriftClient "Driftpanes" com.mpconsulting.Driftpane client false "$DIST/Driftpanes Agent.zip"
+bundle DriftClient "Driftpanes" com.mpconsulting.Driftpane client false "$DIST/Driftpanes Agent.zip" Resources/client.entitlements

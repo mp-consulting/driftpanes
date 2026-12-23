@@ -117,6 +117,29 @@ enum AudioObject {
         return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr ? value : fallback
     }
 
+    static func devices() -> [AudioDevice] {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var address = address(kAudioHardwarePropertyDevices), size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return [] }
+        var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &devices) == noErr else { return [] }
+        return devices.prefix(Int(size) / MemoryLayout<AudioObjectID>.size).map { device in
+            AudioDevice(id: device, name: name(of: device), isVirtual: value(device, kAudioDevicePropertyTransportType, UInt32(0)) == kAudioDeviceTransportTypeVirtual,
+                        hasInput: hasStreams(device, kAudioObjectPropertyScopeInput), hasOutput: hasStreams(device, kAudioObjectPropertyScopeOutput))
+        }
+    }
+
+    private static func name(of object: AudioObjectID) -> String {
+        var address = address(kAudioObjectPropertyName), name: Unmanaged<CFString>?, size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &name) == noErr else { return "" }
+        return name?.takeRetainedValue() as String? ?? ""
+    }
+
+    private static func hasStreams(_ device: AudioObjectID, _ scope: AudioObjectPropertyScope) -> Bool {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: scope, mElement: kAudioObjectPropertyElementMain), size: UInt32 = 0
+        return AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr && size > 0
+    }
+
     /// The processes that play sound for these apps. Browsers and many others leave that to a helper.
     @available(macOS 14.2, *)
     static func processes(of apps: Set<pid_t>) -> Set<AudioObjectID> {
@@ -127,7 +150,8 @@ enum AudioObject {
         guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &objects) == noErr else { return [] }
         return Set(objects.prefix(Int(size) / MemoryLayout<AudioObjectID>.size).filter { object in
             let pid = value(object, kAudioProcessPropertyPID, pid_t(-1))
-            return pid > 0 && (apps.contains(pid) || responsible(pid).map(apps.contains) == true)
+            // Never this app itself: it plays the client's microphone, which would go back there.
+            return pid > 0 && pid != getpid() && (apps.contains(pid) || responsible(pid).map(apps.contains) == true)
         })
     }
 

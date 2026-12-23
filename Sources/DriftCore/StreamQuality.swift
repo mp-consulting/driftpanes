@@ -21,4 +21,6 @@ public enum Backlog {
     public static let background = 64 * 1024
     /// Video alone stays well below this. With more under way the connection hangs, and sound would only arrive much too late.
     public static let sound = 1024 * 1024
+    /// The client sends no video, only files, and what is said shouldn't arrive long after.
+    public static let microphone = 128 * 1024
 }

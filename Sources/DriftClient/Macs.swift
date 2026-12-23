@@ -86,6 +86,9 @@ final class Macs {
             self?.sessions.forEach { if $0 !== model { $0.loseFocus() } }
             if let mac = model?.id, let window = model?.focusedID { self?.recentWindows.used(.window(WindowID(mac: mac, window: window))) }
         }
+        model.onMicrophone = { [weak self, weak model] in
+            self?.sessions.forEach { if $0 !== model { $0.usesMicrophone = false } }
+        }
         updateVisible()
     }
 

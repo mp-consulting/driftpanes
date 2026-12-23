@@ -23,6 +23,7 @@ final class Session {
     private let pictures: WindowPictures
     private let launcher: AppLauncher
     private let sound: FloatedSound
+    private let microphone: ClientMicrophone
     private let files: AgentFiles
     private let notifications: NotificationWatcher
     private let lane = InputLane()
@@ -56,6 +57,7 @@ final class Session {
         pictures = WindowPictures(peer: peer, windows: windows)
         launcher = AppLauncher(peer: peer, system: system, windows: windows, note: note)
         sound = FloatedSound(peer: peer, windows: windows)
+        microphone = ClientMicrophone(peer: peer, system: system, note: note)
         files = AgentFiles(peer: peer, control: control, system: system, note: note)
         notifications = NotificationWatcher(peer: peer, system: system)
         loop = Task { [weak self] in
@@ -69,6 +71,7 @@ final class Session {
                 files.lookForDrag()
                 if !windows.isEmpty || menuBar.isOpen { await lookAtScreen() }
                 sound.follow()
+                microphone.follow()
                 followMediaWay()
                 // Menus have to appear quickly, but only matter while something is floating.
                 try? await Task.sleep(for: .milliseconds(windows.isEmpty ? 250 : 40))
@@ -85,6 +88,7 @@ final class Session {
         windows.end()
         sound.end()
         notifications.end()
+        microphone.turnOff()
         control.releaseAll()
         // Again after whatever is still being replayed.
         lane.end { [control] in control.releaseAll() }
@@ -104,6 +108,8 @@ final class Session {
     // MARK: Requests from the client
 
     func handle(_ chunk: FileChunk) { files.receive(chunk) }
+
+    func handle(_ sound: Sound) { microphone.play(sound) }
 
     func handle(_ message: SharedMessage) {
         switch message {
@@ -134,6 +140,7 @@ final class Session {
         case .requestKeyframe(let id): windows.requestKeyframe(id)
         case .streamSound(let isOn): sound.isOn = isOn
         case .watchNotifications(let isOn): notifications.watch(isOn)
+        case .microphone(let isOn): if isOn { microphone.turnOn() } else { microphone.turnOff() }
         case .requestApps: launcher.sendApps()
         case .openApp(let id): launcher.open(id)
         case .requestFile(let dragID, let index, let transferID): files.send(dragID: dragID, index: index, transferID: transferID)
@@ -368,6 +375,8 @@ final class Session {
     private func refreshOnce() async {
         let state = system.state()
         isLocked = state.isLocked
+        // The client turns it off too, once it hears.
+        if isLocked { microphone.turnOff() }
         var status = AgentStatus(name: name, canCapture: state.canCapture, canControl: state.canControl, isLocked: isLocked,
                                  lockedSince: state.lockedSince, user: state.user, appVersion: AgentServer.appVersion)
         status.wakeAddresses = system.wakeAddresses()

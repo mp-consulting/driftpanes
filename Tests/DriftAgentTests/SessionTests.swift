@@ -90,6 +90,8 @@ final class FakeMac {
     var screenSize = CGSize(width: 1000, height: 800)
     var canFit = true
     var hasSecondScreen = false
+    var audioDevices: [AudioDevice] = []
+    let microphone = FakeMicrophonePlayer()
     var fits: [CGSize?] = []
     var library = AppLibrary()
     /// By bundle identifier.
@@ -155,6 +157,11 @@ final class FakeMac {
             return banners
         }
         system.appID = { "id.\($0)" }
+        system.audioDevices = { [self] in audioDevices }
+        system.makeMicrophonePlayer = { [microphone] in
+            microphone.device = $0.name
+            return microphone
+        }
         system.makeControl = { [control] in control }
         system.makeClipboard = { [pasteboard] in Clipboard(pasteboard: pasteboard) }
         system.makeStream = { [self] id, _, _, _, _ in

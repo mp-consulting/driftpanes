@@ -143,6 +143,10 @@ public final class PeerConnection: Sendable {
     }
 
     public var takesSound: Bool { isDirect || unsentBytes < Backlog.sound }
+    public var takesMicrophone: Bool {
+        if let link = media.withLock({ $0.link }), link.isUsable { return link.delay < 0.3 }
+        return unsentBytes < Backlog.microphone
+    }
 
     /// What belongs together: a frame, with the format it needs before it.
     public func sendMedia(_ packets: [Packet]) {

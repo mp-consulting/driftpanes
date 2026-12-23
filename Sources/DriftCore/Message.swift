@@ -147,6 +147,15 @@ public enum UnlockProblem: String, Codable, Sendable {
     /// The Mac shows that user's session now. This one stays locked.
     case otherSession
 }
+/// What becomes of the client's microphone.
+public enum MicrophoneState: Codable, Sendable, Equatable {
+    case playing(device: String)
+    /// Apps can only record from a device, and there is none to play into.
+    case noDevice
+    /// It was on until now.
+    case deviceGone
+    case failed
+}
 public enum CurtainEnd: String, Codable, Sendable { case escape, notAllowed }
 
 /// Why a click did nothing.
@@ -250,6 +259,8 @@ public enum AgentMessage: Codable, Sendable, Equatable {
     case copiedPrivately
     /// Answers `fitScreen`. False if that display has no size like it.
     case screenFitted(windowID: UInt32, isFitted: Bool)
+    /// Answers `microphone(true)`, and says when it ends by itself.
+    case microphoneState(MicrophoneState)
     /// Answers `dropFiles`, `dropDraggedFiles` and `copyFiles`.
     case filesDropped(transferID: UInt32, problem: String?)
     /// A banner popped up there, while the client watches for them. It's content: never log it.
@@ -288,6 +299,8 @@ public enum ClientMessage: Codable, Sendable, Equatable {
     /// Whether to send what the floating windows' apps play. Off until asked for. Clients up to version 5 ask with another
     /// message, and couldn't read this sound.
     case streamSound(Bool)
+    /// Whether sound from the client is for apps to record. Off until asked for, and the sound is ignored then.
+    case microphone(Bool)
     /// Answered with `windowOpened` once the app has a window.
     case openApp(id: String)
     /// Quits the app the window belongs to, the polite way: it may ask to save first.

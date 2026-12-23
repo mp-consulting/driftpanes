@@ -200,17 +200,53 @@ struct AppSidebar: View {
     }
 }
 
-private struct WindowGridView: View {
+struct WindowGridView: View {
     @Bindable var model: ClientModel
     let updater: Updater
     let name: String
     @AppStorage("pictureWidth") private var pictureWidth = 176.0
+    @AppStorage(Self.groupsKey) private var groupsByApp = true
+    @AppStorage("windowListMode") private var mode = Mode.grid
+
+    static let groupsKey = "groupsWindowsByApp"
+
+    enum Mode: String, CaseIterable {
+        case grid, list, masonry
+
+        var name: String {
+            switch self {
+            case .grid: "Grid"
+            case .list: "List"
+            case .masonry: "Masonry"
+            }
+        }
+
+        /// A segmented control takes the name for VoiceOver only from the image itself.
+        var image: Image {
+            let symbol = switch self {
+            case .grid: "square.grid.2x2"
+            case .list: "list.bullet"
+            case .masonry: "rectangle.3.group"
+            }
+            return NSImage(systemSymbolName: symbol, accessibilityDescription: name).map(Image.init(nsImage:)) ?? Image(systemName: symbol)
+        }
+    }
 
     /// The widest still fits the narrowest window.
     private static let pictureWidths = 120.0...340.0
 
     private var groups: [ClientModel.WindowGroup] {
         model.groups.filter { model.listedApp == nil || $0.app == model.listedApp }
+    }
+
+    /// The other Mac fits its pictures into the shape of the grid's, so tall ones need more.
+    private var sharpness: Int {
+        switch mode {
+        case .grid: ThumbnailSize.pixels(forPoints: pictureWidth)
+        case .list: ThumbnailSize.pixels(forPoints: WindowCard.rowPicture.width)
+        case .masonry:
+            ThumbnailSize.pixels(forPoints: pictureWidth * max(1, (groups.flatMap(\.windows).map { Masonry.ratio(of: $0.frame.size) }.max() ?? 0) / ThumbnailSize.ratio))
+        }
     }
 
     /// "All windows" leaves out whole screens, which show the same windows again.
@@ -262,20 +298,18 @@ private struct WindowGridView: View {
                 ForEach(warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle") }
                 curtainNotice
                 if let lock = model.lock { LockBanner(lock: lock) { model.unlock() }.id(ObjectIdentifier(lock)) }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: pictureWidth, maximum: pictureWidth), spacing: 16, alignment: .top)],
-                          alignment: .leading, spacing: 12) {
+                if groupsByApp || model.listedApp != nil {
                     ForEach(groups) { group in
-                        Section {
-                            ForEach(group.windows) { window in
-                                WindowCard(window: window, picture: model.thumbnails[window.id],
-                                           isFloating: model.floating.contains(window.id), isLocked: model.lock != nil && !window.isScreen, width: pictureWidth) { model.toggle(window) }
-                            }
-                        } header: {
+                        VStack(alignment: .leading, spacing: 12) {
                             if model.listedApp == nil { groupHeader(group) } else { appHeader(group) }
+                            cards(group.windows)
                         }
                     }
+                } else {
+                    cards(groups.flatMap(\.windows), showsApp: true)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
         }
         // Another app starts at its top.
@@ -311,7 +345,28 @@ private struct WindowGridView: View {
             .padding()
             .background(.bar)
         }
-        .onChange(of: pictureWidth, initial: true) { model.thumbnailWidth = ThumbnailSize.pixels(forPoints: pictureWidth) }
+        .onChange(of: sharpness, initial: true) { model.thumbnailWidth = sharpness }
+    }
+
+    @ViewBuilder private func cards(_ windows: [RemoteWindow], showsApp: Bool = false) -> some View {
+        switch mode {
+        case .grid:
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: pictureWidth, maximum: pictureWidth), spacing: 16, alignment: .top)],
+                      alignment: .leading, spacing: 12) {
+                ForEach(windows) { card($0, showsApp: showsApp) }
+            }
+        case .list:
+            LazyVStack(spacing: 2) { ForEach(windows) { card($0, showsApp: showsApp) } }
+        case .masonry:
+            MasonryLayout(width: pictureWidth, spacing: 16) { ForEach(windows) { card($0, showsApp: showsApp) } }
+        }
+    }
+
+    /// Without headings the icon tells whose window it is.
+    private func card(_ window: RemoteWindow, showsApp: Bool) -> some View {
+        let icon = !showsApp ? nil : window.isScreen ? Image(systemName: "display") : model.icons[window.app].map(Image.init(nsImage:))
+        return WindowCard(window: window, picture: model.thumbnails[window.id], mode: mode, showsApp: showsApp, icon: icon,
+                          isFloating: model.floating.contains(window.id), isLocked: model.lock != nil && !window.isScreen, width: pictureWidth) { model.toggle(window) }
     }
 
     /// The checkbox is for all of the app's windows at once.
@@ -364,28 +419,55 @@ private struct WindowGridView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
-            if !ordinary.isEmpty {
-                Toggle("All windows", sources: ordinary.map(floats), isOn: \.self)
-                Text("\(ordinary.count { model.floating.contains($0.id) }) of \(ordinary.count)").foregroundStyle(.secondary).monospacedDigit()
-            }
-            Spacer(minLength: 12)
-            Slider(value: $pictureWidth, in: Self.pictureWidths) {
-                Text("Picture size")
-            } minimumValueLabel: {
-                Image(systemName: "photo").imageScale(.small)
-            } maximumValueLabel: {
-                Image(systemName: "photo").imageScale(.large)
-            }
-            .labelsHidden()
-            .foregroundStyle(.secondary)
-            .controlSize(.small)
-            .frame(width: 140)
-            .help("Picture size")
+        // In a small window the pictures keep their size.
+        ViewThatFits(in: .horizontal) {
+            controls(withSlider: mode != .list)
+            controls(withSlider: false)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(.bar)
+    }
+
+    private func controls(withSlider: Bool) -> some View {
+        HStack(spacing: 8) {
+            if !ordinary.isEmpty {
+                Toggle("All windows", sources: ordinary.map(floats), isOn: \.self).lineLimit(1)
+                Text("\(ordinary.count { model.floating.contains($0.id) }) of \(ordinary.count)").foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+            }
+            Spacer(minLength: 12)
+            if model.listedApp == nil {
+                Toggle(isOn: $groupsByApp) { Label("Group by app", systemImage: "rectangle.grid.1x2") }
+                    .toggleStyle(.button)
+                    .labelStyle(.iconOnly)
+                    .controlSize(.small)
+                    .help(groupsByApp ? "Show all windows together, without app headings" : "Group windows by app")
+            }
+            Picker("View", selection: $mode) {
+                ForEach(Mode.allCases, id: \.self) { mode in
+                    mode.image.tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
+            .help("Grid, list, or masonry, where every picture has the shape of its window")
+            if withSlider {
+                Slider(value: $pictureWidth, in: Self.pictureWidths) {
+                    Text("Picture size")
+                } minimumValueLabel: {
+                    Image(systemName: "photo").imageScale(.small)
+                } maximumValueLabel: {
+                    Image(systemName: "photo").imageScale(.large)
+                }
+                .labelsHidden()
+                .foregroundStyle(.secondary)
+                .controlSize(.small)
+                .frame(width: 120)
+                .help("Picture size")
+            }
+        }
     }
 }
 
@@ -412,60 +494,124 @@ private struct LockBanner: View {
     }
 }
 
+private struct MasonryLayout: Layout {
+    let width: CGFloat
+    let spacing: CGFloat
+
+    private func places(_ subviews: Subviews, in available: CGFloat?) -> (origins: [CGPoint], size: CGSize) {
+        Masonry.places(heights: subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height },
+                       width: width, in: available ?? .infinity, spacing: spacing)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { places(subviews, in: proposal.width).size }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, origin) in zip(subviews, places(subviews, in: proposal.width).origins) {
+            view.place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y), proposal: ProposedViewSize(width: width, height: nil))
+        }
+    }
+}
+
 private struct WindowCard: View {
+    static let rowPicture = CGSize(width: 64, height: 40)
+
     let window: RemoteWindow
     let picture: NSImage?
+    let mode: WindowGridView.Mode
+    let showsApp: Bool
+    let icon: Image?
     let isFloating: Bool
     let isLocked: Bool
     let width: CGFloat
     let toggle: () -> Void
+    @State private var isHovered = false
 
     private var title: String { window.title.isEmpty ? "Untitled" : window.title }
 
     var body: some View {
         Button(action: toggle) {
-            VStack(spacing: 8) {
-                thumbnail
-                    // One size for all, so titles line up and nothing moves when pictures arrive.
-                    .frame(width: width, height: width * ThumbnailSize.ratio)
-                Text(title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            Group {
+                if mode == .list { row } else { card }
             }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .help(title)
+        .onHover { isHovered = $0 }
+        .help(!showsApp || window.isScreen ? title : "\(title), \(window.app)")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(title), \(window.app)\(isLocked ? ", locked" : "")")
         .accessibilityAddTraits(isFloating ? [.isButton, .isToggle, .isSelected] : [.isButton, .isToggle])
         .accessibilityAction(.default, toggle)
     }
 
+    private var card: some View {
+        VStack(spacing: 8) {
+            thumbnail
+                // In the grid one size for all, so titles line up. Nothing moves when pictures arrive.
+                .frame(width: width, height: width * (mode == .masonry ? Masonry.ratio(of: window.frame.size) : ThumbnailSize.ratio))
+            HStack(spacing: 6) {
+                icon?.resizable().scaledToFit().frame(width: 16, height: 16)
+                Text(title).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var row: some View {
+        HStack(spacing: 12) {
+            picturePart
+                .clipShape(.rect(cornerRadius: 4))
+                .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.15)) }
+                .frame(width: Self.rowPicture.width, height: Self.rowPicture.height)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).lineLimit(1)
+                if showsApp {
+                    HStack(spacing: 4) {
+                        icon?.resizable().scaledToFit().frame(width: 14, height: 14)
+                        Text(window.app).font(.callout).lineLimit(1)
+                    }
+                    .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            if isLocked { Image(systemName: "lock.fill").foregroundStyle(.secondary) }
+            Image(systemName: isFloating ? "checkmark.circle.fill" : "circle")
+                .font(.title3)
+                .foregroundStyle(isFloating ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(.primary.opacity(isHovered ? 0.06 : 0), in: .rect(cornerRadius: 7))
+    }
+
+    @ViewBuilder private var picturePart: some View {
+        if let picture {
+            Image(nsImage: picture).resizable().scaledToFit()
+        } else {
+            Rectangle().fill(.quaternary)
+                // A minimized window has no picture to wait for.
+                .overlay { if window.isOnScreen { ProgressView().controlSize(.small) } }
+        }
+    }
+
     private var thumbnail: some View {
-        Group {
-            if let picture {
-                Image(nsImage: picture).resizable().scaledToFit()
-            } else {
-                Rectangle().fill(.quaternary)
-                    // A minimized window has no picture to wait for.
-                    .overlay { if window.isOnScreen { ProgressView().controlSize(.small) } }
+        picturePart
+            .clipShape(.rect(cornerRadius: 6))
+            .overlay(alignment: .bottomLeading) { if isLocked { LockBadge() } }
+            .overlay {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(isFloating ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary.opacity(0.15)), lineWidth: isFloating ? 3 : 1)
             }
-        }
-        .clipShape(.rect(cornerRadius: 6))
-        .overlay(alignment: .bottomLeading) { if isLocked { LockBadge() } }
-        .overlay {
-            RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(isFloating ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary.opacity(0.15)), lineWidth: isFloating ? 3 : 1)
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if isFloating {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.title2)
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, .tint)
-                    .padding(8)
+            .overlay(alignment: .bottomTrailing) {
+                if isFloating {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title2)
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, .tint)
+                        .padding(8)
+                }
             }
-        }
-        .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
+            .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
     }
 }
 

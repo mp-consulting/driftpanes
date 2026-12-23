@@ -8,6 +8,7 @@ For steps, see the [how-to guides](how-to.md). For the reasons, see [About Drift
 - [Ways to connect](#ways-to-connect)
 - [Connection settings](#connection-settings)
 - [App settings](#app-settings)
+- [Window list](#window-list)
 - [Shortcuts](#shortcuts)
 - [Files and clipboard](#files-and-clipboard)
 - [Reconnecting](#reconnecting)
@@ -54,8 +55,20 @@ Those marked * are also under **Options** below the window list while you're con
 
 | App | Settings |
 |---|---|
-| Driftpanes | Open at login, reconnect to the last Macs at launch, the shared MP menu bar icon, daily update check |
+| Driftpanes | Open at login, reconnect to the last Macs at launch, group windows by app in the window list, the shared MP menu bar icon, daily update check |
 | Driftpanes Agent | Open at login, the shared MP menu bar icon, pairing code, port, paired Macs, permissions |
+
+## Window list
+
+The buttons above the windows change how they are shown. Driftpanes remembers it.
+
+| Button | What it does |
+|---|---|
+| Group by app | With a heading for each app, or all windows together with their app's icon |
+| Grid | Pictures of one size |
+| List | One window per row |
+| Masonry | Every picture has the shape of its window. Read it column by column: windows of one app stay together |
+| Slider | The size of the pictures, in the grid and in masonry. Hidden while the window is too narrow for it |
 
 ## Shortcuts
 

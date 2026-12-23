@@ -10,7 +10,7 @@ protocol InputControl: AnyObject {
     var pressProblem: ClickProblem? { get }
     var pressPoint: CGPoint { get }
     func handle(_ input: MouseInput, in window: WindowTarget) async -> Bool
-    func handle(_ input: ScrollInput, in window: WindowTarget)
+    func handle(_ input: ScrollInput, in window: WindowTarget) async
     func handle(_ input: KeyInput, in window: WindowTarget) async
     func handOverDrag(of window: WindowTarget) -> Bool
     func focus(_ window: WindowTarget) async
@@ -62,6 +62,8 @@ final class RemoteControl: InputControl {
     private var lastPoint = CGPoint.zero
     /// Why the last press wasn't passed on.
     private(set) var pressProblem: ClickProblem?
+    /// The last window that didn't come to the top, and when.
+    private var raiseFailure: (id: CGWindowID, time: ContinuousClock.Instant)?
     /// Where the left button went down.
     private(set) var pressPoint = CGPoint.zero
 
@@ -77,15 +79,14 @@ final class RemoteControl: InputControl {
                 pressProblem = .windowGone
                 return false
             }
-            var mapper = mapper
-            let point = mapper.location(for: input, frame: frame)
-            if !window.isPopup, !Self.isOnTop(window, at: point, frame: frame) {
-                await WindowServer.raise(window)
-                guard let frame = WindowInfo.frame(of: window.id),
-                      Self.isReachable(window, at: mapper.location(for: input, frame: frame)) else {
-                    pressProblem = .covered
-                    return false
-                }
+            let mapper = mapper
+            func point(in frame: CGRect) -> CGPoint {
+                var copy = mapper
+                return copy.location(for: input, frame: frame)
+            }
+            if !window.isPopup, !Self.isOnTop(window, at: point(in: frame), frame: frame), await !bringToTop(window, at: point) {
+                pressProblem = .covered
+                return false
             }
         } else if input.phase != .move, input.phase != .down, !heldButtons.contains(input.button) {
             // Belongs to a press that was never replayed.
@@ -126,9 +127,15 @@ final class RemoteControl: InputControl {
         return true
     }
 
-    func handle(_ input: ScrollInput, in window: WindowTarget) {
-        guard let frame = window.frame,
-              Self.isReachable(window, at: PointerMapper.point(input.position, in: frame)),
+    func handle(_ input: ScrollInput, in window: WindowTarget) async {
+        guard let covered = window.frame else { return }
+        if !Self.isReachable(window, at: PointerMapper.point(input.position, in: covered)) {
+            // Scrolling sends dozens of these. When it didn't work, the rest mustn't wait for it, too.
+            guard raiseFailure.map({ $0.id != window.id || $0.time.duration(to: .now) > .seconds(2) }) ?? true else { return }
+            guard await bringToTop(window, at: { PointerMapper.point(input.position, in: $0) }) else { return }
+        }
+        // It may have moved on its way.
+        guard let frame = window.frame, Self.isReachable(window, at: PointerMapper.point(input.position, in: frame)),
               let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
                                   wheel1: Int32(input.deltaY.rounded().clamped(to: -10_000...10_000)),
                                   wheel2: Int32(input.deltaX.rounded().clamped(to: -10_000...10_000)), wheel3: 0) else { return }
@@ -146,6 +153,8 @@ final class RemoteControl: InputControl {
             return postKey(key, isDown: false, modifiers: input.modifiers)
         }
         await focus(window)
+        // That takes a moment, and nothing may end up in the password field if the Mac was locked meanwhile.
+        guard window.screen != nil || !Permissions.isLocked else { return }
         let flags = CGEventFlags(rawValue: input.modifiers)
         let isShortcut = !flags.isDisjoint(with: [.maskCommand, .maskControl])
         var key = input.keyCode
@@ -269,9 +278,44 @@ final class RemoteControl: InputControl {
             if !isOnScreen { await WindowServer.restore(window) }
             await WindowServer.raise(window)
         }
+        let isNew = focusedID != window.id
         focusedID = window.id
         // Give the window server time to reorder, or the first click lands on the window that was on top.
         try? await Task.sleep(for: .milliseconds(60))
+        // Keys go to the app in front, and a busy one takes a while to get there. Once per window: some never do.
+        for _ in 0..<20 where isNew && NSWorkspace.shared.frontmostApplication?.processIdentifier != window.pid {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    /// Puts the window on top of all others and waits until it's there: an app that has just started or is busy takes a second.
+    /// False if something else still covers it at `point`, which gets the window's frame.
+    private func bringToTop(_ window: WindowTarget, at point: (CGRect) -> CGPoint) async -> Bool {
+        let start = ContinuousClock.now
+        await WindowServer.raise(window)
+        var hasAskedAgain = false
+        while true {
+            guard let frame = WindowInfo.frame(of: window.id) else { return false }
+            let place = point(frame)
+            switch RaiseRules.next(isOnTop: Self.isOnTop(window, at: place, frame: frame), isReachable: Self.isReachable(window, at: place),
+                                   waited: start.duration(to: .now), hasAskedAgain: hasAskedAgain) {
+            case .done:
+                raiseFailure = nil
+                // The Mac may have been locked meanwhile, and the lock screen lies above everything.
+                return !Permissions.isLocked
+            case .giveUp:
+                raiseFailure = (window.id, .now)
+                log.notice("A window didn't come to the top")
+                return false
+            case .askAgain:
+                hasAskedAgain = true
+                // Its app may already be active, with another app's window still above it.
+                if let element = element(for: window) { AXUIElementPerformAction(element, kAXRaiseAction as CFString) }
+                await WindowServer.raise(window)
+            case .wait: break
+            }
+            try? await Task.sleep(for: .milliseconds(40))
+        }
     }
 
     /// Follows a resize that is still going on. `resize` ends it.
@@ -306,7 +350,7 @@ final class RemoteControl: InputControl {
         if resize.element == nil, let grip = WindowRules.CornerGrip(frame: frame, screen: Self.screen) {
             let handle = grip.handle, probe = CGPoint(x: handle.x - 8, y: handle.y - 8)
             // Raising takes a third of a second, so only if needed.
-            if !Self.isOnTop(window, at: probe, frame: frame) { await WindowServer.raise(window) }
+            if !Self.isOnTop(window, at: probe, frame: frame) { _ = await bringToTop(window) { _ in probe } }
             if Self.isReachable(window, at: probe) {
                 resize.grip = grip
                 mouse(.move, at: handle)
@@ -434,7 +478,7 @@ final class RemoteControl: InputControl {
     func reach(_ window: WindowTarget, at position: CGPoint) async -> CGPoint? {
         guard !Permissions.isLocked else { return nil }
         await focus(window)
-        if !window.isPopup, window.screen == nil { await WindowServer.raise(window) }
+        if !window.isPopup, window.screen == nil, await !bringToTop(window, at: { PointerMapper.point(position, in: $0) }) { return nil }
         guard let frame = window.frame else { return nil }
         let point = PointerMapper.point(position, in: frame)
         return Self.isReachable(window, at: point) ? point : nil

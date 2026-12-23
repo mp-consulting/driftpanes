@@ -26,7 +26,7 @@ final class FakeControl: InputControl {
         positions.append(input.position.x)
         return false
     }
-    func handle(_ input: ScrollInput, in window: WindowTarget) { log.append("scroll \(window.id)") }
+    func handle(_ input: ScrollInput, in window: WindowTarget) async { log.append("scroll \(window.id)") }
     func handle(_ input: KeyInput, in window: WindowTarget) async { log.append("key \(input.characters ?? "") \(window.id)") }
     func handOverDrag(of window: WindowTarget) -> Bool { false }
     func focus(_ window: WindowTarget) async {

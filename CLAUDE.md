@@ -116,7 +116,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 - In such a session Accessibility shows no windows: each app lists itself as its only window. Menu bars and the Dock still
   work, so `WindowServer` raises windows by activating the app and pressing the title in its Window menu, restores them from
   the Dock, and `RemoteControl.resize` drags the edges. `-inputTestWindow <title>` checks all of it on a scratch document.
-- A click lands on whatever window is on top, so `RemoteControl` checks that first and drops it otherwise (`isReachable`).
+- A click lands on whatever window is on top, so `RemoteControl` puts the window on top first, waits until it really is
+  (`RaiseRules`: a busy app takes a second after macOS calls it active), and drops the click otherwise. Look at `Permissions.isLocked` again after any such wait.
 - Any capture filter that names a window (`desktopIndependentWindow`, `including:`) makes macOS replace the window's red, yellow
   and green buttons with a sharing control, a 66×20 window of the same app. Capturing the display minus all apps, with the
   window as the exception, doesn't, and leaves black around the window (`WindowStream.Aim`).

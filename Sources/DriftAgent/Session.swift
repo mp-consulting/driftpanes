@@ -163,7 +163,7 @@ final class Session {
         case .scroll(let input) where RemoteWindow.isMenuBar(input.windowID) && !CGRect(x: 0, y: 0, width: 1, height: 1).contains(input.position): break
         case .key(let input) where input.isDown && RemoteWindow.isMenuBar(input.windowID) && !menuBar.takesKeys: break
         case .closeMenus: if !isLocked { await menuBar.closeMenus(with: control) }
-        case .scroll(let input): if let window = windows.target(input.windowID) { control.handle(input, in: window) }
+        case .scroll(let input): if let window = windows.target(input.windowID) { await control.handle(input, in: window) }
         case .key(let input):
             guard let window = windows.target(input.windowID) else { return }
             if input.isDown, RemoteWindow.isMenuBar(input.windowID) { menuBar.pressed(input) }

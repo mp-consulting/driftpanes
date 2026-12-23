@@ -66,6 +66,17 @@ final class FloatingWindows {
     /// Behind the others, without the keyboard.
     func openInBackground(_ window: RemoteWindow) { open(window).showInBackground(position: controllers.count - 1) }
 
+    /// The same where it was before. One that is open already goes there.
+    func openInBackground(_ window: RemoteWindow, at place: WindowPlace) { (controllers[window.id] ?? open(window)).showInBackground(at: place) }
+
+    /// Of the open windows, from back to front. Minimized ones come first.
+    var places: [WindowPlace] {
+        guard !controllers.isEmpty else { return [] }
+        let front = Dictionary(NSApplication.shared.orderedWindows.enumerated().map { (ObjectIdentifier($1), $0) }, uniquingKeysWith: min)
+        func depth(_ controller: RemoteWindowController) -> (Int, UInt32) { (front[ObjectIdentifier(controller.window)] ?? .max, controller.id) }
+        return controllers.values.sorted { depth($0) > depth($1) }.compactMap(\.place)
+    }
+
     func closeAll() {
         controllers.values.forEach { $0.close() }
         controllers = [:]

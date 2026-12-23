@@ -202,7 +202,7 @@ final class AgentServer {
                 // Only reached by a client that knows the code or has a key. The newest one wins,
                 // so a client that lost its network can come straight back.
                 wasLetIn = true
-                endSession()
+                endSession(isReplaced: true)
                 beginSession(peer)
             case .packet(let packet):
                 guard let session, session.peer === peer else { return }
@@ -255,11 +255,22 @@ final class AgentServer {
         endSession()
     }
 
-    func endSession() {
+    /// A client that is replaced hears of it and closes by itself. Closing right behind the message can lose it on the way,
+    /// and that client would come back.
+    func endSession(isReplaced: Bool = false) {
         guard let session else { return }
         activity.add(.connection, "Disconnected", mac: visitor.name)
         session.end()
-        session.peer.close()
+        if isReplaced {
+            let old = session.peer
+            old.send(.replaced)
+            Task {
+                try? await Task.sleep(for: .seconds(5))
+                old.close()
+            }
+        } else {
+            session.peer.close()
+        }
         self.session = nil
         isConnected = false
         state = "Waiting for a connection"

@@ -267,6 +267,8 @@ public enum AgentMessage: Codable, Sendable, Equatable {
     case notification(RemoteNotification)
     /// Answers `pair`: the key that connects this client from now on. Kept secret like the pairing code.
     case paired(key: Data)
+    /// Another client has connected and takes over. Sent right before the end, so this one doesn't come back and take it away again.
+    case replaced
 }
 
 /// What only the client sends.

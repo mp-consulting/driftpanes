@@ -27,13 +27,19 @@ final class Macs {
     @ObservationIgnored private var screenSharing: [UUID: ScreenSharing] = [:]
     @ObservationIgnored private let sshExecutable: URL
     @ObservationIgnored private let makeClipboard: () -> Clipboard
+    let windowSets: WindowSets
+    /// `nil` in tests, which then keep nothing.
+    @ObservationIgnored private let defaults: UserDefaults?
 
     /// Every Mac gets a clipboard reader of its own, so what was copied reaches each of them, also from one to another.
-    init(store: ConnectionStore = ConnectionStore(), sshExecutable: URL = URL(filePath: "/usr/bin/ssh"), activity: ActivityLog = ActivityLog(), makeClipboard: @escaping () -> Clipboard = { Clipboard() }) {
+    init(store: ConnectionStore = ConnectionStore(), sshExecutable: URL = URL(filePath: "/usr/bin/ssh"), activity: ActivityLog = ActivityLog(),
+         windowSets: WindowSets = WindowSets(), defaults: UserDefaults? = nil, makeClipboard: @escaping () -> Clipboard = { Clipboard() }) {
         self.store = store
         self.activity = activity
         self.sshExecutable = sshExecutable
         self.makeClipboard = makeClipboard
+        self.windowSets = windowSets
+        self.defaults = defaults
         store.onChange = { [weak self] in
             self?.updateDock()
             self?.sessions.forEach {
@@ -56,7 +62,9 @@ final class Macs {
     func session(for connection: SavedConnection) -> ClientModel? { active.first { $0.id == connection.id } }
 
     /// Goes to the Mac if it's connected already.
-    func connect(to connection: SavedConnection) {
+    func connect(to connection: SavedConnection) { connect(to: connection, keepsTrying: false) }
+
+    private func connect(to connection: SavedConnection, keepsTrying: Bool) {
         if let open = session(for: connection) { return show(open) }
         sessions.removeAll { $0.phase == .disconnected }
         let model = ClientModel(store: store, clipboard: makeClipboard(), sshExecutable: sshExecutable, activity: activity)
@@ -64,7 +72,7 @@ final class Macs {
         screenSharing[connection.id] = sharing
         model.screenSharing = sharing
         add(model)
-        model.connect(to: connection)
+        if keepsTrying { model.reconnect(to: connection) } else { model.connect(to: connection) }
         show(model)
     }
 
@@ -105,7 +113,22 @@ final class Macs {
         isChoosing = false
     }
 
+    static let reconnectsKey = "reconnectsAtLaunch"
+    private static let lastMacsKey = "lastMacs"
+
+    /// To the Macs that were connected when the app quit, unless the user doesn't want that.
+    func reconnectAtLaunch() {
+        guard let defaults, defaults.object(forKey: Self.reconnectsKey) as? Bool ?? true else { return }
+        for id in defaults.stringArray(forKey: Self.lastMacsKey) ?? [] {
+            if let connection = store.connections.first(where: { $0.id.uuidString == id }) { connect(to: connection, keepsTrying: true) }
+        }
+    }
+
+    /// When the app quits.
     func disconnectAll() {
+        // The one in the window list last, so that it's there again.
+        let last = active.filter { $0 !== shown } + [shown].compactMap(\.self)
+        defaults?.set(last.compactMap { $0.id?.uuidString }, forKey: Self.lastMacsKey)
         sessions.forEach { $0.disconnect() }
         screenSharing.values.forEach { $0.stop() }
     }
@@ -135,6 +158,33 @@ final class Macs {
     private func updateEdge() {
         topEdge.isOn = connected.contains { $0.menuBar != nil }
         dockEdge.isOn = connected.contains { $0.dockStrip != nil }
+    }
+
+    // MARK: Window sets
+
+    var hasOpenWindows: Bool { connected.contains { !$0.floating.isEmpty } }
+
+    /// What is open now, on all Macs.
+    func saveWindows(as name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = connected.compactMap { model in model.id.map { WindowSet.Part(mac: $0, places: model.places) } }.filter { !$0.places.isEmpty }
+        guard !name.isEmpty, !parts.isEmpty else { return }
+        change { try windowSets.save(WindowSet(name: name, parts: parts)) }
+    }
+
+    func delete(_ set: WindowSet) { change { try windowSets.delete(set) } }
+
+    private func change(_ change: () throws -> Void) {
+        do { try change() } catch { store.errorMessage = "Couldn't save the window sets: \(error.localizedDescription)" }
+    }
+
+    /// Connects to its Macs if need be. Those that aren't in the connection list any more are left out.
+    func open(_ set: WindowSet) {
+        for part in set.parts {
+            guard let connection = store.connections.first(where: { $0.id == part.mac }) else { continue }
+            if session(for: connection) == nil { connect(to: connection) }
+            session(for: connection)?.open(part.places)
+        }
     }
 
     // MARK: Dock

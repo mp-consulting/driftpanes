@@ -72,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     private lazy var overview = WindowOverview(macs: macs)
     private lazy var switcher = WindowSwitcher(macs: macs)
     private lazy var switcherKey = HotKey(keyCode: kVK_Tab, modifiers: controlKey | optionKey) { [weak self] in self?.switcher.advance() }
+    private lazy var windowSetsMenu = WindowSetsMenu(macs: macs)
     private var launcher: NSPopover?
     private var launcherClosedAt = ContinuousClock.now - .seconds(1)
     private var launcherAnchor: NSWindow?
@@ -92,7 +93,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 
     private lazy var activityWindow = ActivityView.window(for: macs.activity)
 
-    init(macs: Macs = Macs(activity: ActivityLog(file: SecretFile(name: "client-activity")))) { self.macs = macs }
+    init(macs: Macs = Macs(activity: ActivityLog(file: SecretFile(name: "client-activity")),
+                           windowSets: WindowSets(file: SecretFile(name: "window-sets")), defaults: .standard)) { self.macs = macs }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Task.detached(priority: .background) { CopiedFiles.removeOld(in: FileTransfers.defaultCopiesFolder) }
@@ -119,6 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         updater.start()
         showWindowList()
         NSApp.activate()
+        macs.reconnectAtLaunch()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -132,6 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         menu.addItem(withTitle: "Connections…", action: #selector(showConnections), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Show Whole Screen", action: #selector(showWholeScreen), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Open Screen Sharing", action: #selector(shareScreen), keyEquivalent: "").target = self
+        menu.addItem(windowSetsMenu.makeItem())
         return menu
     }
 
@@ -250,6 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         let share = app.addItem(withTitle: "Open Screen Sharing", action: #selector(shareScreen), keyEquivalent: "s")
         share.keyEquivalentModifierMask = [.command, .shift]
         share.target = self
+        app.addItem(windowSetsMenu.makeItem())
         app.addItem(withTitle: "Stop Mirroring This Window", action: #selector(stopMirroring), keyEquivalent: "").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Driftpanes", action: #selector(NSApplication.hide), keyEquivalent: "h")

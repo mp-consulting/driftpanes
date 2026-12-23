@@ -52,6 +52,10 @@ its own window on your desktop, with its menus in your menu bar.
   that off. Esc on that Mac shows them again; you are told, and can make them black again. It isn't a lock: mouse and keyboard there still work.
 - **Windows at the Dock.** The popup at Driftpanes' Dock icon has a second tab with the windows open on the other Mac.
   Pick one to bring it here.
+- **Comes back by itself.** When the connection is lost, Driftpanes tries again for ten minutes and opens the same windows in the same places. It
+  does so too when you connect again later, and at launch for the Macs you were connected to; **Settings…** turns that off. When another Mac takes over, it stays away.
+- **Window sets.** Save the windows you have open, from all connected Macs, under a name: **Window Sets** in the Driftpanes menu or at its Dock icon.
+  Opening a set connects to its Macs, opens apps that have no window, and puts everything back in its place.
 - **Sort and filter.** The app list shows what is in the other Mac's Dock, starting with the apps used most there. Its menu sorts by last
   use or name, and shows only open apps or all of them. A search always goes through all.
 - **Launcher.** Click Driftpanes' Dock icon, or "Open App…". It lists the apps on the other Mac and opens one
@@ -184,7 +188,7 @@ It turns off when you disconnect, when the other Mac locks or stops answering, a
 - When an app won't take the size a window manager asks for, its picture is shrunk to fit.
 - Notifications are read off the screen of the other Mac, since macOS has no other way. So those that a Focus or its settings keep from popping up
   don't come, nor any while it's locked. Their buttons and replies stay there. The ones shown here stay in this Mac's Notification Center.
-- One client at a time. A new one replaces the old one.
+- One client at a time. A new one replaces the old one, which is told and doesn't come back by itself.
 
 ## Development
 

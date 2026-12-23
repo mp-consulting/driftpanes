@@ -170,9 +170,58 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         window.setFrameOrigin(CGPoint(x: window.frame.minX + step, y: window.frame.minY - step))
         // A minimized remote window has no picture. It waits in the Dock, and opening it there restores it.
         if !remote.isOnScreen { return window.miniaturize(nil) }
+        orderInBackground()
+    }
+
+    private func orderInBackground() {
         if let front = NSApp.keyWindow { window.order(.below, relativeTo: front.windowNumber) } else { window.orderFront(nil) }
         window.makeFirstResponder(view)
         showHalo()
+    }
+
+    /// `nil` once its red button was clicked.
+    var place: WindowPlace? {
+        guard closing == nil else { return nil }
+        return WindowPlace(app: remote.app, windowID: id, size: remote.frame.size,
+                           frame: window.styleMask.contains(.fullScreen) ? nil : window.frame, isMinimized: window.isMiniaturized)
+    }
+
+    /// Where it was before, without the keyboard.
+    func showInBackground(at place: WindowPlace) {
+        move(to: place)
+        if place.isMinimized || !remote.isOnScreen {
+            if !window.isMiniaturized { window.miniaturize(nil) }
+        } else if window.isMiniaturized {
+            (window as? FloatingWindow)?.takesKeyboard = false
+            window.deminiaturize(nil)
+        } else if !window.isKeyWindow {
+            orderInBackground()
+        }
+    }
+
+    /// The remote window is only resized if it has another size than back then.
+    private func move(to place: WindowPlace) {
+        guard !window.styleMask.contains(.fullScreen), var frame = place.frame(on: NSScreen.screens.map(\.visibleFrame)) else { return }
+        pendingSize?.cancel()
+        pendingSize = nil
+        let earlier = WindowPlace.scale(of: place.size, shownAs: frame.size), isSameSize = place.isSize(remote.frame.size)
+        // Minimized, it can't be resized.
+        if !remote.isScreen, !remote.isOnScreen, !isSameSize {
+            frame = CGRect(x: frame.minX, y: frame.maxY - window.frame.height, width: window.frame.width, height: window.frame.height)
+        }
+        isMatchingRemote = true
+        window.setFrame(frame, display: true)
+        isMatchingRemote = false
+        guard !remote.isScreen else { return }
+        if isSameSize, let earlier {
+            space = nil
+            fullScale = earlier
+            scaleWhenItFits = earlier < 1 ? 1 : nil
+            scale = earlier
+            matchedSize = remote.frame.size
+        } else if remote.isOnScreen {
+            fill(frame.size, at: earlier ?? 1)
+        }
     }
 
     /// Back in front, from the Dock if need be. The remote window follows once this one is key.

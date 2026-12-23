@@ -48,6 +48,8 @@ struct SavedConnection: Codable, Identifiable, Equatable {
     var haloSize: HaloSize?
     /// Hardware addresses that wake the Mac, never to be logged. `nil` until an agent has told.
     var wakeAddresses: [String]?
+    /// The windows open here when the connection ended, from back to front. The next one brings them back.
+    var places: [WindowPlace]?
 
     /// `nil` if the code can't be one.
     var peerKey: PeerKey? { key.map { PeerKey(client: $0.id, secret: $0.secret) } ?? PairingCode(code)?.key }

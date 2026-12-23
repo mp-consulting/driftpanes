@@ -250,6 +250,25 @@ struct SessionTests {
         #expect(told().last == mac.wakeAddresses)
     }
 
+    /// Otherwise it would come straight back, and the two would take turns.
+    @Test func tellsAClientThatAnotherTookOver() async throws {
+        defer { mac.stop() }
+        try await eventually { (mac.server.listeningPort ?? 0) > 0 }
+        let port = try #require(mac.server.listeningPort.flatMap(NWEndpoint.Port.init(rawValue:)))
+        let old = PeerConnection(NWConnection(host: "127.0.0.1", port: port, using: mac.server.code.key.connecting()))
+        old.start()
+        var messages: [AgentMessage] = []
+        let end = Task { for await event in old.events { if case .packet(.message(.agent(let message))) = event { messages.append(message) } } }
+        try await eventually { !messages.isEmpty }
+        try await mac.connect()
+        try await eventually { messages.last == .replaced }
+        // Closing at once could lose the message, but a client that doesn't leave isn't kept.
+        #expect(!old.isClosed)
+        await end.value
+        #expect(messages.last == .replaced && mac.peer?.isClosed == false)
+        #expect(!mac.received.contains(.replaced))
+    }
+
     @Test func inputOnlyReachesFloatedWindows() async throws {
         defer { mac.stop() }
         try await mac.connect()

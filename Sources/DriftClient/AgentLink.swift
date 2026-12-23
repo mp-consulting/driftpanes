@@ -14,6 +14,10 @@ final class AgentLink {
     private(set) var directSummary = ""
     /// Tests shorten it.
     @ObservationIgnored var stallTime = Duration.seconds(3)
+    /// How many pulses in a row may go unanswered before the connection counts as lost. Not a time: after sleep the other Mac gets a chance to answer.
+    @ObservationIgnored var stallLimit = 20
+    /// It ended because of that, and not from the other side.
+    @ObservationIgnored private(set) var hasGivenUp = false
     /// Only from the connection that is open now. After `closed` it's up to the receiver to call `close`.
     @ObservationIgnored var onEvent: (PeerConnection.Event) -> Void = { _ in }
     @ObservationIgnored var onStall: (Bool) -> Void = { _ in }
@@ -31,6 +35,7 @@ final class AgentLink {
 
     func open(_ route: SavedConnection.Route, key: PeerKey) throws {
         close()
+        hasGivenUp = false
         switch route {
         case .network(let service):
             start(.service(name: service, type: Service.bonjourType, domain: "local.", interface: nil), key: key, isElsewhere: { _ in false })
@@ -104,6 +109,7 @@ final class AgentLink {
     private func watchForStalls(_ peer: PeerConnection) {
         pulse?.cancel()
         pulse = Task { [weak self] in
+            var stalls = 0
             while !Task.isCancelled {
                 peer.ping()
                 try? await Task.sleep(for: .seconds(1))
@@ -116,6 +122,11 @@ final class AgentLink {
                 }
                 if let summary = peer.directSummary, summary != directSummary { directSummary = summary }
                 onStall(isStalled)
+                stalls = isStalled ? stalls + 1 : 0
+                if stalls >= stallLimit {
+                    hasGivenUp = true
+                    return peer.close(reason: "It stopped answering.")
+                }
             }
         }
     }

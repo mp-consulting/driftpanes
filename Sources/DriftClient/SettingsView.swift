@@ -8,11 +8,13 @@ struct SettingsView: View {
     @Bindable var group: MenuBarGroup
     let checkNow: () -> Void
     let showConnections: () -> Void
+    @AppStorage(Macs.reconnectsKey) private var reconnects = true
 
     var body: some View {
         Form {
             Section("General") {
                 LoginToggle(help: "Starts Driftpanes when you log in to this Mac.")
+                Toggle("Reconnect to the last Macs at launch", isOn: $reconnects)
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle("Show in the MP menu bar icon", isOn: $group.isEnabled)
                     Text("Brings up the window list from the icon MP Consulting apps share.").font(.caption).foregroundStyle(.secondary)

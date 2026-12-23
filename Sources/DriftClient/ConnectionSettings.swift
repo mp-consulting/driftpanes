@@ -22,6 +22,11 @@ final class ConnectionSettings {
         return store.save(saved)
     }
 
+    /// Where its windows were, for the next time.
+    func keep(_ places: [WindowPlace]) {
+        if latest?.places != places { change { $0.places = places } }
+    }
+
     /// Returns whether it's safe to use.
     func pair(with secret: Data) -> Bool {
         guard let paired = current, isSaved else { return false }
@@ -42,6 +47,8 @@ final class ConnectionSettings {
     /// The editor may have changed it since.
     private var saved: SavedConnection? { store.connections.first { $0.id == id } }
     var isSaved: Bool { saved != nil }
+    /// For connecting again.
+    var latest: SavedConnection? { saved ?? current }
 
     var id: UUID? { current?.id }
     var name: String { current?.name ?? "" }

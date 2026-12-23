@@ -107,6 +107,10 @@ final class ClientModel {
     var isStalled: Bool { link.isStalled }
     var isDirect: Bool { link.isDirect }
     var directSummary: String { link.directSummary }
+    var stallLimit: Int {
+        get { link.stallLimit }
+        set { link.stallLimit = newValue }
+    }
     var stallTime: Duration {
         get { link.stallTime }
         set { link.stallTime = newValue }
@@ -372,6 +376,7 @@ final class ClientModel {
         settings.use(connection)
         errorMessage = nil
         guard let key = connection.peerKey else {
+            reconnect = nil
             errorMessage = "The pairing code for \(connection.name) isn't valid. Edit the connection and enter it again."
             return
         }
@@ -379,12 +384,22 @@ final class ClientModel {
             try link.open(connection.route, key: key)
             phase = .connecting(connection.name)
         } catch {
+            reconnect = nil
             errorMessage = error.localizedDescription
         }
     }
 
+    /// For a Mac that was connected before: keeps trying for a while, since the network may not be there yet.
+    func reconnect(to connection: SavedConnection) {
+        disconnect()
+        reconnect = Reconnect(unit: reconnectUnit)
+        attempt(connection)
+        if phase != .disconnected { wake() }
+    }
+
     func disconnect() {
         if isConnected { note(.connection, "Disconnected") }
+        (reconnect, lossMessage, requestedPlaces) = (nil, nil, nil)
         stopWaking()
         tearDown()
     }
@@ -420,7 +435,25 @@ final class ClientModel {
         isWaking = false
     }
 
+    /// There while a lost connection is being brought back.
+    private var reconnect: Reconnect?
+    var isReconnecting: Bool { reconnect != nil && !isConnected }
+    @ObservationIgnored private var retrying: Task<Void, Never>?
+    /// What to say if that doesn't work.
+    @ObservationIgnored private var lossMessage: String?
+    @ObservationIgnored private var connectedAt = SuspendingClock.now
+    /// Tests shorten it.
+    @ObservationIgnored var reconnectUnit = Duration.seconds(1)
+    /// Older agents don't say that another client took over. Coming back to one of them could take the connection from that client.
+    private var mayReconnect: Bool { (status?.version ?? 0) >= 18 || link.hasGivenUp }
+
     private func tearDown() {
+        // Before the windows close. An attempt that failed has none to remember.
+        if hasPlacedWindows { settings.keep(floats.places) }
+        hasPlacedWindows = false
+        awaited = nil
+        retrying?.cancel()
+        retrying = nil
         agentUpdate?.cancel()
         agentUpdate = nil
         hasAskedForKey = false
@@ -457,6 +490,8 @@ final class ClientModel {
 
     private func start(_ peer: PeerConnection) {
         phase = .connected(name)
+        connectedAt = .now
+        lossMessage = nil
         if case .ssh = settings.current?.route { note(.connection, "Connected through SSH") } else { note(.connection, "Connected") }
         files.use(peer)
         clipboard.use(peer)
@@ -488,13 +523,48 @@ final class ClientModel {
             }
             return
         }
+        if isConnected {
+            // One that ends right away each time isn't asked again and again.
+            let isNew = reconnect == nil || connectedAt.duration(to: .now) > reconnectUnit * 60
+            if !mayReconnect { reconnect = nil } else if isNew { reconnect = Reconnect(unit: reconnectUnit) }
+            lossMessage = "Disconnected from \(name). \(reason ?? "")"
+            if reconnect != nil { note(.problem, "Lost the connection. \(reason ?? "")".trimmingCharacters(in: .whitespaces)) }
+        }
+        // It is awake then, but doesn't know this Mac any more. That error says more than the loss.
+        let wasRefused = link.wasRefused
+        if !wasRefused, let pause = reconnect?.next(), let latest = settings.latest { return retry(latest, after: pause) }
+        let loss = wasRefused ? nil : lossMessage
+        (reconnect, lossMessage) = (nil, nil)
         stopWaking()
         note(.problem, "\(wasConnecting ? "Couldn't connect." : "Lost the connection.") \(reason ?? "")".trimmingCharacters(in: .whitespaces))
         tearDown()
-        errorMessage = if !wasConnecting { "Disconnected from \(name). \(reason ?? "")" }
+        errorMessage = if let loss { loss }
             else if isTunnel { "Couldn't connect to \(name). \(reason ?? "")" }
             else if isPaired { "Couldn't connect to \(name). Check that the agent is running. If this Mac was removed there, edit the connection and enter the new pairing code. (\(reason ?? "connection refused"))" }
             else { "Couldn't connect to \(name). Check that the agent is running, and the pairing code: it changes each time a Mac has paired. (\(reason ?? "connection refused"))" }
+    }
+
+    private func retry(_ connection: SavedConnection, after pause: Duration) {
+        tearDown()
+        phase = .connecting(connection.name)
+        retrying = Task {
+            try? await Task.sleep(for: pause)
+            guard !Task.isCancelled else { return }
+            retrying = nil
+            // The editor may have changed it meanwhile.
+            wake()
+            attempt(settings.latest ?? connection)
+            if phase == .disconnected { stopWaking() }
+        }
+    }
+
+    /// Coming back would take the connection from the other client, and that one would do the same.
+    private func replaced() {
+        note(.connection, "Another Mac took over")
+        let name = name
+        (reconnect, lossMessage) = (nil, nil)
+        tearDown()
+        errorMessage = "Another Mac has connected to \(name). It can only be connected to one at a time."
     }
 
     // MARK: Pairing
@@ -607,12 +677,15 @@ final class ClientModel {
         case .notification(let notification): show(notification)
         case .paired(let key):
             paired(key)
+        case .replaced:
+            replaced()
         case .windows(let windows):
             self.windows = windows
             // Its last window is gone.
             if let listedApp, !windows.contains(where: { $0.app == listedApp }) { self.listedApp = nil }
             thumbnails = thumbnails.filter { id, _ in windows.contains { $0.id == id } }
             floats.update(windows)
+            placeWindows()
         case .appIcon(let app, let png):
             icons[app] = NSImage(data: png)
             onDockChange?()
@@ -623,11 +696,13 @@ final class ClientModel {
                 self.notifiedApp = nil
                 openNotified(app: notifiedApp.name, bundleID: notifiedApp.bundleID)
             }
+            openAwaited()
         case .launcherIcon(let id, let png):
             appIcons[id] = NSImage(data: png)
             dockStrip?.setIcon(appIcons[id], for: id)
         case .appFailed(let name, let reason):
             dockStrip?.finishedOpening()
+            awaited?.places.removeAll { $0.app == name }
             errorMessage = "\(name) didn't open a window. \(reason)"
             note(.problem, "\(name) didn't open a window")
         case .thumbnail(let id, let jpeg):
@@ -745,6 +820,56 @@ final class ClientModel {
     private func openScreenSharing() async throws {
         guard let current = settings.current else { return }
         try await screenSharing.show(current, found: link.peer?.remoteEndpoint)
+    }
+
+    // MARK: Bringing windows back
+
+    /// Of its open windows, from back to front.
+    var places: [WindowPlace] { floats.places }
+    /// From a window set, until the first list of windows arrives.
+    @ObservationIgnored private var requestedPlaces: [WindowPlace]?
+    /// Windows of apps that are being opened there for a set. `opened` has the apps already asked for.
+    @ObservationIgnored private var awaited: (places: [WindowPlace], opened: Set<String>, until: ContinuousClock.Instant)?
+    /// The first list has come, so what is open here counts from now on.
+    @ObservationIgnored private var hasPlacedWindows = false
+
+    /// Opens windows where they were, and the apps there that have none. Waits for the connection if need be.
+    func open(_ places: [WindowPlace]) {
+        guard hasPlacedWindows else { return requestedPlaces = places }
+        for match in WindowPlace.matches(places, in: windows) { floats.openInBackground(match.window, at: match.place) }
+        let rest = places.filter { place in !windows.contains { $0.app == place.app } }
+        guard !rest.isEmpty else { return }
+        awaited = (rest, [], .now + .seconds(45))
+        // The agent opens apps from the list it sent.
+        if apps.isEmpty { loadApps() } else { openAwaited() }
+    }
+
+    private func openAwaited() {
+        guard var waiting = awaited else { return }
+        for app in Set(waiting.places.map(\.app)).subtracting(waiting.opened) {
+            waiting.opened.insert(app)
+            if let app = apps.first(where: { $0.name == app }) { link.send(.openApp(id: app.id)) }
+        }
+        awaited = waiting
+    }
+
+    /// After every list of windows. The first one of a connection brings back those from before.
+    private func placeWindows() {
+        if !hasPlacedWindows, !windows.isEmpty {
+            hasPlacedWindows = true
+            if let requested = requestedPlaces {
+                requestedPlaces = nil
+                open(requested)
+            } else {
+                for match in WindowPlace.matches(settings.latest?.places ?? [], in: windows) { floats.openInBackground(match.window, at: match.place) }
+            }
+        }
+        guard let waiting = awaited else { return }
+        guard .now < waiting.until, !waiting.places.isEmpty else { return awaited = nil }
+        for match in WindowPlace.matches(waiting.places, in: windows.filter { controllers[$0.id] == nil }) {
+            if let index = awaited?.places.firstIndex(of: match.place) { awaited?.places.remove(at: index) }
+            floats.openInBackground(match.window, at: match.place)
+        }
     }
 
     // MARK: Floating windows

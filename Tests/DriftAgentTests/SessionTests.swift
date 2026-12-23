@@ -510,7 +510,10 @@ struct SessionTests {
         try await eventually { mac.received.contains(.menuBar(icons: nil)) }
         // The button may have been down when that happened.
         mac.peer?.send(.mouse(MouseInput(windowID: icons, phase: .up, button: 0, position: .zero, clickCount: 1, modifiers: 0)))
-        #expect(try await log() == ["release"])
+        // `log` would take this release for its own.
+        try await eventually { mac.control.log == ["release"] }
+        mac.control.log = []
+        #expect(try await log() == [])
         mac.windows.append(bar)
         try await Task.sleep(for: .milliseconds(100))
         mac.state.isLocked = true

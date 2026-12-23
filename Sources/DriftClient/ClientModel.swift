@@ -185,23 +185,26 @@ final class ClientModel {
     var hidesScreen: Bool {
         get { settings.hidesScreen && curtainEnd == nil }
         set {
-            guard newValue != hidesScreen else { return }
-            settings.change { $0.hidesScreen = newValue }
-            curtainEnd = nil
-            link.send(.curtain(newValue))
+            if newValue != hidesScreen { hideScreen(newValue) }
         }
+    }
+    private func hideScreen(_ hides: Bool) {
+        settings.change { $0.hidesScreen = hides }
+        curtainEnd = nil
+        link.send(.curtain(hides))
     }
     /// Why it isn't black although it should be.
     private(set) var curtainEnd: CurtainEnd?
 
     /// The editor is about to save this. What isn't here follows the saved connection by itself, or waits for the next time, like the address.
     func apply(_ edited: SavedConnection) {
-        // Until then the name tells which attempt this is.
-        if isConnected { settings.rename(edited.name) }
+        // Until it's connected, the name tells which attempt this is. With another address it may be another Mac's, and the lock card would ask
+        // for that one's password.
+        if isConnected, edited.route == settings.current?.route { settings.rename(edited.name) }
         quality = edited.quality ?? .standard
-        // Someone there may have ended the black screen. It only comes back if the user changed this.
+        // Someone there may have ended the black screen, so `hidesScreen` can't tell. It only comes back if the user changed this.
         let hides = edited.hidesScreen ?? true
-        if hides != settings.hidesScreen { hidesScreen = hides }
+        if hides != settings.hidesScreen { hideScreen(hides) }
     }
 
     /// Whether its menu bar icons slide out at the top of the screen.
@@ -474,7 +477,7 @@ final class ClientModel {
         retrying = nil
         agentUpdate?.cancel()
         agentUpdate = nil
-        hasAskedForKey = false
+        (hasAskedForKey, awaitsKey) = (false, false)
         let wasOpen = link.peer != nil
         wasStalled = false
         // First, so closing the floating windows below sends nothing.
@@ -598,17 +601,21 @@ final class ClientModel {
     /// Tests against real agents turn it off: it would use up the code of the real app.
     @ObservationIgnored var pairs = true
     @ObservationIgnored private var hasAskedForKey = false
+    /// Until the first answer. The agent has no reason to send another.
+    @ObservationIgnored private var awaitsKey = false
 
     /// Exchanges the pairing code for a key that belongs to this connection only. Only if that can be saved.
     private func pairIfNeeded(_ status: AgentStatus) {
         guard pairs, !hasAskedForKey, (status.version ?? 0) >= 12, settings.isSaved, let current = settings.current, current.key == nil else { return }
-        hasAskedForKey = true
+        (hasAskedForKey, awaitsKey) = (true, true)
         link.send(.pair(id: current.id, name: Host.current().localizedName ?? "Mac", code: current.code))
     }
 
     private func paired(_ key: Data) {
+        guard awaitsKey else { return }
+        awaitsKey = false
         // The agent gives up the code once it hears this, so the key must be safe by then.
-        if hasAskedForKey, let id, settings.pair(with: key) {
+        if let id, settings.pair(with: key) {
             link.send(.usesKey(id: id))
             note(.pairing, "Paired")
         }

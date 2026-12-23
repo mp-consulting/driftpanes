@@ -700,6 +700,10 @@ struct ClientTests {
         try await eventually { agent.received.contains(.usesKey(id: connection.id)) }
         let key = SavedConnection.Key(id: connection.id, secret: secret)
         #expect(model.store.connections.map(\.key) == [key, key, nil])
+        // Another one was never asked for.
+        agent.peer?.send(.paired(key: PeerKey.randomSecret()))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(model.store.connections.map(\.key) == [key, key, nil])
 
         // The editor keeps the key, unless there is another code.
         var draft = ConnectionDraft(model.store.connections[0])
@@ -710,6 +714,18 @@ struct ClientTests {
         draft.code = PairingCode.random().formatted
         model.store.saveEdited(try #require(draft.connection))
         #expect(model.store.connections[0].key == nil)
+    }
+
+    /// The editor may have turned it into a connection to another Mac, which doesn't know the key.
+    @Test func aKeyIsNotSavedWithAnotherCode() {
+        let store = ConnectionStore(file: temporaryFile()), settings = ConnectionSettings(store: store)
+        var connection = SavedConnection(name: "Fake", route: .network(serviceName: "Fake"), code: PairingCode.random().value)
+        store.save(connection)
+        settings.use(connection)
+        connection.code = PairingCode.random().value
+        store.saveEdited(connection)
+        #expect(!settings.pair(with: PeerKey.randomSecret()))
+        #expect(settings.current?.key == nil && store.connections[0].key == nil)
     }
 
     /// Or it would be used once, and lost with the code already changed.
@@ -1246,10 +1262,15 @@ struct ClientTests {
         draft.name = "Renamed"
         draft.quality = .highPerformance
         draft.color = .red
-        draft.port = "5000"
         macs.saveEdited(try #require(draft.connection))
         #expect(model.name == "Renamed" && model.color == .red && model.isConnected)
-        #expect(model.store.connections.map(\.name) == ["Renamed"] && model.store.connections[0].route == .address(host: "127.0.0.1", port: 5000))
+        // Another address may be another Mac: this one keeps its name until the end.
+        macs.editSettings(of: model)
+        draft = try #require(macs.edited)
+        (draft.name, draft.port) = ("Other Mac", "5000")
+        macs.saveEdited(try #require(draft.connection))
+        #expect(model.name == "Renamed" && model.isConnected)
+        #expect(model.store.connections.map(\.name) == ["Other Mac"] && model.store.connections[0].route == .address(host: "127.0.0.1", port: 5000))
         try await eventually { agent.received.dropFirst(before).contains(.quality(.highPerformance)) }
         // Nobody asked for the black screen again.
         #expect(!model.hidesScreen && !agent.received.dropFirst(before).contains(.curtain(true)))
@@ -1262,6 +1283,32 @@ struct ClientTests {
         macs.saveEdited(try #require(draft.connection))
         try await eventually { agent.received.last { if case .curtain = $0 { true } else { false } } == .curtain(false) }
         #expect(!model.hidesScreen && model.store.connections[0].hidesScreen == false)
+    }
+
+    @Test func theEditorTurnsTheBlackScreenOffAndOnAgainAfterEsc() async throws {
+        defer { finish() }
+        let port = try await agent.start()
+        let macs = Macs(store: model.store)
+        macs.add(model)
+        let saved = SavedConnection(name: "Fake", route: .address(host: "127.0.0.1", port: port.rawValue), code: agent.code.value, color: .blue)
+        model.store.save(saved)
+        model.connect(to: saved)
+        try await eventually { agent.peer != nil && model.isConnected && agent.received.contains(.curtain(true)) }
+        agent.peer?.send(.curtainEnded(.escape))
+        try await eventually { model.curtainEnd == .escape }
+        let before = agent.received.count
+
+        for hides in [false, true] {
+            macs.editSettings(of: model)
+            var draft = try #require(macs.edited)
+            draft.hidesScreen = hides
+            // Changed in the whole screen's window while the settings are open.
+            if !hides { model.fitsScreen = true }
+            macs.saveEdited(try #require(draft.connection))
+            #expect(model.hidesScreen == hides && model.curtainEnd == nil)
+            #expect(model.fitsScreen && model.store.connections[0].hidesScreen == hides)
+        }
+        try await eventually { agent.received.dropFirst(before).last { if case .curtain = $0 { true } else { false } } == .curtain(true) }
     }
 
     @Test func anAppThatAClickBroughtUpOpensHere() async throws {

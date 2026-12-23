@@ -30,9 +30,9 @@ final class ConnectionSettings {
         if latest?.places != places { change { $0.places = places } }
     }
 
-    /// Returns whether it's safe to use.
+    /// Returns whether it's safe to use. With another code the connection may belong to another Mac by now, which doesn't know this key.
     func pair(with secret: Data) -> Bool {
-        guard let paired = current, isSaved else { return false }
+        guard let paired = current, let saved, PairingCode(saved.code) == PairingCode(paired.code) else { return false }
         let key = SavedConnection.Key(id: paired.id, secret: secret)
         guard store.saveKey(key, code: paired.code) else { return false }
         current?.key = key

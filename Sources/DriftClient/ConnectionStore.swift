@@ -28,13 +28,15 @@ final class ConnectionStore {
         browse()
     }
 
-    /// From the editor. It was opened a while ago, so the key, the wake addresses and the windows may be newer than what it knows. Another code means pairing again.
+    /// From the editor. It was opened a while ago, so whatever it doesn't show may be newer than what it knows. Another code means pairing again.
     func saveEdited(_ connection: SavedConnection) {
         var connection = connection
         let old = connections.first { $0.id == connection.id }
         connection.key = old?.code == connection.code ? old?.key : nil
-        connection.wakeAddresses = old?.wakeAddresses
-        connection.places = old?.places
+        if let old {
+            (connection.wakeAddresses, connection.places) = (old.wakeAddresses, old.places)
+            (connection.hearsApps, connection.fitsScreen, connection.isCollapsed) = (old.hearsApps, old.fitsScreen, old.isCollapsed)
+        }
         save(connection)
     }
 

@@ -225,7 +225,7 @@ struct ConnectionEditor: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     if draft.kind == .ssh { Text("Uses your SSH keys and ~/.ssh/config. The other Mac needs Remote Login turned on.") }
-                    if isConnected { Text("You're connected. A new address or pairing code is used the next time you connect.") }
+                    if isConnected { Text("You're connected. A new address or pairing code is used the next time you connect, and so is the name that comes with a new address.") }
                 }
                 .foregroundStyle(.secondary)
             }

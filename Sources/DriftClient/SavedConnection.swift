@@ -36,6 +36,8 @@ struct SavedConnection: Codable, Identifiable, Equatable {
     var showsMenuBar: Bool?
     /// The same for its Dock, where this Mac's own is.
     var showsDock: Bool?
+    /// What pops up there shows up here, too. `nil` until the user chooses: then it doesn't.
+    var showsNotifications: Bool?
     /// Its display gets the shape of this Mac's while its whole screen is open here. `nil` until the user chooses: then it doesn't.
     var fitsScreen: Bool?
     /// Its apps are folded away in the window list.

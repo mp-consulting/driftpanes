@@ -252,6 +252,8 @@ public enum AgentMessage: Codable, Sendable, Equatable {
     case screenFitted(windowID: UInt32, isFitted: Bool)
     /// Answers `dropFiles`, `dropDraggedFiles` and `copyFiles`.
     case filesDropped(transferID: UInt32, problem: String?)
+    /// A banner popped up there, while the client watches for them. It's content: never log it.
+    case notification(RemoteNotification)
     /// Answers `pair`: the key that connects this client from now on. Kept secret like the pairing code.
     case paired(key: Data)
 }
@@ -270,6 +272,8 @@ public enum ClientMessage: Codable, Sendable, Equatable {
     case quality(StreamQuality)
     /// Types the password on the lock screen. Neither side keeps or logs it.
     case unlock(user: String, password: String)
+    /// Whether to send the notifications that pop up there. Off until asked for.
+    case watchNotifications(Bool)
     /// Black on the agent's own displays, or not.
     case curtain(Bool)
     /// Gives the display of a floated whole screen about this size, until its stream stops. `nil` for its own.

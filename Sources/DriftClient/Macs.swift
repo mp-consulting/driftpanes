@@ -22,6 +22,7 @@ final class Macs {
     struct WindowID: Hashable { var mac: UUID, window: UInt32 }
     /// Which windows had the keyboard, for the switcher. Kept when a Mac is gone, since it may come back.
     private(set) var recentWindows = Recency<SwitcherRow.ID>()
+    @ObservationIgnored var notifier: (any Notifying)? { didSet { sessions.forEach { $0.notifier = notifier } } }
     /// Outlive their connection, because Screen Sharing may still be using the tunnel.
     @ObservationIgnored private var screenSharing: [UUID: ScreenSharing] = [:]
     @ObservationIgnored private let sshExecutable: URL
@@ -38,6 +39,7 @@ final class Macs {
             self?.sessions.forEach {
                 $0.updateHalos()
                 $0.updateStrips()
+                $0.updateNotifications()
             }
         }
         store.onHaloPreview = { [weak self] in self?.sessions.forEach { $0.updateHalos() } }
@@ -69,6 +71,7 @@ final class Macs {
     func add(_ model: ClientModel) {
         sessions.append(model)
         model.menus = menus
+        model.notifier = notifier
         model.onPhaseChange = { [weak self] in
             self?.updateVisible()
             self?.updateDock()
@@ -147,6 +150,15 @@ final class Macs {
     func quit(_ key: DockIcons.Key) { session(for: key)?.quit(app: key.app) }
     func stopMirroring(_ key: DockIcons.Key) { session(for: key)?.stopMirroring(app: key.app) }
     private func session(for key: DockIcons.Key) -> ClientModel? { connected.first { $0.id == key.mac } }
+
+    // MARK: Notifications
+
+    /// A click on one from that Mac. False if it isn't connected any more.
+    func openNotified(mac: UUID, app: String, bundleID: String?) -> Bool {
+        guard let session = connected.first(where: { $0.id == mac }) else { return false }
+        session.openNotified(app: app, bundleID: bundleID)
+        return true
+    }
 
     // MARK: Menus
 

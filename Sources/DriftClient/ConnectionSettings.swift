@@ -57,6 +57,7 @@ final class ConnectionSettings {
     var hidesScreen: Bool { current.map { $0.hidesScreen ?? true } == true }
     var showsMenuBar: Bool { (saved ?? current)?.showsMenuBar == true }
     var showsDock: Bool { (saved ?? current)?.showsDock == true }
+    var showsNotifications: Bool { (saved ?? current)?.showsNotifications == true }
     var fitsScreen: Bool { (saved ?? current)?.fitsScreen == true }
     var isExpanded: Bool { current?.isCollapsed != true }
 }

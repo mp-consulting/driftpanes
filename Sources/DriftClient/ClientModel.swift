@@ -37,6 +37,7 @@ final class ClientModel {
     @ObservationIgnored private var openedAt: ContinuousClock.Instant?
 
     @ObservationIgnored var menus: MenuMirror?
+    @ObservationIgnored var notifier: (any Notifying)?
     @ObservationIgnored var onPhaseChange: (() -> Void)?
     /// `dockIcons`, their color or the lock changed.
     @ObservationIgnored var onDockChange: (() -> Void)?
@@ -202,6 +203,62 @@ final class ClientModel {
                 controller.isFitted = newValue
                 link.send(.fitScreen(windowID: controller.id, size: newValue ? controller.localScreenSize : nil))
             }
+        }
+    }
+
+    /// Whether what pops up there shows up here, too. Turning it on asks macOS for permission first.
+    var showsNotifications: Bool {
+        get { settings.showsNotifications }
+        set {
+            guard newValue != showsNotifications else { return }
+            guard newValue else { return setNotifications(false) }
+            // The user may have gone on to another connection by the time they answer.
+            Task { [id] in
+                let isAllowed = await notifier?.askPermission() ?? false
+                guard id == self.id else { return }
+                if isAllowed { setNotifications(true) } else { errorMessage = Notifier.deniedHint }
+            }
+        }
+    }
+    @ObservationIgnored private var watchesNotifications = false
+
+    private func setNotifications(_ isOn: Bool) {
+        settings.change { $0.showsNotifications = isOn }
+        updateNotifications()
+    }
+
+    /// The editor can change it, too.
+    func updateNotifications() {
+        let isWanted = isConnected && showsNotifications
+        guard isWanted != watchesNotifications else { return }
+        watchesNotifications = isWanted
+        link.send(.watchNotifications(isWanted))
+    }
+
+    private func show(_ notification: RemoteNotification) {
+        guard showsNotifications, let id else { return }
+        let notification = notification.limited
+        notifier?.post(LocalNotification(mac: id, app: notification.app, bundleID: notification.bundleID, title: notification.title,
+                                         subtitle: notification.origin(mac: name), body: notification.body,
+                                         icon: icons[notification.app] ?? notification.bundleID.flatMap { appIcons[$0] }))
+    }
+
+    /// Clicked before the list of apps was there.
+    @ObservationIgnored private var notifiedApp: (name: String, bundleID: String?)?
+
+    /// A click on a notification: the app's windows come forward, or it's opened there.
+    func openNotified(app name: String, bundleID: String?) {
+        let app = apps.first { $0.id == bundleID } ?? apps.first { $0.name == name }
+        let name = app?.name ?? name
+        if !controllers(of: name).isEmpty {
+            activate(app: name)
+        } else if let app {
+            open(app)
+        } else if let window = windows.first(where: { $0.app == name && !$0.isScreen }) {
+            bringToFront(window)
+        } else if apps.isEmpty, !name.isEmpty {
+            notifiedApp = (name, bundleID)
+            loadApps()
         }
     }
 
@@ -372,6 +429,7 @@ final class ClientModel {
         dockStrip?.close()
         (menuBar, dockStrip, appsAskedAt) = (nil, nil, nil)
         floats.closeAll()
+        (watchesNotifications, notifiedApp) = (false, nil)
         windows = []
         listedApp = nil
         lock = nil
@@ -397,6 +455,7 @@ final class ClientModel {
         peer.send(.quality(quality))
         peer.send(.streamSound(hearsApps))
         if hidesScreen { peer.send(.curtain(true)) }
+        updateNotifications()
         if isListVisible { watchThumbnails() }
     }
 
@@ -534,6 +593,7 @@ final class ClientModel {
             updateLock(status)
             floats.forEachView { apply(status, to: $0) }
             updateStrips()
+        case .notification(let notification): show(notification)
         case .paired(let key):
             paired(key)
         case .windows(let windows):
@@ -548,6 +608,10 @@ final class ClientModel {
         case .apps(let installed):
             apps = installed
             dockStrip?.show(installed)
+            if let notifiedApp, !installed.isEmpty {
+                self.notifiedApp = nil
+                openNotified(app: notifiedApp.name, bundleID: notifiedApp.bundleID)
+            }
         case .launcherIcon(let id, let png):
             appIcons[id] = NSImage(data: png)
             dockStrip?.setIcon(appIcons[id], for: id)
@@ -770,7 +834,7 @@ final class ClientModel {
     /// A window of another Mac has the keyboard, and takes care of the menus.
     func loseFocus() {
         floats.forgetFocus()
-        openedAt = nil
+        (openedAt, notifiedApp) = (nil, nil)
     }
 
     private func focused(_ id: UInt32) {

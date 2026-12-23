@@ -81,7 +81,7 @@ struct ConnectionListView: View {
             .background(.bar)
         }
         .sheet(item: $draft) { draft in
-            ConnectionEditor(draft: draft, onHalo: { store.haloPreview = $0.map { (draft.id, $0) } }) { connection in
+            ConnectionEditor(draft: draft, onHalo: { store.haloPreview = $0.map { (draft.id, $0) } }, askForNotifications: { await macs.notifier?.askPermission() ?? false }) { connection in
                 store.saveEdited(connection)
                 selection = connection.id
             }
@@ -105,6 +105,7 @@ struct ConnectionDraft: Identifiable {
     var hidesScreen = true
     var showsMenuBar = false
     var showsDock = false
+    var showsNotifications = false
     /// What the editor doesn't show stays as it is.
     private var original: SavedConnection?
     var color = ConnectionColor.blue
@@ -129,6 +130,7 @@ struct ConnectionDraft: Identifiable {
         hidesScreen = connection.hidesScreen ?? true
         showsMenuBar = connection.showsMenuBar ?? false
         showsDock = connection.showsDock ?? false
+        showsNotifications = connection.showsNotifications ?? false
         original = connection
         color = connection.color ?? .blue
         haloSize = connection.haloSize ?? .medium
@@ -171,6 +173,7 @@ struct ConnectionDraft: Identifiable {
         (connection.quality, connection.hidesScreen, connection.color, connection.haloSize) = (quality, hidesScreen, color, haloSize)
         connection.showsMenuBar = showsMenuBar
         connection.showsDock = showsDock
+        connection.showsNotifications = showsNotifications
         return connection
     }
 }
@@ -187,10 +190,13 @@ struct ConnectionEditor: View {
     var agent = AgentInstaller.bundledAgent
     /// Called with every change, and with `nil` at the end. The inner one is for no halo.
     var onHalo: (HaloStyle??) -> Void = { _ in }
+    var askForNotifications: () async -> Bool = { false }
     let onSave: (SavedConnection) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var isAskingToInstall = false
     @State private var installation: Task<Void, Never>?
+    @State private var isAskingForNotifications = false
+    @State private var areNotificationsDenied = false
     /// Of the last installation, and whether it's a problem.
     @State private var outcome: (text: String, isProblem: Bool)?
 
@@ -263,6 +269,16 @@ struct ConnectionEditor: View {
             } footer: {
                 Text("Rest the pointer at the edge where your Dock is, and the other Mac's Dock slides out.").foregroundStyle(.secondary)
             }
+            Section {
+                Toggle("Notifications", isOn: Binding { draft.showsNotifications } set: { showNotifications($0) })
+            } footer: {
+                if areNotificationsDenied {
+                    Label(Notifier.deniedHint, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                } else {
+                    Text("What pops up there shows up here, too, and a click opens the app. In System Settings → Notifications on the other Mac, allow notifications when mirroring or sharing the display, or macOS holds them back.")
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
         .formStyle(.grouped)
         // Fits every Mac's screen, whatever is added. The rest scrolls.
@@ -275,13 +291,24 @@ struct ConnectionEditor: View {
                     if let connection = draft.connection { onSave(connection) }
                     dismiss()
                 }
-                .disabled(draft.connection == nil || installation != nil)
+                .disabled(draft.connection == nil || installation != nil || isAskingForNotifications)
             }
         }
         .onChange(of: draft.halo) { onHalo(.some(draft.halo)) }
         .onDisappear {
             installation?.cancel()
             onHalo(nil)
+        }
+    }
+
+    private func showNotifications(_ isOn: Bool) {
+        draft.showsNotifications = isOn
+        areNotificationsDenied = false
+        guard isOn else { return }
+        isAskingForNotifications = true
+        Task {
+            if await !askForNotifications() { (draft.showsNotifications, areNotificationsDenied) = (false, true) }
+            isAskingForNotifications = false
         }
     }
 

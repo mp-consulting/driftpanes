@@ -52,6 +52,10 @@ struct AgentSystem {
     var pressMenuItem: (_ app: pid_t, _ path: [Int], _ title: String) async -> Bool = { await MenuBridge.perform(pid: $0, path: $1, title: $2) }
     /// How long an app that was asked for a new window may take.
     var newWindowTime = Duration.seconds(10)
+    /// The process that draws the banners of notifications, what it shows, and the bundle ID of a running app by its name.
+    var notificationCenter: () -> pid_t? = { NotificationBanners.pid }
+    var banners: (pid_t) async -> [BannerElement] = { await NotificationBanners.read(pid: $0) }
+    var appID: (String) -> String? = { NotificationBanners.appID($0) }
     var makeControl: () -> any InputControl = { RemoteControl() }
     var makeClipboard: () -> Clipboard = { Clipboard() }
     var makeStream: (_ id: CGWindowID, _ window: SCWindow?, StreamQuality, PeerConnection, _ onStop: @escaping @Sendable (String) -> Void) -> any WindowStreaming = {

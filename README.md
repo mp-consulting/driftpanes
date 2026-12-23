@@ -64,6 +64,9 @@ its own window on your desktop, with its menus in your menu bar.
 - **The other Mac's Dock.** Turn on "Dock next to this Mac's Dock" for a connection, or Dock in **Options** under the window list. Rest the
   pointer at the edge where your Dock is, and the other Mac's slides out next to it. A click brings an app's windows forward, or opens
   it there. Right-click an app for its windows by name, a new window, or to quit it there. Folders, minimized windows and the Trash aren't in it.
+- **The other Mac's notifications.** Turn on Notifications for a connection, or in **Options** under the window list. What pops up there shows
+  up here, with the name of that Mac, and a click brings the app's windows forward or opens it there. On the other Mac, open System Settings → Notifications
+  and allow them when mirroring or sharing the display: otherwise macOS holds them back while its windows are shown here.
 - **Your keyboard layout.** Text arrives as you typed it, accents, emoji and input methods included, and ⌘A is ⌘A even
   when one Mac is AZERTY and the other QWERTY.
 - **Clipboard** for text, rich text, links, images and PDFs. Yours is sent only when you move into a remote window.
@@ -163,6 +166,8 @@ password, and you need to have connected to the host once in Terminal to accept 
   Screen Sharing under Options. Screen Sharing has to be turned on there, in System Settings → General → Sharing.
 - A double-click only fills the screen when the remote app treats it as one on its title bar. On the title text it may not.
 - When an app won't take the size a window manager asks for, its picture is shrunk to fit.
+- Notifications are read off the screen of the other Mac, since macOS has no other way. So those that a Focus or its settings keep from popping up
+  don't come, nor any while it's locked. Their buttons and replies stay there. The ones shown here stay in this Mac's Notification Center.
 - One client at a time. A new one replaces the old one.
 
 ## Development

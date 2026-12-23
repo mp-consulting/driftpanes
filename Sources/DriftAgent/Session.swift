@@ -24,6 +24,7 @@ final class Session {
     private let launcher: AppLauncher
     private let sound: FloatedSound
     private let files: AgentFiles
+    private let notifications: NotificationWatcher
     private let lane = InputLane()
     private lazy var curtain = Curtain { [weak self] in self?.curtainEnded(.escape) }
 
@@ -56,6 +57,7 @@ final class Session {
         launcher = AppLauncher(peer: peer, system: system, windows: windows, note: note)
         sound = FloatedSound(peer: peer, windows: windows)
         files = AgentFiles(peer: peer, control: control, system: system, note: note)
+        notifications = NotificationWatcher(peer: peer, system: system)
         loop = Task { [weak self] in
             var lastRefresh = ContinuousClock.now - .seconds(1)
             while !Task.isCancelled {
@@ -82,6 +84,7 @@ final class Session {
         launcher.end()
         windows.end()
         sound.end()
+        notifications.end()
         control.releaseAll()
         // Again after whatever is still being replayed.
         lane.end { [control] in control.releaseAll() }
@@ -130,6 +133,7 @@ final class Session {
         case .quality(let quality): windows.use(quality)
         case .requestKeyframe(let id): windows.requestKeyframe(id)
         case .streamSound(let isOn): sound.isOn = isOn
+        case .watchNotifications(let isOn): notifications.watch(isOn)
         case .requestApps: launcher.sendApps()
         case .openApp(let id): launcher.open(id)
         case .requestFile(let dragID, let index, let transferID): files.send(dragID: dragID, index: index, transferID: transferID)

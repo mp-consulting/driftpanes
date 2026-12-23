@@ -98,6 +98,9 @@ final class FakeMac {
     /// What an app was told: to come forward, to quit, or what was chosen in its menus.
     var asked: [String] = []
     var onMenuItem: () -> Void = {}
+    let notificationCenter: pid_t = 950
+    var banners: [BannerElement] = []
+    var bannerReads = 0
     /// How often the windows are still listed without a screen once it has been woken. `nil` while it's awake.
     var wakesAfter: Int?
     private var isWaking = false
@@ -146,6 +149,12 @@ final class FakeMac {
             return true
         }
         system.newWindowTime = .seconds(1)
+        system.notificationCenter = { [notificationCenter] in notificationCenter }
+        system.banners = { [self] _ in
+            bannerReads += 1
+            return banners
+        }
+        system.appID = { "id.\($0)" }
         system.makeControl = { [control] in control }
         system.makeClipboard = { [pasteboard] in Clipboard(pasteboard: pasteboard) }
         system.makeStream = { [self] id, _, _, _, _ in

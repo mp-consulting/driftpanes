@@ -486,6 +486,8 @@ struct OptionsMenu: View, Equatable {
                 .help("The menu bar icons of \(name) slide out when the pointer rests at the top of the screen")
             Toggle("Dock", systemImage: "dock.rectangle", isOn: $model.showsDock)
                 .help("The Dock of \(name) slides out when the pointer rests at the edge where your Dock is")
+            Toggle("Notifications", systemImage: "bell.badge", isOn: $model.showsNotifications)
+                .help("What pops up on \(name) shows up here, too")
             Picker("Performance", selection: $model.quality) {
                 ForEach(StreamQuality.allCases, id: \.self) { Text($0.title).help($0.explanation) }
             }

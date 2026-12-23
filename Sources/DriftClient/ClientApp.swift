@@ -108,6 +108,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             macs?.stopMirroring(key)
         }
         switcher.start { [weak self] in self?.switcherKey.isOn = $0 }
+        // Without a bundle, as with `swift run`, macOS would end the app.
+        if Bundle.main.bundleIdentifier != nil {
+            macs.notifier = Notifier { [weak self] mac, app, bundleID in
+                NSApp.activate()
+                if let self, !macs.openNotified(mac: mac, app: app, bundleID: bundleID) { showWindowList() }
+            }
+        }
         group.start()
         updater.start()
         showWindowList()

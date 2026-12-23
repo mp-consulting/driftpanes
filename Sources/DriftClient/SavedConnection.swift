@@ -44,6 +44,8 @@ struct SavedConnection: Codable, Identifiable, Equatable {
     var color: ConnectionColor?
     /// Around its windows, in that color. `nil` until the user chooses.
     var haloSize: HaloSize?
+    /// Hardware addresses that wake the Mac, never to be logged. `nil` until an agent has told.
+    var wakeAddresses: [String]?
 
     /// `nil` if the code can't be one.
     var peerKey: PeerKey? { key.map { PeerKey(client: $0.id, secret: $0.secret) } ?? PairingCode(code)?.key }

@@ -80,6 +80,7 @@ final class FakeMac {
     var dropped: [String] = []
     var icons: [pid_t: [CGRect]] = [901: [CGRect(x: 706, y: 3, width: 24, height: 24)], 902: [CGRect(x: 900, y: 0, width: 90, height: 30)]]
     var frontmostApp: pid_t = 900
+    var wakeAddresses = ["3c:22:fb:01:02:03"]
     var isSearchStuck = false
     /// How long listing the windows takes.
     var listingTime = Duration.zero
@@ -112,6 +113,7 @@ final class FakeMac {
                     + (hasSecondScreen ? [.init(id: 2, frame: CGRect(x: 5000, y: 0, width: 1000, height: 800))] : []))
         }
         system.mainDisplay = { 1 }
+        system.wakeAddresses = { [self] in wakeAddresses }
         system.fitScreen = { [self] _, size in
             fits.append(size)
             if canFit { screenSize = size ?? CGSize(width: 1000, height: 800) }
@@ -202,6 +204,16 @@ struct SessionTests {
         try await eventually { mac.control.log.last == "release" }
         defer { mac.control.log = [] }
         return mac.control.log.dropLast()
+    }
+
+    @Test func tellsWhatWakesItAndWhenThatChanges() async throws {
+        defer { mac.stop() }
+        try await mac.connect()
+        func told() -> [[String]] { mac.received.compactMap { if case .status(let status) = $0 { status.wakeAddresses } else { nil } } }
+        #expect(told() == [["3c:22:fb:01:02:03"]])
+        mac.wakeAddresses.append("3c:22:fb:01:02:04")
+        try await eventually { told().count == 2 }
+        #expect(told().last == mac.wakeAddresses)
     }
 
     @Test func inputOnlyReachesFloatedWindows() async throws {

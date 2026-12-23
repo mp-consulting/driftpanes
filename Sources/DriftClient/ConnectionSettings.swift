@@ -31,6 +31,14 @@ final class ConnectionSettings {
         return true
     }
 
+    var wakeAddresses: [String] { (saved ?? current)?.wakeAddresses ?? [] }
+
+    /// Saves them only if they changed: the status comes often.
+    func keep(wakeAddresses: [String]) {
+        let valid = WakeOnLAN.valid(wakeAddresses)
+        if (saved ?? current)?.wakeAddresses != valid { change { $0.wakeAddresses = valid } }
+    }
+
     /// The editor may have changed it since.
     private var saved: SavedConnection? { store.connections.first { $0.id == id } }
     var isSaved: Bool { saved != nil }

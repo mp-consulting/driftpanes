@@ -23,6 +23,8 @@ struct AgentSystem {
         var assertion = IOPMAssertionID(0)
         IOPMAssertionDeclareUserActivity("Driftpanes unlock" as CFString, kIOPMUserActiveLocal, &assertion)
     }
+    /// Of this Mac's network interfaces, for waking it later.
+    var wakeAddresses: () -> [String] = { WakeAddresses.current }
     /// `nil` for the size it had before. False if it can't.
     var fitScreen: (CGDirectDisplayID, CGSize?) -> Bool = { ScreenFitter.shared.fit($0, to: $1) }
     var loadCatalog: (_ floating: Set<CGWindowID>, _ attached: Set<CGWindowID>) async throws -> WindowCatalog = {

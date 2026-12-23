@@ -38,6 +38,9 @@ public final class PeerConnection: Sendable {
     private let hungUp = OSAllocatedUnfairLock(initialState: false)
     /// Whether the other side went away without having tried a key, like a client that only looks if its tunnel is open.
     public var leftWithoutTrying: Bool { hungUp.withLock { $0 } }
+    private let refused = OSAllocatedUnfairLock(initialState: false)
+    /// The other side is there, but didn't accept the key.
+    public var wasRefused: Bool { refused.withLock { $0 } }
 
     /// The direct way. Only touched on `queue`, except `link` itself.
     private struct Direct {
@@ -99,6 +102,7 @@ public final class PeerConnection: Sendable {
             case .waiting(let error), .failed(let error):
                 switch error {
                 case .posix, .tls(errSSLClosedNoNotify), .tls(errSSLClosedAbort): hungUp.withLock { $0 = true }
+                case .tls: refused.withLock { $0 = true }
                 default: break
                 }
                 close(reason: error.localizedDescription)

@@ -263,6 +263,14 @@ final class ClientModel {
 
     func connect(to connection: SavedConnection) {
         disconnect()
+        attempt(connection)
+        guard phase != .disconnected, !settings.wakeAddresses.isEmpty else { return }
+        wakeUntil = .now + wakeTime
+        wake()
+    }
+
+    private func attempt(_ connection: SavedConnection) {
+        tearDown()
         settings.use(connection)
         errorMessage = nil
         guard let key = connection.peerKey else {
@@ -279,7 +287,39 @@ final class ClientModel {
 
     func disconnect() {
         if isConnected { note(.connection, "Disconnected") }
+        stopWaking()
         tearDown()
+    }
+
+    // MARK: Waking it
+
+    /// Tests never send anything on the real network.
+    @ObservationIgnored var sendWake: @Sendable ([Data]) -> Void = { WakeSender.send($0) }
+    /// How long to go on trying, from the first attempt. Tests shorten it.
+    @ObservationIgnored var wakeTime = Duration.seconds(45)
+    @ObservationIgnored private var wakeUntil: ContinuousClock.Instant?
+    @ObservationIgnored private var waking: Task<Void, Never>?
+    /// The first attempt has failed, so it may be asleep.
+    private(set) var isWaking = false
+
+    /// Sends what wakes the Mac a few times, as any may get lost. Returns at once, and does nothing without its addresses.
+    private func wake() {
+        let packets = settings.wakeAddresses.compactMap(WakeOnLAN.packet)
+        waking?.cancel()
+        guard !packets.isEmpty else { return }
+        waking = Task.detached { [sendWake] in
+            for pause in [0, 1, 2] {
+                try? await Task.sleep(for: .seconds(pause))
+                guard !Task.isCancelled else { return }
+                sendWake(packets)
+            }
+        }
+    }
+
+    private func stopWaking() {
+        waking?.cancel()
+        wakeUntil = nil
+        isWaking = false
     }
 
     private func tearDown() {
@@ -321,6 +361,7 @@ final class ClientModel {
         files.use(peer)
         clipboard.use(peer)
         retryUntil = nil
+        stopWaking()
         if let key = settings.current?.key { peer.send(.usesKey(id: key.id)) }
         peer.send(.quality(quality))
         peer.send(.streamSound(hearsApps))
@@ -330,17 +371,23 @@ final class ClientModel {
 
     private func ended(_ reason: String?) {
         let wasConnecting = phase == .connecting(name), isPaired = settings.current?.key != nil, isTunnel = link.peer == nil
-        if wasConnecting, let retryUntil, .now < retryUntil, let current = settings.current {
+        let mayBeAsleep = wakeUntil.map { .now < $0 } == true && !link.wasRefused
+        if wasConnecting, mayBeAsleep || retryUntil.map({ .now < $0 }) == true, let current = settings.current {
             tearDown()
+            if mayBeAsleep {
+                isWaking = true
+                wake()
+            }
             phase = .connecting(current.name)
             agentUpdate = Task {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { return }
                 agentUpdate = nil
-                connect(to: current)
+                attempt(current)
             }
             return
         }
+        stopWaking()
         note(.problem, "\(wasConnecting ? "Couldn't connect." : "Lost the connection.") \(reason ?? "")".trimmingCharacters(in: .whitespaces))
         tearDown()
         errorMessage = if !wasConnecting { "Disconnected from \(name). \(reason ?? "")" }
@@ -375,7 +422,7 @@ final class ClientModel {
     @ObservationIgnored private let agent: URL?
     private var agentUpdate: Task<Void, Never>?
     @ObservationIgnored private var retryUntil: ContinuousClock.Instant?
-    var isUpdatingAgent: Bool { agentUpdate != nil }
+    var isUpdatingAgent: Bool { agentUpdate != nil && !isWaking }
 
     enum VersionProblem { case agentIsOlder, clientIsOlder }
     /// Of the agent there, compared with this app.
@@ -412,7 +459,7 @@ final class ClientModel {
                 // It is open, but may not listen yet.
                 retryUntil = .now + .seconds(15)
                 if settings.current?.key == nil { settings.change { $0.code = code.value } }
-                if let current = settings.current { connect(to: current) }
+                if let current = settings.current { attempt(current) }
             } catch {
                 guard !Task.isCancelled else { return }
                 disconnect()
@@ -451,6 +498,7 @@ final class ClientModel {
         case .status(let status):
             self.status = status
             pairIfNeeded(status)
+            if let addresses = status.wakeAddresses { settings.keep(wakeAddresses: addresses) }
             clipboard.takesFiles = (status.version ?? 0) >= 11
             updateLock(status)
             floats.forEachView { apply(status, to: $0) }

@@ -362,8 +362,9 @@ final class Session {
     private func refreshOnce() async {
         let state = system.state()
         isLocked = state.isLocked
-        let status = AgentStatus(name: name, canCapture: state.canCapture, canControl: state.canControl, isLocked: isLocked,
+        var status = AgentStatus(name: name, canCapture: state.canCapture, canControl: state.canControl, isLocked: isLocked,
                                  lockedSince: state.lockedSince, user: state.user, appVersion: AgentServer.appVersion)
+        status.wakeAddresses = system.wakeAddresses()
         if status != sentStatus {
             sentStatus = status
             peer.send(.status(status))

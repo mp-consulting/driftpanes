@@ -16,8 +16,8 @@ final class FakeAgent {
     private(set) var peer: PeerConnection?
     private var listener: NWListener?
 
-    func start() async throws -> NWEndpoint.Port {
-        let listener = try NWListener(using: PeerKey.accepting([code.key]), on: .any)
+    func start(on port: NWEndpoint.Port = .any) async throws -> NWEndpoint.Port {
+        let listener = try NWListener(using: PeerKey.accepting([code.key]), on: port)
         self.listener = listener
         listener.newConnectionHandler = { [weak self] raw in
             let peer = PeerConnection(raw)
@@ -48,6 +48,12 @@ final class FakeAgent {
 func eventually(_ condition: () -> Bool) async throws {
     for _ in 0..<2000 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
     try #require(condition())
+}
+
+/// Without the name, the user and the wake addresses.
+private func describe(_ status: AgentStatus?) -> String {
+    guard let status else { return "none" }
+    return "version \(status.version ?? 0), captures \(status.canCapture), controls \(status.canControl), locked \(status.isLocked == true)"
 }
 
 func temporaryFile() -> SecretFile<[SavedConnection]> {
@@ -1409,7 +1415,7 @@ struct ConnectionListTests {
         model.connect(to: connection)
         for _ in 0..<300 where model.status == nil && model.errorMessage == nil { try await Task.sleep(for: .milliseconds(100)) }
         try await Task.sleep(for: .seconds(5))
-        print("LIVE phase=\(model.phase) status=\(String(describing: model.status)) windows=\(model.windows.count) (on screen \(model.windows.count { $0.isOnScreen })) thumbnails=\(model.thumbnails.count) icons=\(model.icons.count) error=\(model.errorMessage ?? "none")")
+        print("LIVE phase=\(model.phase) status=\(describe(model.status)) windows=\(model.windows.count) (on screen \(model.windows.count { $0.isOnScreen })) thumbnails=\(model.thumbnails.count) icons=\(model.icons.count) error=\(model.errorMessage ?? "none")")
         #expect(model.phase == .connected(name))
         model.disconnect()
     }
@@ -1489,7 +1495,7 @@ struct ConnectionListTests {
         model.pairs = false
         model.connect(to: connection)
         for _ in 0..<200 where !model.windows.contains(where: { $0.title.contains(title) }) { try await Task.sleep(for: .milliseconds(100)) }
-        print("LIVE status=\(String(describing: model.status)) windows=\(model.windows.count) error=\(model.errorMessage ?? "none")")
+        print("LIVE status=\(describe(model.status)) windows=\(model.windows.count) error=\(model.errorMessage ?? "none")")
         let target = try #require(model.windows.first { $0.title.contains(title) })
         model.toggle(target)
         let controller = try #require(model.controllers[target.id])

@@ -6,6 +6,8 @@ import Foundation
 final class SSHTunnel {
     nonisolated struct Failure: LocalizedError {
         var errorDescription: String?
+        /// The host is there, but wouldn't let this Mac in, or isn't known.
+        var isRefusal = false
     }
 
     private let process = Process()
@@ -78,10 +80,10 @@ final class SSHTunnel {
     nonisolated static func failure(_ output: String) -> Failure {
         let output = output.trimmingCharacters(in: .whitespacesAndNewlines)
         if output.contains("Host key verification failed") {
-            return Failure(errorDescription: "This Mac doesn't know the host yet, or its key changed. Connect once with ssh in Terminal to check it.")
+            return Failure(errorDescription: "This Mac doesn't know the host yet, or its key changed. Connect once with ssh in Terminal to check it.", isRefusal: true)
         }
         if output.contains("Permission denied") {
-            return Failure(errorDescription: "SSH sign-in was refused. Driftpanes needs a key that works without typing a password.")
+            return Failure(errorDescription: "SSH sign-in was refused. Driftpanes needs a key that works without typing a password.", isRefusal: true)
         }
         return Failure(errorDescription: output.isEmpty ? "SSH stopped." : "SSH: \(output)")
     }

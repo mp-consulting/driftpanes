@@ -81,6 +81,7 @@ its own window on your desktop, with its menus in your menu bar.
   apps' icons in the Dock. Copy on one Mac and paste on another, or drag files from one to the other.
   Its windows have a soft halo in that color. A slider in the connection's settings makes it a thin border, a smaller or larger glow, or turns it off. Where a window touches the menu bar
   or the edge of the screen, a thin line inside it takes the halo's place.
+- **Wakes the other Mac.** Connect to a sleeping Mac, and Driftpanes wakes it over the network and keeps trying for about 45 seconds. See [Limits](#limits).
 - **Encrypted.** You type a pairing code once. After that each Mac has a key of its own, which you can take away again. Without one, nobody gets past the handshake.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/launcher-dark.png"><img src="docs/screenshots/launcher.png" width="320" alt="The launcher: a search field above the apps of the other Mac"></picture>
@@ -140,6 +141,8 @@ password, and you need to have connected to the host once in Terminal to accept 
 
 - When the remote session isn't on that Mac's physical screen, windows are resized by dragging their edges, so they
   can't grow beyond the remote screen, and sheets are recognized by having no title.
+- Waking a Mac works only from the same local network, and once this version has connected to it. "Wake for network access" must be on there,
+  in System Settings → Energy, or Battery → Options. Wi-Fi is less reliable than Ethernet, and a MacBook on battery with its lid closed doesn't wake.
 - Clicks use the remote Mac's real pointer and focus. macOS has one of each, so someone sitting at it sees them move.
 - The remote Mac must be logged in and unlocked, and needs a display, real or virtual. The agent keeps it awake while
   you're connected.

@@ -24,7 +24,7 @@ struct MainView: View {
             } else if hasWindows {
                 WindowListView(macs: macs, updater: updater)
             } else if let model = macs.shown {
-                ConnectingView(name: model.name, isUpdating: model.isUpdatingAgent) { model.disconnect() }
+                ConnectingView(name: model.name, isUpdating: model.isUpdatingAgent, isWaking: model.isWaking) { model.disconnect() }
             }
         }
         .frame(minWidth: smallest.width, maxWidth: hasWindows ? .infinity : smallest.width, minHeight: smallest.height, maxHeight: hasWindows ? .infinity : smallest.height)
@@ -39,12 +39,13 @@ struct MainView: View {
 private struct ConnectingView: View {
     let name: String
     var isUpdating = false
+    var isWaking = false
     let cancel: () -> Void
     @State private var isSlow = false
 
     var body: some View {
         VStack(spacing: 16) {
-            ProgressView(isUpdating ? "Updating the agent on \(name)…" : "Connecting to \(name)…")
+            ProgressView(isUpdating ? "Updating the agent on \(name)…" : isWaking ? "Waking \(name)…" : "Connecting to \(name)…")
             Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
             // Always takes its place, so nothing jumps.
             Text("On a slow network this can take up to a minute.")
@@ -77,7 +78,7 @@ private struct WindowListView: View {
                     // Nothing of one Mac's list is left in the next one's.
                     WindowGridView(model: model, updater: updater, name: model.name).id(ObjectIdentifier(model))
                 } else {
-                    ConnectingView(name: model.name, isUpdating: model.isUpdatingAgent) { model.disconnect() }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ConnectingView(name: model.name, isUpdating: model.isUpdatingAgent, isWaking: model.isWaking) { model.disconnect() }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }

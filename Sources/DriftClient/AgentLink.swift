@@ -20,6 +20,9 @@ final class AgentLink {
 
     @ObservationIgnored private(set) var peer: PeerConnection?
     @ObservationIgnored private var tunnel: SSHTunnel?
+    @ObservationIgnored private var isTunnelRefused = false
+    /// The last attempt failed although the other Mac is awake: it didn't let this one in.
+    var wasRefused: Bool { peer?.wasRefused ?? isTunnelRefused }
     @ObservationIgnored private var pulse: Task<Void, Never>?
     @ObservationIgnored private let sshExecutable: URL
     @ObservationIgnored private let log = Logger(subsystem: "com.mpconsulting.Driftpane", category: "connection")
@@ -44,7 +47,9 @@ final class AgentLink {
                     // Through SSH it could be anywhere.
                     start(.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: localPort)!), key: key, isElsewhere: { _ in true })
                 } catch {
-                    if self.tunnel === tunnel { onEvent(.closed(error.localizedDescription)) }
+                    guard self.tunnel === tunnel else { return }
+                    isTunnelRefused = (error as? SSHTunnel.Failure)?.isRefusal == true
+                    onEvent(.closed(error.localizedDescription))
                 }
             }
         }
@@ -79,6 +84,7 @@ final class AgentLink {
         old?.close()
         tunnel?.close()
         tunnel = nil
+        isTunnelRefused = false
         pulse?.cancel()
         isStalled = false
         isDirect = false

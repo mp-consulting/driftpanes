@@ -119,9 +119,11 @@ public struct AgentStatus: Codable, Sendable, Equatable {
     public var version: Int?
     /// Of the agent app, such as "0.1.3". `nil` from agents older than this field, and in tests.
     public var appVersion: String?
+    /// Hardware addresses that wake it, never to be logged. `nil` from agents older than this field.
+    public var wakeAddresses: [String]?
 
     /// Raise it whenever a message changes: client and agent only understand their own version.
-    public static let currentVersion = 17
+    public static let currentVersion = 18
 
     public init(name: String, canCapture: Bool, canControl: Bool, isLocked: Bool? = false, lockedSince: Date? = nil, user: String? = nil, version: Int? = currentVersion, appVersion: String? = nil) {
         self.name = name

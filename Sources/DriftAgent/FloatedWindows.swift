@@ -99,11 +99,13 @@ final class FloatedWindows {
             // Pop-ups once more when they have finished opening: until then they may be smaller.
             for _ in 0..<(isPopup ? 2 : 1) {
                 guard streams[id] === stream, let aim = aims[id] else { return }
+                // With something behind it the corners can't be measured.
+                if cutMenus[id] != nil { return peer.send(.cornerRadius(windowID: id, points: WindowRules.menuCornerRadius)) }
                 let size = isPopup ? aim.area.size : frame.size
                 // By itself a sheet would come with its window, whose corners differ.
-                let picture = sheets.contains(id) || cutMenus[id] != nil ? aim
+                let picture = sheets.contains(id) ? aim
                     : WindowStream.Aim(area: CGRect(origin: .zero, size: size), margin: aim.margin)
-                let findsRim = isPopup && aim.margin == 0 && !sheets.contains(id) && cutMenus[id] == nil
+                let findsRim = isPopup && aim.margin == 0 && !sheets.contains(id)
                 if let shape = await stream.shape(for: picture, findsRim: findsRim), streams[id] === stream {
                     // The next look at the screen cuts it out.
                     if shape.isAttached, let pid = window?.pid { attachingApps.insert(pid) }
@@ -160,9 +162,14 @@ final class FloatedWindows {
     private func currentAim(_ id: CGWindowID, at frame: CGRect, withRoom: Bool = false) -> WindowStream.Aim {
         if let display = catalog.display(id) { return WindowStream.Aim(area: display.frame, display: display.source, hiddenApps: hiddenApps) }
         if RemoteWindow.isMenuBar(id) { return WindowStream.Aim(area: frame, display: catalog.displays.first?.source, hiddenApps: hiddenApps) }
+        if cutMenus[id] != nil, let display = catalog.displays.first(where: { $0.frame.contains(frame) }) {
+            // The curtain is above everything, menus included.
+            let own = catalog.apps.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+            return WindowStream.Aim(area: frame, display: display.source, hiddenApps: own, hasBackground: true)
+        }
         // Captured by itself, a sheet comes with the whole window it is attached to, squeezed into its size.
-        let isLoose = popups.contains { $0.id == id } && !sheets.contains(id) && cutMenus[id] == nil
-        if !isLoose, catalog.all[id]?.isOnScreen == true || cutMenus[id] != nil, let display = catalog.displays.first(where: { $0.frame.contains(frame) }) {
+        let isLoose = popups.contains { $0.id == id } && !sheets.contains(id)
+        if !isLoose, catalog.all[id]?.isOnScreen == true, let display = catalog.displays.first(where: { $0.frame.contains(frame) }) {
             let room = CGRect(x: frame.minX, y: frame.minY, width: display.frame.maxX - frame.minX, height: display.frame.maxY - frame.minY)
             return WindowStream.Aim(area: withRoom ? room : frame, display: display.source, hiddenApps: catalog.apps, hasRoom: withRoom)
         }

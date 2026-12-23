@@ -42,7 +42,7 @@ final class RemoteView: NSView {
         didSet {
             guard margin != oldValue else { return }
             // Until the real one is known. Only macOS's own menus have a margin.
-            if cornerRadius == 0 { cornerRadius = 12 * scale }
+            if cornerRadius == 0 { cornerRadius = WindowRules.menuCornerRadius * scale }
             needsLayout = true
         }
     }

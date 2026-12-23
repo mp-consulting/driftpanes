@@ -127,7 +127,7 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 - Captured by itself (`desktopIndependentWindow`), a sheet comes with the whole window it is attached to, squeezed into the sheet's size. So sheets are
   cut out of the display like windows, and followed when they move; only menus and alerts go by themselves.
   Slack attaches its menus to its window, too. That shows as something in the menu's invisible rim (`WindowRules.isRimDrawn`), and from then on
-  menus of that app are cut out like sheets (`FloatedWindows.cutMenus`).
+  menus of that app are cut out of the display (`FloatedWindows.cutMenus`), with what is behind them: menus are see-through, and on black they look dark.
 - Restarting the encoder for every size makes resizing stutter. While the client resizes, capture covers the whole area
   the window may grow into, and every `VideoFrame` says how much of it the window fills. That is read from the picture's own
   pixels: the window server's answer is newer than the picture, which left black or clipped edges.

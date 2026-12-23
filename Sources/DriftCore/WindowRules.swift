@@ -219,6 +219,9 @@ public enum WindowRules {
         return rim * 3 < min(width, height) ? rim : 0
     }
 
+    /// Of macOS's own menus, in points.
+    public static let menuCornerRadius = 12.0
+
     /// Whether there is something in the rim of a menu, which is invisible: then the picture isn't of the menu alone. In pixels.
     public static func isRimDrawn(width: Int, height: Int, rim: Int, alpha: (_ x: Int, _ y: Int) -> UInt8) -> Bool {
         guard rim >= 2, rim * 2 < min(width, height) else { return false }

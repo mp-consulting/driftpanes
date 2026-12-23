@@ -39,9 +39,11 @@ nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput,
         var hasRoom = false
         /// The invisible rim of a menu. It's captured too, but its corners are further in.
         var margin: CGFloat = 0
+        /// With whatever is behind the window: a menu is see-through, and would be dark on black.
+        var hasBackground = false
 
         func isSame(as other: Aim) -> Bool {
-            area == other.area && hasRoom == other.hasRoom && display?.displayID == other.display?.displayID
+            area == other.area && hasRoom == other.hasRoom && hasBackground == other.hasBackground && display?.displayID == other.display?.displayID
                 && Set(hiddenApps.map(\.processID)) == Set(other.hiddenApps.map(\.processID))
         }
     }
@@ -118,7 +120,7 @@ nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput,
     private func filter(for aim: Aim) -> SCContentFilter {
         guard let window else { return SCContentFilter(display: aim.display!, excludingApplications: aim.hiddenApps, exceptingWindows: []) }
         guard let display = aim.display else { return SCContentFilter(desktopIndependentWindow: window) }
-        return SCContentFilter(display: display, excludingApplications: aim.hiddenApps, exceptingWindows: [window])
+        return SCContentFilter(display: display, excludingApplications: aim.hiddenApps, exceptingWindows: aim.hasBackground ? [] : [window])
     }
 
     func stop() {

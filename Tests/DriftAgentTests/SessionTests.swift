@@ -394,7 +394,8 @@ struct SessionTests {
         mac.windows.removeAll { $0.id == 5 }
         open(6)
         try await eventually { popup(6) != nil && mac.streams[6]?.state.withLock { !$0.aims.isEmpty } == true }
-        #expect(mac.streams[6]?.state.withLock { $0.aims.map(\.area) } == [seen])
+        #expect(mac.streams[6]?.state.withLock { $0.aims.map(\.area) } == [seen] && mac.streams[6]?.state.withLock { $0.aims[0].hasBackground } == true)
+        try await eventually { mac.received.contains(.cornerRadius(windowID: 6, points: WindowRules.menuCornerRadius)) }
     }
 
     /// The client asks for the menus of a window right after opening it.

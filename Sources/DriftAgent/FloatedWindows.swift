@@ -21,6 +21,10 @@ final class FloatedWindows {
     var sheets: Set<CGWindowID> = []
     /// Of pop-ups that leave one around themselves, as measured in their picture.
     private(set) var rims: [CGWindowID: CGFloat] = [:]
+    /// Apps that attach their menus to a window, such as Slack. Captured by itself such a menu comes with that window, like a sheet does.
+    private(set) var attachingApps: Set<pid_t> = []
+    /// Menus that are therefore cut out of the display, without their invisible rim, which is this wide. Only `PopupTracker` changes them.
+    var cutMenus: [CGWindowID: CGFloat] = [:]
     /// Both ends of the menu bar, while the client shows it and it's there. Only `FloatedMenuBar` changes them.
     var menuBarAreas: [CGWindowID: CGRect] = [:]
     var onMenuBarStopped: () -> Void = {}
@@ -52,7 +56,7 @@ final class FloatedWindows {
             return catalog.display(id).map { WindowTarget(id: id, pid: 0, title: "", isPopup: false, screen: $0.frame) }
         }
         guard let window = catalog.all[id], let pid = window.pid else { return nil }
-        return WindowTarget(id: id, pid: pid, title: window.title, isPopup: popups.contains { $0.id == id })
+        return WindowTarget(id: id, pid: pid, title: window.title, isPopup: popups.contains { $0.id == id }, rim: cutMenus[id] ?? 0)
     }
 
     func end() {
@@ -80,7 +84,7 @@ final class FloatedWindows {
             Task { @MainActor in self?.stopped(id, reason: reason, isPopup: isPopup) }
         }
         streams[id] = stream
-        let aim = currentAim(id, at: system.frame(id) ?? frame)
+        let aim = currentAim(id, at: WindowRules.trimmed(system.frame(id) ?? frame, by: cutMenus[id] ?? 0))
         aims[id] = aim
         // On its own: on a busy Mac this takes seconds, and input to other windows must not wait for it.
         Task {
@@ -97,10 +101,14 @@ final class FloatedWindows {
                 guard streams[id] === stream, let aim = aims[id] else { return }
                 let size = isPopup ? aim.area.size : frame.size
                 // By itself a sheet would come with its window, whose corners differ.
-                let picture = sheets.contains(id) ? aim : WindowStream.Aim(area: CGRect(origin: .zero, size: size))
-                let findsRim = isPopup && aim.margin == 0 && !sheets.contains(id)
+                let picture = sheets.contains(id) || cutMenus[id] != nil ? aim
+                    : WindowStream.Aim(area: CGRect(origin: .zero, size: size), margin: aim.margin)
+                let findsRim = isPopup && aim.margin == 0 && !sheets.contains(id) && cutMenus[id] == nil
                 if let shape = await stream.shape(for: picture, findsRim: findsRim), streams[id] === stream {
-                    if shape.cornerRadius > 0 || !isPopup { peer.send(.cornerRadius(windowID: id, points: shape.cornerRadius)) }
+                    // The next look at the screen cuts it out.
+                    if shape.isAttached, let pid = window?.pid { attachingApps.insert(pid) }
+                    // The client knows the corners of macOS's own menus.
+                    if (shape.cornerRadius > 0 && aim.margin == 0) || !isPopup { peer.send(.cornerRadius(windowID: id, points: shape.cornerRadius)) }
                     // The next look at the screen passes it on. While it opens, a panel may still be too faint to tell.
                     if findsRim, shape.rim >= 2 { rims[id] = shape.rim }
                 }
@@ -111,6 +119,7 @@ final class FloatedWindows {
 
     func stop(_ id: CGWindowID) {
         rims[id] = nil
+        cutMenus[id] = nil
         streams.removeValue(forKey: id)?.stop()
     }
 
@@ -152,8 +161,8 @@ final class FloatedWindows {
         if let display = catalog.display(id) { return WindowStream.Aim(area: display.frame, display: display.source, hiddenApps: hiddenApps) }
         if RemoteWindow.isMenuBar(id) { return WindowStream.Aim(area: frame, display: catalog.displays.first?.source, hiddenApps: hiddenApps) }
         // Captured by itself, a sheet comes with the whole window it is attached to, squeezed into its size.
-        let isLoose = popups.contains { $0.id == id } && !sheets.contains(id)
-        if !isLoose, catalog.all[id]?.isOnScreen == true, let display = catalog.displays.first(where: { $0.frame.contains(frame) }) {
+        let isLoose = popups.contains { $0.id == id } && !sheets.contains(id) && cutMenus[id] == nil
+        if !isLoose, catalog.all[id]?.isOnScreen == true || cutMenus[id] != nil, let display = catalog.displays.first(where: { $0.frame.contains(frame) }) {
             let room = CGRect(x: frame.minX, y: frame.minY, width: display.frame.maxX - frame.minX, height: display.frame.maxY - frame.minY)
             return WindowStream.Aim(area: withRoom ? room : frame, display: display.source, hiddenApps: catalog.apps, hasRoom: withRoom)
         }

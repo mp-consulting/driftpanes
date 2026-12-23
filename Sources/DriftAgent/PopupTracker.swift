@@ -60,9 +60,12 @@ final class PopupTracker {
             let known = windows.popups.first { $0.id == window.id && parents.contains($0.parentID) }
             let parentID = known?.parentID ?? parent
             guard let parentFrame = frames[parentID] else { continue }
-            found.append(Popup(id: window.id, parentID: parentID, frame: window.frame,
-                               offset: CGPoint(x: window.frame.minX - parentFrame.minX, y: window.frame.minY - parentFrame.minY),
-                               isMenu: window.layer == Int(CGWindowLevelForKey(.popUpMenuWindow)), margin: window.margin > 0 ? window.margin : windows.rims[window.id] ?? 0))
+            let isCut = window.margin > 0 && windows.attachingApps.contains(window.pid) && windows.catalog.displays.contains { $0.frame.contains(window.visibleFrame) }
+            windows.cutMenus[window.id] = isCut ? window.margin : nil
+            let frame = isCut ? window.visibleFrame : window.frame
+            found.append(Popup(id: window.id, parentID: parentID, frame: frame,
+                               offset: CGPoint(x: frame.minX - parentFrame.minX, y: frame.minY - parentFrame.minY),
+                               isMenu: window.layer == Int(CGWindowLevelForKey(.popUpMenuWindow)), margin: isCut ? 0 : window.margin > 0 ? window.margin : windows.rims[window.id] ?? 0))
         }
         sheetChecks = sheetChecks.filter { frames[$0.key] != nil }
         return (found, opened)

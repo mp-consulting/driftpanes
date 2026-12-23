@@ -7,6 +7,8 @@ import ScreenCaptureKit
 nonisolated struct WindowShape: Sendable, Equatable {
     var cornerRadius: Double
     var rim = 0.0
+    /// Captured by itself, it comes with the window it is attached to.
+    var isAttached = false
 }
 
 /// The video of one window. Tests have one that captures nothing.
@@ -173,6 +175,10 @@ nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput,
         guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) else { return nil }
         let scale = Double(filter.pointPixelScale), width = image.width
         var rim = Int((aim.margin * scale).rounded())
+        if rim > 0, aim.display == nil, let pixels = Self.pixels(of: image),
+           WindowRules.isRimDrawn(width: width, height: image.height, rim: rim, alpha: { pixels[($1 * width + $0) * 4 + 3] }) {
+            return WindowShape(cornerRadius: 0, isAttached: true)
+        }
         if findsRim {
             guard let pixels = Self.pixels(of: image) else { return nil }
             rim = WindowRules.seeThroughRim(width: width, height: image.height) { pixels[($1 * width + $0) * 4 + 3] }

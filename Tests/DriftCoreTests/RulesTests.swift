@@ -138,6 +138,14 @@ struct RulesTests {
         #expect(WindowRules.seeThroughRim(width: 200, height: 160) { panel($0, $1, solid: 70) } == 0)
     }
 
+    @Test func somethingInTheRimOfAMenuIsNotTheMenu() {
+        func menu(_ x: Int, _ y: Int) -> UInt8 { (20..<180).contains(x) && (20..<140).contains(y) ? 255 : 40 }
+        #expect(!WindowRules.isRimDrawn(width: 200, height: 160, rim: 20) { menu($0, $1) })
+        // Its window reaches beyond it on the left only.
+        #expect(WindowRules.isRimDrawn(width: 200, height: 160, rim: 20) { x, _ in x < 150 ? 255 : 0 })
+        #expect(!WindowRules.isRimDrawn(width: 200, height: 160, rim: 0) { _, _ in 255 })
+    }
+
     @Test func cornerRadiusFromAlpha() {
         #expect(WindowRules.cornerRadius(topRowAlpha: [0, 0, 40, 200, 255, 255, 255, 255, 255, 0]) == 5)
         #expect(WindowRules.cornerRadius(topRowAlpha: [255, 255]) == 0)

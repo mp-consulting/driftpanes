@@ -77,7 +77,7 @@ final class RemoteControl: InputControl {
             // Not on a lock screen that came up meanwhile.
             guard !Permissions.isLocked else { return false }
             // Another window may still cover this one, and mustn't get the click.
-            guard let frame = WindowInfo.frame(of: window.id) else {
+            guard let frame = window.frame else {
                 pressProblem = .windowGone
                 return false
             }

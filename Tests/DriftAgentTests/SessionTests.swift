@@ -52,7 +52,7 @@ final class FakeControl: InputControl {
 }
 
 nonisolated final class FakeStream: WindowStreaming {
-    struct State { var keyframes = 0, isStopped = false, aims: [WindowStream.Aim] = [], measured: [CGRect] = [], rim = 0.0 }
+    struct State { var keyframes = 0, isStopped = false, aims: [WindowStream.Aim] = [], measured: [CGRect] = [], rim = 0.0, isAttached = false }
     let state = OSAllocatedUnfairLock(initialState: State())
     func start(_ aim: WindowStream.Aim) async throws { state.withLock { $0.aims.append(aim) } }
     func update(_ aim: WindowStream.Aim, changesFilter: Bool) async throws { state.withLock { $0.aims.append(aim) } }
@@ -60,7 +60,7 @@ nonisolated final class FakeStream: WindowStreaming {
     func shape(for aim: WindowStream.Aim, findsRim: Bool) async -> WindowShape? {
         state.withLock {
             $0.measured.append(aim.area)
-            return WindowShape(cornerRadius: 16, rim: findsRim ? $0.rim : aim.margin)
+            return WindowShape(cornerRadius: 16, rim: findsRim ? $0.rim : aim.margin, isAttached: $0.isAttached && aim.margin > 0)
         }
     }
     func requestKeyframe() { state.withLock { $0.keyframes += 1 } }
@@ -87,6 +87,8 @@ final class FakeMac {
     /// Listed, but not on the screen.
     var unseen: Set<CGWindowID> = []
     var rims: [CGWindowID: Double] = [:]
+    /// Menus that come with their window when they are captured by themselves.
+    var attached: Set<CGWindowID> = []
     var screenSize = CGSize(width: 1000, height: 800)
     var canFit = true
     var hasSecondScreen = false
@@ -167,7 +169,8 @@ final class FakeMac {
         system.makeStream = { [self] id, _, _, _, _ in
             let stream = FakeStream()
             let rim = rims[id] ?? 0
-            stream.state.withLock { $0.rim = rim }
+            let isAttached = attached.contains(id)
+            stream.state.withLock { ($0.rim, $0.isAttached) = (rim, isAttached) }
             streams[id] = stream
             return stream
         }
@@ -370,6 +373,28 @@ struct SessionTests {
         #expect(mac.control.log == ["focus 1"])
         mac.control.isStuck = false
         #expect(try await log() == ["focus 1", "key a 1"])
+    }
+
+    /// Slack's are attached to its window, and would show all of that in the size of the menu.
+    @Test func attachedMenusAreCutOutOfTheScreen() async throws {
+        defer { mac.stop() }
+        try await mac.connect()
+        try await mac.float(1)
+        mac.attached = [5, 6]
+        func open(_ id: CGWindowID) {
+            mac.windows.append(WindowInfo(id: id, pid: 900, layer: 101, alpha: 1, frame: CGRect(x: 30, y: 50, width: 300, height: 250), isOnScreen: true, margin: 75))
+        }
+        func popup(_ id: UInt32) -> Popup? { mac.received.lazy.compactMap { if case .popups(let all) = $0 { all } else { nil } }.last?.first { $0.id == id } }
+        let seen = CGRect(x: 105, y: 125, width: 150, height: 100)
+        open(5)
+        try await eventually { popup(5)?.margin == 75 }
+        try await eventually { popup(5)?.frame == seen && mac.streams[5]?.state.withLock { $0.aims.last?.area } == seen }
+        #expect(popup(5)?.margin == 0 && popup(5)?.offset == CGPoint(x: 95, y: 115))
+        // The next one is right from the start.
+        mac.windows.removeAll { $0.id == 5 }
+        open(6)
+        try await eventually { popup(6) != nil && mac.streams[6]?.state.withLock { !$0.aims.isEmpty } == true }
+        #expect(mac.streams[6]?.state.withLock { $0.aims.map(\.area) } == [seen])
     }
 
     /// The client asks for the menus of a window right after opening it.

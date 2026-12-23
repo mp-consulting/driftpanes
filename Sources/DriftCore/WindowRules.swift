@@ -219,6 +219,13 @@ public enum WindowRules {
         return rim * 3 < min(width, height) ? rim : 0
     }
 
+    /// Whether there is something in the rim of a menu, which is invisible: then the picture isn't of the menu alone. In pixels.
+    public static func isRimDrawn(width: Int, height: Int, rim: Int, alpha: (_ x: Int, _ y: Int) -> UInt8) -> Bool {
+        guard rim >= 2, rim * 2 < min(width, height) else { return false }
+        let middle = rim / 2
+        return [(middle, height / 2), (width - 1 - middle, height / 2), (width / 2, middle), (width / 2, height - 1 - middle)].contains { alpha($0.0, $0.1) > 160 }
+    }
+
     /// Never less than nothing, whatever the other side says.
     public static func trimmed(_ frame: CGRect, by margin: CGFloat) -> CGRect {
         guard margin > 0, margin * 2 < min(frame.width, frame.height) else { return frame }

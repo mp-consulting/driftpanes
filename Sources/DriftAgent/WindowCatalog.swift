@@ -10,8 +10,10 @@ struct WindowTarget {
     var isPopup: Bool
     /// Set for a whole screen, where input goes to whatever is there, and for the ends of the menu bar.
     var screen: CGRect?
+    /// What the client doesn't show of it, all around.
+    var rim: CGFloat = 0
 
-    var frame: CGRect? { screen ?? WindowInfo.frame(of: id) }
+    var frame: CGRect? { screen ?? WindowInfo.frame(of: id).map { WindowRules.trimmed($0, by: rim) } }
 }
 
 /// One entry of the window server's list. Much cheaper to get than `SCShareableContent`.

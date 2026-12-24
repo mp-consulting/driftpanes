@@ -289,6 +289,16 @@ struct LockScreenTests {
         #expect(way.next(seeing: [twin(0, 0.8), twin(1, 0.9)]) == .click)
     }
 
+    /// macOS shows the field of whoever locked it again if it believes another switch is still under way.
+    @Test func givesUpWhenMacOSRefusesToSwitch() {
+        let list = [label("Ana Diaz", 0.8), label("Ben Nunez", 0.9)], other = [label("Ben Nunez", 0.87), label("Enter Password", 0.9)]
+        var way = LockScreenWay(to: "Ana Diaz", among: ["Ana Diaz", "Ben Nunez"])
+        // That it's someone else's field at first says nothing.
+        #expect(way.next(seeing: other) == .escape && way.next(seeing: other) == .escape && !way.wasRefused)
+        #expect(way.next(seeing: list) == .wait && way.next(seeing: list) == .click && way.next(seeing: other) == .escape && !way.wasRefused)
+        #expect(way.next(seeing: list) == .wait && way.next(seeing: list) == .click && way.next(seeing: other) == .giveUp && way.wasRefused)
+    }
+
     @Test func nobodyIsOnTheLockScreenTwice() {
         let users = ["Marino Lopes", "Marina Lopes", "Ana"], list = [label("Marina Lopes", 0.8), label("Marina Lopes", 0.85), label("Ana", 0.9)]
         #expect(LockScreen.step(toUnlock: users[1], among: users, seeing: list) == .wake && LockScreen.isUnclear(users[1], among: users, seeing: list))

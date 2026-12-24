@@ -121,9 +121,12 @@ public struct AgentStatus: Codable, Sendable, Equatable {
     public var appVersion: String?
     /// Hardware addresses that wake it, never to be logged. `nil` from agents older than this field.
     public var wakeAddresses: [String]?
+    /// The full names of everyone the lock screen lets in, while it's locked and fast user switching is on. `nil` otherwise, and from
+    /// agents older than this field. Never to be logged.
+    public var logins: [String]?
 
     /// Raise it whenever a message changes: client and agent only understand their own version.
-    public static let currentVersion = 18
+    public static let currentVersion = 19
 
     public init(name: String, canCapture: Bool, canControl: Bool, isLocked: Bool? = false, lockedSince: Date? = nil, user: String? = nil, version: Int? = currentVersion, appVersion: String? = nil) {
         self.name = name
@@ -146,6 +149,8 @@ public enum UnlockProblem: String, Codable, Sendable {
     case unclear
     /// The Mac shows that user's session now. This one stays locked.
     case otherSession
+    /// macOS there didn't switch to that user. Nothing was typed.
+    case switchRefused
 }
 /// What becomes of the client's microphone.
 public enum MicrophoneState: Codable, Sendable, Equatable {

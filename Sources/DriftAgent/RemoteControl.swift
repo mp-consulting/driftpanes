@@ -176,10 +176,8 @@ final class RemoteControl: InputControl {
         guard let user = Users.fullName(of: user) else { return .noSuchUser }
         releaseAll()
         guard let display = display.source else { return .notFound }
-        var isUnclear = false
-        guard await showPasswordField(of: user, on: display, without: apps, isUnclear: &isUnclear) else {
-            return !Permissions.isLocked ? nil : isUnclear ? .unclear : .notFound
-        }
+        if let problem = await showPasswordField(of: user, on: display, without: apps) { return Permissions.isLocked ? problem : nil }
+        guard Permissions.isLocked else { return nil }
         // Anything left from an earlier try.
         for _ in 0..<40 { guard await lockScreenKey(51) else { return nil } }
         let layout = KeyboardLayout.current()
@@ -197,12 +195,14 @@ final class RemoteControl: InputControl {
         return .stillLocked
     }
 
-    /// Goes from wherever the lock screen is to the password field of this user. False if it doesn't get there.
-    private func showPasswordField(of user: String, on display: SCDisplay, without apps: [SCRunningApplication], isUnclear: inout Bool) async -> Bool {
+    /// Goes from wherever the lock screen is to the password field of this user. Returns why if it doesn't get there.
+    private func showPasswordField(of user: String, on display: SCDisplay, without apps: [SCRunningApplication]) async -> UnlockProblem? {
         let users = Users.all.map(\.name)
         var way = LockScreenWay(to: user, among: users)
-        for _ in 0..<18 {
-            guard !Task.isCancelled, Permissions.isLocked else { return false }
+        // A busy Mac takes seconds to read each picture. The client waits longer than this (`RemoteLock.patience`).
+        let end = ContinuousClock.now + .seconds(75)
+        for _ in 0..<18 where ContinuousClock.now < end {
+            guard !Task.isCancelled, Permissions.isLocked else { return .notFound }
             guard let picture = await Thumbnail.picture(of: display, without: apps) else {
                 // The screen may still be coming on.
                 way.missed()
@@ -211,24 +211,23 @@ final class RemoteControl: InputControl {
             }
             let labels = await LockScreen.read(picture, users: users)
             let move = way.next(seeing: labels)
-            isUnclear = way.wasUnclear
             // Not what is written there: that's names.
             log.notice("Lock screen: \(move.rawValue, privacy: .public), \(labels.count) texts, \(picture.width)×\(picture.height)")
-            guard Permissions.isLocked else { return false }
+            guard Permissions.isLocked else { return .notFound }
             switch move {
-            case .type: return true
-            case .giveUp: return false
+            case .type: return nil
+            case .giveUp: return way.wasRefused ? .switchRefused : way.wasUnclear ? .unclear : .notFound
             case .wait: break
             case .click: clickLockScreen(way.target, of: display)
             case .clearAndClickBeside:
-                for _ in 0..<40 { guard await lockScreenKey(51) else { return false } }
+                for _ in 0..<40 { guard await lockScreenKey(51) else { return .notFound } }
                 clickLockScreen(Self.beside, of: display)
             case .clickBeside: clickLockScreen(Self.beside, of: display)
-            case .escape: guard await lockScreenKey(53) else { return false }
+            case .escape: guard await lockScreenKey(53) else { return .notFound }
             }
             try? await Task.sleep(for: .milliseconds(move == .wait ? 250 : 1000))
         }
-        return false
+        return way.wasUnclear ? .unclear : .notFound
     }
 
     private static let beside = CGPoint(x: 0.2, y: 0.5)

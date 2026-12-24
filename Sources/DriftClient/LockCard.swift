@@ -10,18 +10,30 @@ final class RemoteLock {
     /// Who to unlock it as. The user of the windows unless changed, and kept between the cards of all windows.
     var user: String
     let defaultUser: String
+    /// Everyone who can log in there. Empty if that Mac doesn't say.
+    var logins: [String]
     /// The password is on its way.
     private(set) var isUnlocking = false
     /// The user went to Screen Sharing instead.
     private(set) var isInScreenSharing = false
     private(set) var problem: String?
+    /// The agent gives up before that: it may first wait for the screen, then look for the password field for 75 s.
+    private static let patience = Duration.seconds(120)
     @ObservationIgnored private let send: (String, String) -> Void
     @ObservationIgnored private let openScreen: () async throws -> Void
     @ObservationIgnored private var timeout: Task<Void, Never>?
 
-    init(name: String, since: Date? = nil, user: String = "", send: @escaping (String, String) -> Void, openScreen: @escaping () async throws -> Void) {
+    init(name: String, since: Date? = nil, user: String = "", logins: [String] = [], send: @escaping (String, String) -> Void, openScreen: @escaping () async throws -> Void) {
         (self.name, self.since, self.send, self.openScreen) = (name, since, send, openScreen)
+        self.logins = logins
         (self.user, defaultUser) = (user, user)
+    }
+
+    /// For the menu of users, always with the chosen one. `nil` if there is nothing to choose from: then the name is typed.
+    var choices: [String]? {
+        let missing = [defaultUser, user].filter { !$0.isEmpty && !logins.contains($0) }
+        let all = logins + Set(missing).sorted()
+        return logins.isEmpty || all.count < 2 ? nil : all
     }
 
     /// Tries once. A wrong password too often makes macOS wait longer each time.
@@ -33,7 +45,7 @@ final class RemoteLock {
         problem = nil
         send(user, password)
         timeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(45))
+            try? await Task.sleep(for: Self.patience)
             guard !Task.isCancelled else { return }
             self?.fail("\(self?.name ?? "") didn't answer.")
         }
@@ -46,6 +58,7 @@ final class RemoteLock {
         case .noSuchUser: fail("\(name) has no user \u{201C}\(user)\u{201D}.")
         case .notFound: fail("Couldn't find \(user.isEmpty ? "the user" : user) on the lock screen. Nothing was typed.")
         case .unclear: fail("Someone else on \(name) has nearly the same name, so it wasn't clear whose password field it was. Nothing was typed.")
+        case .switchRefused: fail("macOS on \(name) didn't switch to \(user). Nothing was typed. Screen Sharing may get you there.")
         case .otherSession: fail("\(name) shows \(user)'s session now. These windows stay locked.")
         }
     }
@@ -81,11 +94,24 @@ struct UnlockForm: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            TextField("User on \(lock.name)", text: $lock.user, prompt: Text("User"))
-                .labelsHidden()
-                .textFieldStyle(.roundedBorder)
-                .onSubmit { isFocused = true }
-                .disabled(lock.isUnlocking)
+            Group {
+                if let choices = lock.choices {
+                    Picker("User on \(lock.name)", selection: $lock.user) {
+                        // An agent that doesn't know its own user.
+                        if lock.user.isEmpty { Text("Choose a User").tag("") }
+                        ForEach(choices, id: \.self) { Text($0).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .fillsWidth()
+                    .onChange(of: lock.user) { isFocused = true }
+                } else {
+                    TextField("User on \(lock.name)", text: $lock.user, prompt: Text("User"))
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { isFocused = true }
+                }
+            }
+            .labelsHidden()
+            .disabled(lock.isUnlocking)
             SecureField("Password for \(lock.name)", text: $password, prompt: Text("Password"))
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
@@ -120,6 +146,13 @@ struct UnlockForm: View {
     private func unlock() {
         lock.unlock(with: password)
         password = ""
+    }
+}
+
+private extension View {
+    /// As wide as the fields below it. Before macOS 26 a menu does that by itself.
+    @ViewBuilder func fillsWidth() -> some View {
+        if #available(macOS 26, *) { buttonSizing(.flexible) } else { frame(maxWidth: .infinity) }
     }
 }
 

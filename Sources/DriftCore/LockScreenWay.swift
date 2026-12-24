@@ -22,10 +22,15 @@ public struct LockScreenWay: Sendable {
     private var hasChosen = false
     private var isSure = false
     private var lost = 0
+    private var refusals = 0
     /// Where to click.
     public private(set) var target = CGPoint.zero
     /// Whether there was a name that could be this user's or someone else's.
     public private(set) var wasUnclear = false
+
+    /// macOS went to someone else's field instead, each time this user's name was clicked. It does that while it believes that another
+    /// switch between users is still under way, which can last until a restart.
+    public var wasRefused: Bool { refusals > 1 }
 
     /// `users` are the names of everyone with an account.
     public init(to user: String, among users: [String]) { (self.user, self.users) = (user, users) }
@@ -59,8 +64,9 @@ public struct LockScreenWay: Sendable {
             // A click brings up the names or a field, Esc goes from a field to the list. With something typed already it may only clear that.
             return [.clearAndClickBeside, .clickBeside, .escape][lost % 3]
         case .goBack:
+            if hasChosen { refusals += 1 }
             (isSure, hasChosen) = (false, false)
-            return .escape
+            return wasRefused ? .giveUp : .escape
         case .noSuchUser: return .giveUp
         }
     }

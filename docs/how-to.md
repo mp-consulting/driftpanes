@@ -98,7 +98,7 @@ Right-click an app in that Dock for its windows, a new window, or to quit it the
 
 ## How to unlock the other Mac
 
-Click **Unlock…** on one of its windows and enter the password. To unlock another account, change the user first. If that doesn't work, use Screen Sharing instead.
+Click **Unlock…** on one of its windows and enter the password. To unlock another account, choose the user first. The menu has everyone who can log in there; if fast user switching is off on that Mac, or it has only one account, there is a text field instead. If that doesn't work, use Screen Sharing instead.
 
 ## How to wake the other Mac
 

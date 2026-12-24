@@ -577,6 +577,27 @@ struct ClientTests {
         try await eventually { clicks == 1 }
     }
 
+    @Test func offersTheLoginsOfALockedMac() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        var status = AgentStatus(name: "Fake", canCapture: true, canControl: true, isLocked: true, user: "Ana")
+        agent.peer?.send(.status(status))
+        try await eventually { model.lock != nil }
+        let lock = try #require(model.lock)
+        #expect(lock.choices == nil)
+        status.logins = ["Ana", "Ben"]
+        agent.peer?.send(.status(status))
+        try await eventually { lock.choices == ["Ana", "Ben"] }
+        #expect(lock.user == "Ana" && model.lock === lock)
+        // What is chosen has to be in the menu.
+        lock.user = "Cleo"
+        #expect(lock.choices == ["Ana", "Ben", "Cleo"])
+        lock.user = "Ana"
+        status.logins = ["Ana"]
+        agent.peer?.send(.status(status))
+        try await eventually { lock.choices == nil }
+    }
+
     @Test func blackScreenLastsUntilSomeoneThereEndsIt() async throws {
         defer { finish() }
         let controller = try await connectAndFloat()

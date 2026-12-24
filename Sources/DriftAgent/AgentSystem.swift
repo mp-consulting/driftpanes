@@ -17,6 +17,8 @@ struct AgentSystem {
         State(canCapture: Permissions.canCapture, canControl: Permissions.canControl, isLocked: Permissions.isLocked,
               lockedSince: Permissions.lockedSince, user: Users.current)
     }
+    /// Who can log in on the lock screen. `nil` without fast user switching.
+    var logins: () -> [String]? = { Users.logins }
     var mainDisplay: () -> CGDirectDisplayID = { CGMainDisplayID() }
     /// Returns at once. A big screen takes seconds to come on.
     var wakeScreen: () -> Void = {

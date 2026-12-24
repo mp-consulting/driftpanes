@@ -831,8 +831,9 @@ final class ClientModel {
             unlockedFrom = nil
         } else if let lock {
             if lock.since != status.lockedSince { lock.since = status.lockedSince }
+            if lock.logins != status.logins ?? [] { lock.logins = status.logins ?? [] }
         } else {
-            lock = RemoteLock(name: name, since: status.lockedSince, user: status.user ?? "") { [weak self] in
+            lock = RemoteLock(name: name, since: status.lockedSince, user: status.user ?? "", logins: status.logins ?? []) { [weak self] in
                 self?.link.send(.unlock(user: $0, password: $1))
             } openScreen: { [weak self] in try await self?.openScreenSharing() }
         }

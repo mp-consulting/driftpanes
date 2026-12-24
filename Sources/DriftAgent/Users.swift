@@ -1,3 +1,4 @@
+import Collaboration
 import Foundation
 
 /// The people with an account on this Mac.
@@ -20,6 +21,18 @@ enum Users {
             if !name.isEmpty, !users.contains(where: { $0.account == account }) { users.append((account, name)) }
         }
         return users
+    }()
+
+    /// Who can log in on the lock screen, by full name. `nil` without fast user switching: only the current user can then.
+    static var logins: [String]? {
+        let isOn = CFPreferencesCopyValue("MultipleSessionEnabled" as CFString, kCFPreferencesAnyApplication, kCFPreferencesAnyUser, kCFPreferencesAnyHost) as? Bool
+        return isOn == false ? nil : visible
+    }
+
+    /// Without the accounts that macOS hides there, such as "nobody".
+    private static let visible: [String] = {
+        let names = all.filter { CBIdentity(name: $0.account, authority: .local())?.isHidden != true }.map(\.name)
+        return Set(names).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }()
 
     /// Takes either name.

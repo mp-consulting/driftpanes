@@ -86,6 +86,7 @@ final class FakeMac {
     var dropped: [String] = []
     var icons: [pid_t: [CGRect]] = [901: [CGRect(x: 706, y: 3, width: 24, height: 24)], 902: [CGRect(x: 900, y: 0, width: 90, height: 30)]]
     var frontmostApp: pid_t = 900
+    var logins: [String]? = ["Ana", "Ben"]
     var wakeAddresses = ["3c:22:fb:01:02:03"]
     var isSearchStuck = false
     /// How long listing the windows takes.
@@ -124,6 +125,7 @@ final class FakeMac {
     init(port: UInt16 = 0) {
         var system = AgentSystem()
         system.state = { [self] in state }
+        system.logins = { [self] in logins }
         system.loadCatalog = { [self] _, attached in
             if listingTime > .zero { try await Task.sleep(for: listingTime) }
             let all = windows.map { WindowCatalog.Window(id: $0.id, pid: $0.pid, title: $0.title, frame: $0.frame, isOnScreen: true) }
@@ -357,6 +359,18 @@ struct SessionTests {
         // Only keys going up, so that none stays down, and the whole screen.
         #expect(try await log() == ["key a 1", "key b \(RemoteWindow.screenID(0))"])
         #expect(mac.received.contains(.clicked(windowID: 1, problem: .locked)))
+    }
+
+    @Test func saysWhoCanLogInOnlyWhileLocked() async throws {
+        defer { mac.stop() }
+        func logins() -> [[String]?] { mac.received.compactMap { if case .status(let status) = $0 { .some(status.logins) } else { nil } } }
+        try await mac.connect()
+        try await eventually { !logins().isEmpty }
+        #expect(logins().allSatisfy { $0 == nil })
+        mac.state.isLocked = true
+        try await eventually { logins().last == ["Ana", "Ben"] }
+        mac.logins = nil
+        try await eventually { logins().last == .some(nil) }
     }
 
     /// macOS doesn't list a screen that is asleep.

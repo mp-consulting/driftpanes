@@ -100,6 +100,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 - With several users logged in, a password field shows no name (macOS 27.3): Esc leads from it to the list, a click on a name there to that user's
   field, again without one. So `LockScreenWay` types into a field without a name only right after its own click on the right one, forgets that click
   when a picture is missing, and has to see everything twice.
+- `loginwindow` can believe for hours that a switch between users is still under way (27.3: `switchToUser called with mSwitchInProgress already` in its log).
+  A click on another user's name then leads back to the field of whoever locked the screen. `LockScreenWay` gives up after two of those (`wasRefused`).
 - On a wide screen, text recognition misses names that small on a busy wallpaper, so `LockScreen.read` also gives it the middle in enlarged pieces.
   Test it on a busy background: on a plain one everything is found. The agent's log has every step on the lock screen, without the names.
 - Text recognition blocks its thread while it waits for Swift's own threads, which are as few as the cores, so `LockScreen.read` runs it on a queue of its own.

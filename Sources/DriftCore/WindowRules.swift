@@ -193,6 +193,9 @@ public enum WindowRules {
         return brightness.map { UInt8(min(255, Int($0) * 255 / solid)) }
     }
 
+    /// Alerts have the rim of `menuMargin`, too. One that stands for its app is listed without it.
+    public static func hasRim(layer: Int) -> Bool { layer == 101 || layer == 8 }
+
     /// The invisible rim around a menu since macOS 27. Its window has a hidden twin of the same app, exactly as big as the menu.
     /// Menus that apps draw themselves have neither.
     public static func menuMargin(of frame: CGRect, twins: [CGRect]) -> CGFloat {

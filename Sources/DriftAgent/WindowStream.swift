@@ -55,6 +55,7 @@ nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput,
     private let peer: PeerConnection
     private let onStop: @Sendable (String) -> Void
     private let queue: DispatchQueue
+    private var isStarted = false
     /// `nil` for a whole screen.
     private let window: SCWindow?
     /// A whole Retina screen is more than a window here can show, and too much for most networks.
@@ -97,6 +98,7 @@ nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput,
         let scale = Double(filter.pointPixelScale)
         queue.sync { self.stream = stream; pixelsPerPoint = scale }
         try await stream.startCapture()
+        queue.sync { isStarted = true }
     }
 
     func update(_ aim: Aim, changesFilter: Bool) async throws {
@@ -234,7 +236,8 @@ nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput,
     }
 
     func stream(_ stream: SCStream, didStopWithError error: any Error) {
-        onStop(error.localizedDescription)
+        // One that never started throws, and may be tried again.
+        if queue.sync(execute: { isStarted }) { onStop(error.localizedDescription) }
     }
 
     /// Whether the picture shows the window on its way into the Dock.

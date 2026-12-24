@@ -166,6 +166,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
   Status menus are on layer 101, popovers often on 25, with any owner, so what opens is told by when and where it appears.
 - Since macOS 27 the window of a menu has an invisible rim of 75 points, so one that hangs from the menu bar begins above it. A hidden twin of the
   same app has the menu's own frame (`WindowRules.menuMargin`); menus that apps draw themselves have neither. The client cuts the rim off (`Popup.margin`).
+  Alerts (layer 8) have the same rim and twin. One that is all its app has is listed as a window without it (`WindowCatalog.Window.rim`), and cut out of the display with what is behind: it's glass, too.
+- Under heavy load (seen at 400 on 8 cores) macOS refused captures of both agents for some minutes with `userDeclined`, though they were allowed, and then let them through again. `FloatedWindows.begin` tries again.
 - Panels that draw their own shadow leave a see-through rim for it, which video would show as gray. `WindowStream.shape` measures it in the picture
   (`WindowRules.seeThroughRim`), and it's cut off like that of a menu.
 - What is chosen from such a menu may open anywhere, from any app (Panes' grid: layer 101, mid-screen). `FloatedMenuBar` takes what appears within 3 s of the

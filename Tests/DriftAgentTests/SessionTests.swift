@@ -52,10 +52,11 @@ final class FakeControl: InputControl {
 }
 
 nonisolated final class FakeStream: WindowStreaming {
-    struct State { var keyframes = 0, isStarted = false, startTime = Duration.zero, isStopped = false, aims: [WindowStream.Aim] = [], measured: [CGRect] = [], rim = 0.0, isAttached = false }
+    struct State { var keyframes = 0, isStarted = false, startTime = Duration.zero, isStopped = false, aims: [WindowStream.Aim] = [], measured: [CGRect] = [], rim = 0.0, isAttached = false, refusals = 0 }
     let state = OSAllocatedUnfairLock(initialState: State())
     func start(_ aim: WindowStream.Aim) async throws {
         state.withLock { $0.aims.append(aim) }
+        if state.withLock({ $0.refusals -= 1; return $0.refusals >= 0 }) { throw SCStreamError(.userDeclined) }
         let time = state.withLock { $0.startTime }
         if time > .zero { try await Task.sleep(for: time) }
         state.withLock { $0.isStarted = true }
@@ -96,6 +97,8 @@ final class FakeMac {
     var rims: [CGWindowID: Double] = [:]
     /// Menus that come with their window when they are captured by themselves.
     var attached: Set<CGWindowID> = []
+    /// How often macOS refuses a capture before it lets it through.
+    var refusals = 0
     /// How long a capture takes to start.
     var startTime = Duration.zero
     var screenSize = CGSize(width: 1000, height: 800)
@@ -131,11 +134,12 @@ final class FakeMac {
         system.logins = { [self] in logins }
         system.loadCatalog = { [self] _, attached in
             if listingTime > .zero { try await Task.sleep(for: listingTime) }
-            let all = windows.map { WindowCatalog.Window(id: $0.id, pid: $0.pid, title: $0.title, frame: $0.frame, isOnScreen: true) }
+            let all = windows.map { WindowCatalog.Window(id: $0.id, pid: $0.pid, title: $0.title, frame: $0.layer == 8 ? $0.visibleFrame : $0.frame, rim: $0.layer == 8 ? $0.margin : 0, isOnScreen: true) }
             return WindowCatalog(
                 all: Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) }),
                 listed: [RemoteWindow(id: RemoteWindow.screenID(0), app: "Whole Screen", title: "Screen", frame: CGRect(origin: .zero, size: screenSize))]
-                    + windows.filter { $0.layer == 0 && !attached.contains($0.id) }.map { RemoteWindow(id: $0.id, app: "App", title: $0.title, frame: $0.frame) },
+                    + windows.filter { window in !attached.contains(window.id) && WindowRules.isMainLayer(window.layer, hasOrdinaryWindow: windows.contains { $0.pid == window.pid && $0.layer == 0 }) }
+                        .map { RemoteWindow(id: $0.id, app: "App", title: $0.title, frame: $0.visibleFrame) },
                 displays: isAsleep() ? [] : [.init(id: 1, frame: CGRect(origin: .zero, size: screenSize))]
                     + (hasSecondScreen ? [.init(id: 2, frame: CGRect(x: 5000, y: 0, width: 1000, height: 800))] : []))
         }
@@ -190,8 +194,8 @@ final class FakeMac {
             let stream = FakeStream()
             let rim = rims[id] ?? 0
             let isAttached = attached.contains(id)
-            let startTime = startTime
-            stream.state.withLock { ($0.rim, $0.isAttached, $0.startTime) = (rim, isAttached, startTime) }
+            let startTime = startTime, refusals = refusals
+            stream.state.withLock { ($0.rim, $0.isAttached, $0.startTime, $0.refusals) = (rim, isAttached, startTime, refusals) }
             streams[id] = stream
             return stream
         }
@@ -199,6 +203,7 @@ final class FakeMac {
             dropped += files.map { (try? String(contentsOf: $0, encoding: .utf8)) ?? "missing" }
             return true
         }
+        system.captureRetry = .milliseconds(20)
         system.droppedFolder = folder.appending(path: "Dropped")
         server = AgentServer(directory: folder, port: port, isAnnounced: false, system: system)
     }
@@ -456,6 +461,43 @@ struct SessionTests {
         try await mac.float(1)
         mac.windows[0].frame.size.width = 500
         try await eventually { mac.streams[1]?.state.withLock { $0.isStarted && $0.aims.last?.area.width == 500 } == true }
+    }
+
+    /// Its window is 75 points wider than what can be seen of it, on every side.
+    @Test func anAlertThatIsAllThereIsComesWithoutItsRim() async throws {
+        defer { mac.stop() }
+        let whole = CGRect(x: 100, y: 100, width: 410, height: 480), seen = CGRect(x: 175, y: 175, width: 260, height: 330)
+        mac.windows.append(WindowInfo(id: 9, pid: 905, layer: 8, alpha: 1, frame: whole, isOnScreen: true, margin: 75))
+        try await mac.connect()
+        try await mac.float(9)
+        let lists = { mac.received.compactMap { if case .windows(let all) = $0 { all.first { $0.id == 9 }?.frame } else { nil } } }
+        #expect(lists().allSatisfy { $0 == seen } && !lists().isEmpty)
+        #expect(mac.streams[9]?.state.withLock { $0.aims.first?.area == seen && $0.aims.first?.hasBackground == true } == true)
+        // The corners are measured without anything behind it.
+        try await eventually { mac.streams[9]?.state.withLock { $0.measured.first?.size } == whole.size }
+        try await eventually { mac.received.contains(.cornerRadius(windowID: 9, points: 16)) }
+        mac.peer?.send(.resize(windowID: 9, size: CGSize(width: 500, height: 500), fills: false))
+        mac.peer?.send(.focus(windowID: 9))
+        try await eventually { mac.control.log.contains("focus 9") }
+        #expect(!mac.control.log.contains { $0.hasPrefix("resize") })
+        // It isn't taken for a change of size on every look.
+        try await Task.sleep(for: .milliseconds(400))
+        let count = lists().count
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(lists().count == count)
+    }
+
+    @Test func goesOnWhenMacOSRefusesACaptureForAMoment() async throws {
+        defer { mac.stop() }
+        try await mac.connect()
+        mac.refusals = 3
+        try await mac.float(1)
+        try await eventually { mac.streams[1]?.state.withLock { $0.isStarted } == true }
+        #expect(!mac.received.contains { if case .streamFailed = $0 { true } else { false } })
+        // Not when it's really not allowed.
+        mac.state.canCapture = false
+        mac.peer?.send(.startStream(windowID: 2))
+        try await eventually { mac.received.contains { if case .streamFailed(2, _) = $0 { true } else { false } } }
     }
 
     /// Slack's are attached to its window, and would show all of that in the size of the menu.

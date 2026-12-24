@@ -48,7 +48,7 @@ final class WindowPictures {
             // The floating windows' video matters more.
             guard !Task.isCancelled, peer.unsentBytes < Backlog.background else { return }
             let taken = if let display = windows.catalog.display(window.id)?.source { await Thumbnail.capture(display, without: windows.hiddenApps, width: width) }
-                else if let source = windows.catalog.all[window.id]?.source { await Thumbnail.capture(source, width: width) }
+                else if let source = windows.catalog.all[window.id]?.source { await Thumbnail.capture(source, rim: windows.catalog.all[window.id]?.rim ?? 0, width: width) }
                 else { Data?.none }
             guard let picture = taken, !Task.isCancelled, sentPictures[window.id] != picture else { continue }
             sentPictures[window.id] = picture

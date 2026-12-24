@@ -37,7 +37,7 @@ final class PopupTracker {
     }
 
     private func look(at onScreen: [WindowInfo], focused: CGWindowID?) -> (found: [Popup], opened: [CGWindowID]) {
-        let frames = Dictionary(onScreen.map { ($0.id, $0.frame) }, uniquingKeysWith: { first, _ in first })
+        let frames = Dictionary(onScreen.map { ($0.id, $0.visibleFrame) }, uniquingKeysWith: { first, _ in first })
         let floating = windows.floating
         let owners = Dictionary(grouping: floating.filter { frames[$0] != nil }) { windows.pid(of: $0) ?? 0 }
 

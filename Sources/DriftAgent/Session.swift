@@ -194,7 +194,8 @@ final class Session {
         case .fitScreen(let id, let size): await fitScreen(id, to: size)
         case .resize(let id, let size, let fills):
             guard let window = windows.target(id), window.screen == nil else { return }
-            await resizer.resize(window, to: size, fills: fills)
+            // An alert has the size it has.
+            if window.rim == 0 { await resizer.resize(window, to: size, fills: fills) }
             // Always answer: if the app refused the size, the client must snap back.
             Task {
                 try? await Task.sleep(for: .milliseconds(100))
@@ -202,7 +203,7 @@ final class Session {
                 await refresh()
             }
         case .resizing(let id, let size):
-            if let window = windows.target(id), window.screen == nil { await resizer.follow(window, to: size) }
+            if let window = windows.target(id), window.screen == nil, window.rim == 0 { await resizer.follow(window, to: size) }
         case .performMenuItem(let id, let path, let title): await performMenuItem(id, path: path, title: title)
         case .quitApp(let id):
             guard let window = windows.target(id), window.screen == nil, let app = NSRunningApplication(processIdentifier: window.pid) else { return }
@@ -471,7 +472,7 @@ final class Session {
         let chosen = menuBar.opened(in: onScreen)
         var (opened, hasNewApp) = await popups.track(onScreen, focused: control.focusedID, menuBar: menuBar.popups(in: onScreen))
         opened += chosen.filter { !opened.contains($0) }
-        let frames = Dictionary(onScreen.map { ($0.id, $0.frame) }, uniquingKeysWith: { first, _ in first })
+        let frames = Dictionary(onScreen.map { ($0.id, $0.visibleFrame) }, uniquingKeysWith: { first, _ in first })
         let floating = windows.floating
         // Whole screens aren't among the windows.
         let sizeChanged = resizer.resizing == nil && (sentWindows ?? []).contains {

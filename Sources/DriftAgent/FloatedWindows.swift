@@ -44,6 +44,11 @@ final class FloatedWindows {
     func isStreaming(_ id: CGWindowID) -> Bool { streams[id] != nil }
     func pid(of id: CGWindowID) -> pid_t? { catalog.all[id]?.pid }
 
+    /// What the client doesn't show all around: of a menu that is cut out, or of an alert that is a window of its own.
+    private func rim(of id: CGWindowID) -> CGFloat {
+        cutMenus[id] ?? (popups.contains { $0.id == id } ? 0 : catalog.all[id]?.rim ?? 0)
+    }
+
     /// Input only ever reaches windows the user has floated, and their pop-ups. Floating a whole screen opens up all of it,
     /// showing the menu bar only that.
     func target(_ id: CGWindowID) -> WindowTarget? {
@@ -56,7 +61,7 @@ final class FloatedWindows {
             return catalog.display(id).map { WindowTarget(id: id, pid: 0, title: "", isPopup: false, screen: $0.frame) }
         }
         guard let window = catalog.all[id], let pid = window.pid else { return nil }
-        return WindowTarget(id: id, pid: pid, title: window.title, isPopup: popups.contains { $0.id == id }, rim: cutMenus[id] ?? 0)
+        return WindowTarget(id: id, pid: pid, title: window.title, isPopup: popups.contains { $0.id == id }, rim: rim(of: id))
     }
 
     func end() {
@@ -84,12 +89,12 @@ final class FloatedWindows {
             Task { @MainActor in self?.stopped(id, reason: reason, isPopup: isPopup) }
         }
         streams[id] = stream
-        let aim = currentAim(id, at: WindowRules.trimmed(system.frame(id) ?? frame, by: cutMenus[id] ?? 0))
+        let aim = currentAim(id, at: system.frame(id).map { WindowRules.trimmed($0, by: rim(of: id)) } ?? frame)
         aims[id] = aim
         // On its own: on a busy Mac this takes seconds, and input to other windows must not wait for it.
         Task {
             do {
-                try await stream.start(aim)
+                try await begin(stream, id, aim)
             } catch {
                 if streams[id] === stream { stopped(id, reason: error.localizedDescription, isPopup: isPopup) }
                 return
@@ -105,20 +110,36 @@ final class FloatedWindows {
                 guard streams[id] === stream, let aim = aims[id] else { return }
                 // With something behind it the corners can't be measured.
                 if cutMenus[id] != nil { return peer.send(.cornerRadius(windowID: id, points: WindowRules.menuCornerRadius)) }
-                let size = isPopup ? aim.area.size : frame.size
+                let rim = isPopup ? 0 : rim(of: id), margin = isPopup ? aim.margin : rim
+                let size = isPopup ? aim.area.size : (catalog.all[id]?.frame ?? frame).insetBy(dx: -rim, dy: -rim).size
                 // By itself a sheet would come with its window, whose corners differ.
                 let picture = sheets.contains(id) ? aim
-                    : WindowStream.Aim(area: CGRect(origin: .zero, size: size), margin: aim.margin)
+                    : WindowStream.Aim(area: CGRect(origin: .zero, size: size), margin: margin)
                 let findsRim = isPopup && aim.margin == 0 && !sheets.contains(id)
+                let isMenu = popups.contains { $0.id == id && $0.isMenu }
                 if let shape = await stream.shape(for: picture, findsRim: findsRim), streams[id] === stream {
                     // The next look at the screen cuts it out.
                     if shape.isAttached, let pid = window?.pid { attachingApps.insert(pid) }
                     // The client knows the corners of macOS's own menus.
-                    if (shape.cornerRadius > 0 && aim.margin == 0) || !isPopup { peer.send(.cornerRadius(windowID: id, points: shape.cornerRadius)) }
+                    if (shape.cornerRadius > 0 && (aim.margin == 0 || !isMenu)) || !isPopup { peer.send(.cornerRadius(windowID: id, points: shape.cornerRadius)) }
                     // The next look at the screen passes it on. While it opens, a panel may still be too faint to tell.
                     if findsRim, shape.rim >= 2 { rims[id] = shape.rim }
                 }
                 if isPopup { try? await Task.sleep(for: .milliseconds(700)) }
+            }
+        }
+    }
+
+    /// A Mac under heavy load may refuse captures for a minute, though they are allowed. The client goes on waiting for a picture then.
+    private func begin(_ stream: any WindowStreaming, _ id: CGWindowID, _ aim: WindowStream.Aim) async throws {
+        let start = ContinuousClock.now
+        while true {
+            do {
+                return try await stream.start(aims[id] ?? aim)
+            } catch let error as SCStreamError where error.code == .userDeclined && system.state().canCapture && start.duration(to: .now) < .seconds(90) {
+                log.notice("Capture was refused, though it's allowed. Trying again")
+                try await Task.sleep(for: system.captureRetry)
+                guard streams[id] === stream else { return }
             }
         }
     }
@@ -166,7 +187,8 @@ final class FloatedWindows {
     private func currentAim(_ id: CGWindowID, at frame: CGRect, withRoom: Bool = false) -> WindowStream.Aim {
         if let display = catalog.display(id) { return WindowStream.Aim(area: display.frame, display: display.source, hiddenApps: hiddenApps) }
         if RemoteWindow.isMenuBar(id) { return WindowStream.Aim(area: frame, display: catalog.displays.first?.source, hiddenApps: hiddenApps) }
-        if cutMenus[id] != nil, let display = catalog.displays.first(where: { $0.frame.contains(frame) }) {
+        // Alone, an alert is glass on black.
+        if rim(of: id) > 0, let display = catalog.displays.first(where: { $0.frame.contains(frame) }) {
             // The curtain is above everything, menus included.
             let own = catalog.apps.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
             return WindowStream.Aim(area: frame, display: display.source, hiddenApps: own, hasBackground: true)

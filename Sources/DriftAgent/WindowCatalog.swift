@@ -27,19 +27,17 @@ nonisolated struct WindowInfo {
     var title = ""
     /// `false` while minimized, hidden or on another Space.
     var isOnScreen = false
-    /// The invisible rim of a menu.
+    /// The invisible rim of a menu or an alert.
     var margin: CGFloat = 0
     var visibleFrame: CGRect { WindowRules.trimmed(frame, by: margin) }
 
-    private static let menuLayer = Int(CGWindowLevelForKey(.popUpMenuWindow))
-
-    /// Also knows how much of a menu can be seen, which takes a look at the hidden windows.
+    /// Also knows how much of a menu or an alert can be seen, which takes a look at the hidden windows.
     static func onScreenWithMargins() -> [WindowInfo] {
         var shown = onScreen()
-        guard shown.contains(where: { $0.layer == menuLayer }) else { return shown }
-        let twins = Dictionary(grouping: list(.optionAll, relativeTo: kCGNullWindowID).filter { $0.layer == menuLayer && !$0.isOnScreen }, by: \.pid)
-        for index in shown.indices where shown[index].layer == menuLayer {
-            shown[index].margin = WindowRules.menuMargin(of: shown[index].frame, twins: (twins[shown[index].pid] ?? []).map(\.frame))
+        guard shown.contains(where: { WindowRules.hasRim(layer: $0.layer) }) else { return shown }
+        let twins = Dictionary(grouping: list(.optionAll, relativeTo: kCGNullWindowID).filter { WindowRules.hasRim(layer: $0.layer) && !$0.isOnScreen }, by: \.pid)
+        for index in shown.indices where WindowRules.hasRim(layer: shown[index].layer) {
+            shown[index].margin = WindowRules.menuMargin(of: shown[index].frame, twins: (twins[shown[index].pid] ?? []).filter { $0.layer == shown[index].layer }.map(\.frame))
         }
         return shown
     }
@@ -77,7 +75,10 @@ struct WindowCatalog {
         /// `nil` for the system's own.
         var pid: pid_t?
         var title: String
+        /// Without the rim.
         var frame: CGRect
+        /// The invisible rim of an alert that is listed like a window.
+        var rim: CGFloat = 0
         var isOnScreen: Bool
         var source: SCWindow?
     }
@@ -110,6 +111,9 @@ struct WindowCatalog {
                   let app = window.owningApplication, app.processID != ownID, !app.applicationName.isEmpty else { return false }
             return window.isOnScreen && WindowRules.isMainLayer(window.windowLayer, hasOrdinaryWindow: ordinary.contains(app.processID)) && WindowRules.isListable(window.frame.size)
         }
+        let isAlert = Set(listed.filter { $0.windowLayer != 0 }.map(\.windowID))
+        let rims = isAlert.isEmpty ? [:] : Dictionary(WindowInfo.onScreenWithMargins().filter { isAlert.contains($0.id) }.map { ($0.id, $0.margin) }, uniquingKeysWith: { first, _ in first })
+        func frame(_ window: SCWindow) -> CGRect { WindowRules.trimmed(window.frame, by: rims[window.windowID] ?? 0) }
         let displays = content.displays.sorted { ($0.displayID == CGMainDisplayID() ? 0 : 1, $0.displayID) < ($1.displayID == CGMainDisplayID() ? 0 : 1, $1.displayID) }
         let screens = displays.enumerated().map { index, display in
             let screen = NSScreen.screens.first { $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID == display.displayID }
@@ -119,11 +123,11 @@ struct WindowCatalog {
         }
         return WindowCatalog(
             all: Dictionary(content.windows.map {
-                ($0.windowID, Window(id: $0.windowID, pid: $0.owningApplication?.processID, title: $0.title ?? "", frame: $0.frame, isOnScreen: $0.isOnScreen, source: $0))
+                ($0.windowID, Window(id: $0.windowID, pid: $0.owningApplication?.processID, title: $0.title ?? "", frame: frame($0), rim: rims[$0.windowID] ?? 0, isOnScreen: $0.isOnScreen, source: $0))
             }, uniquingKeysWith: { first, _ in first }),
             listed: screens + listed.map {
                 RemoteWindow(id: $0.windowID, app: $0.owningApplication?.applicationName ?? "", title: $0.title ?? "",
-                             frame: $0.frame, isOnScreen: $0.isOnScreen)
+                             frame: frame($0), isOnScreen: $0.isOnScreen)
             }.sorted { ($0.app, $0.title, $0.id) < ($1.app, $1.title, $1.id) },
             displays: displays.map { Display(id: $0.displayID, frame: $0.frame, source: $0) }, apps: content.applications)
     }

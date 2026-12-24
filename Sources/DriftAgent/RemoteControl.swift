@@ -116,16 +116,16 @@ final class RemoteControl: InputControl {
     /// That way the window isn't confined to the remote screen, and moving it has no lag.
     func handOverDrag(of window: WindowTarget) -> Bool {
         guard let start = drag?.start, let pressedAt = drag?.pressedAt, drag?.id == window.id, drag?.isHandedOver == false,
-              let current = WindowInfo.frame(of: window.id), WindowRules.isMoved(from: start, to: current) else { return false }
+              let current = window.frame, WindowRules.isMoved(from: start, to: current) else { return false }
         drag?.isHandedOver = true
         mapper = PointerMapper()
-        let element = Accessibility.window(pid: window.pid, frame: current, title: window.title)
+        let element = element(for: window)
         if heldButtons.remove(0) != nil {
             // Without Accessibility, drag it back.
             if element == nil { postMouse(.drag, button: 0, at: pressedAt, clickCount: 1, modifiers: 0) }
             postMouse(.up, button: 0, at: lastPoint, clickCount: 1, modifiers: 0)
         }
-        if let element { Accessibility.set(position: start.origin, of: element) }
+        if let element { Accessibility.set(position: CGPoint(x: start.minX - window.rim, y: start.minY - window.rim), of: element) }
         return true
     }
 
@@ -297,7 +297,7 @@ final class RemoteControl: InputControl {
         await WindowServer.raise(window)
         var hasAskedAgain = false
         while true {
-            guard let frame = WindowInfo.frame(of: window.id) else { return false }
+            guard let frame = window.frame else { return false }
             let place = point(frame)
             switch RaiseRules.next(isOnTop: Self.isOnTop(window, at: place, frame: frame), isReachable: Self.isReachable(window, at: place),
                                    waited: start.duration(to: .now), hasAskedAgain: hasAskedAgain) {

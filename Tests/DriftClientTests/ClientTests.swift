@@ -481,10 +481,29 @@ struct ClientTests {
         try await eventually { model.apps == [app] }
         model.open(app)
         try await eventually { agent.received.contains(.openApp(id: app.id)) }
+        // Nothing else tells that it's on its way.
+        func signs() -> [String] { OpeningSign.shared.rows.filter { $0.id.mac == ObjectIdentifier(model) }.map(\.app) }
+        try await eventually { signs() == ["Notes"] }
         let window = RemoteWindow(id: 2, app: "Notes", title: "", frame: CGRect(x: 0, y: 0, width: 300, height: 200), isOnScreen: true)
         agent.peer?.send(.windows(model.windows + [window]))
         agent.peer?.send(.windowOpened(windowID: 2))
         try await eventually { model.floating == [1, 2] }
+        #expect(signs().isEmpty && model.opening.apps.isEmpty)
+
+        model.open(app)
+        try await eventually { signs() == ["Notes"] }
+        agent.peer?.send(.appFailed(name: "Notes", reason: ""))
+        try await eventually { signs().isEmpty }
+        // One that is here at once shows no sign.
+        model.open(app)
+        agent.peer?.send(.windowOpened(windowID: 2))
+        try await eventually { model.opening.apps.isEmpty }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(signs().isEmpty)
+        model.open(app)
+        try await eventually { signs() == ["Notes"] }
+        model.disconnect()
+        #expect(signs().isEmpty)
     }
 
     @Test func launcherStaysAboveTheDock() async throws {

@@ -38,7 +38,7 @@ Use SSH, or a VPN such as Tailscale with **Connect by** set to the address. Don'
 
 ## How to open an app that has no window yet
 
-Click Driftpanes' Dock icon, or choose **Options** → **Open App…**. Pick an app: it opens on the other Mac, with its window here. If an app isn't listed, search for
+Click Driftpanes' Dock icon, or choose **Options** → **Open App…**. Pick an app: it opens on the other Mac, with its window here. A big app can take a while; a sign says that it's opening until its window is there. If an app isn't listed, search for
 it, or choose to show all apps in the menu next to the search field.
 
 When something you click opens another app there, such as a link that opens in Safari, that app's window opens here by itself.

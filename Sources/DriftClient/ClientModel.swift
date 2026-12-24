@@ -502,6 +502,7 @@ final class ClientModel {
         windows = []
         listedApp = nil
         lock = nil
+        opening = OpeningApps()
         (unlockedFrom, lockScreenID) = (nil, nil)
         curtainEnd = nil
         onDockChange?()
@@ -746,6 +747,7 @@ final class ClientModel {
             dockStrip?.setIcon(appIcons[id], for: id)
         case .appFailed(let name, let reason):
             dockStrip?.finishedOpening()
+            opening.failed(name)
             awaited?.places.removeAll { $0.app == name }
             errorMessage = "\(name) didn't open a window. \(reason)"
             note(.problem, "\(name) didn't open a window")
@@ -805,6 +807,7 @@ final class ClientModel {
 
     private func windowOpened(_ id: UInt32) {
         guard let window = windows.first(where: { $0.id == id }) else { return }
+        opening.opened(windowOf: window.app, hadWindows: !controllers(of: window.app).isEmpty)
         let isAwaited = openedAt.map { $0.duration(to: .now) < .seconds(40) } ?? false || menuBar?.awaitsWindow == true
         if openedAt != nil { dockStrip?.finishedOpening() }
         if controllers[id] != nil {
@@ -1019,6 +1022,37 @@ final class ClientModel {
     func open(_ app: InstalledApp) {
         openedAt = .now
         link.send(.openApp(id: app.id))
+        opening.start(app.id, name: app.name)
+        openingTimers[app.id]?.cancel()
+        openingTimers[app.id] = Task { [weak self] in
+            // One that runs already is here before that, and a sign would only flash.
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            self?.showsOpening.insert(app.id)
+            self?.updateOpening()
+            // The agent gives up before that.
+            try? await Task.sleep(for: .seconds(45))
+            guard !Task.isCancelled else { return }
+            self?.opening.stop(app.id)
+        }
+    }
+
+    /// Apps without a window here yet.
+    @ObservationIgnored private(set) var opening = OpeningApps() { didSet { if opening != oldValue { updateOpening() } } }
+    @ObservationIgnored private var openingTimers: [String: Task<Void, Never>] = [:]
+    /// Those that take long enough to say so.
+    @ObservationIgnored private var showsOpening: Set<String> = []
+
+    private func updateOpening() {
+        let ids = Set(opening.apps.map(\.id)), mac = ObjectIdentifier(self)
+        for (id, timer) in openingTimers where !ids.contains(id) {
+            timer.cancel()
+            openingTimers[id] = nil
+        }
+        showsOpening.formIntersection(ids)
+        OpeningSign.shared.show(opening.apps.filter { showsOpening.contains($0.id) }.map {
+            OpeningSign.Row(id: .init(mac: mac, app: $0.id), app: $0.name, mac: name, icon: appIcons[$0.id])
+        }, of: mac)
     }
 
     /// Quits the app on the remote Mac. Its windows here close when it's really gone: it may ask to save first.

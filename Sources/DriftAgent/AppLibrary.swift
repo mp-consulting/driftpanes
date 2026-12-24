@@ -52,7 +52,7 @@ nonisolated struct AppLibrary: Sendable {
         let usage = MDItemCreateWithURL(nil, url as CFURL)
         func value(_ key: String) -> CFTypeRef? { usage.flatMap { MDItemCopyAttribute($0, key as CFString) } }
         apps.append(InstalledApp(
-            id: id, name: name.hasSuffix(".app") ? String(name.dropLast(4)) : name,
+            id: id, name: (name.hasSuffix(".app") ? String(name.dropLast(4)) : name).appName,
             daysUsed: (value("kMDItemUsedDates") as? [Date])?.count, launches: value("kMDItemUseCount") as? Int,
             lastUsed: value("kMDItemLastUsedDate") as? Date))
     }

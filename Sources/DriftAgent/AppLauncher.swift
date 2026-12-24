@@ -45,11 +45,13 @@ final class AppLauncher {
     func open(_ id: String) {
         guard let url = library.locations[id], let name = library.apps.first(where: { $0.id == id })?.name else { return }
         note(.app, "Opened \(name)")
+        let wasRunning = system.runningApp(id) != nil, start = ContinuousClock.now
         Task {
             do {
                 let app = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
-                // Big apps take their time.
-                for _ in 0..<100 {
+                let opened = ContinuousClock.now
+                // At least a few seconds, also if macOS took long to answer.
+                while start.duration(to: .now) < OpeningApps.patience(wasRunning: wasRunning, isOrdinary: app.activationPolicy == .regular) || opened.duration(to: .now) < .seconds(10) {
                     try await Task.sleep(for: .milliseconds(300))
                     guard !isEnded else { return }
                     let window = windows.catalog.listed.first { $0.isOnScreen && windows.pid(of: $0.id) == app.processIdentifier }

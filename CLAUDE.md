@@ -211,6 +211,7 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 - Once a running app has been replaced and the old one deleted, `SecCodeCopySelf` fails (100002), so `AgentReplacement` reads its own signing requirement at launch.
 - macOS's password prompts belong to `com.apple.SecurityAgent`, in a window on layer 1000 that is marked as not to be shared. Accessibility reads their texts, fields and buttons (some buttons
   have only a description), and can fill in the password field (seen on 27.3 with a script that asked for administrator rights).
+- WhatsApp's name begins with an invisible mark (U+200E) in some places and not in others, so the agent sends all app names without (`String.appName`).
 - A listener restarted on the same port fails with "Address already in use" until the old one says it's cancelled, also with `allowLocalEndpointReuse`.
 - Every `en*` interface says it's running, also without a cable, so `WakeOnLAN` takes only those with an IP address. Wi-Fi may use a private hardware
   address, so the agent sends the permanent one (`IOMACAddress`) too. Never log either. Tests set `ClientModel.sendWake`, or real packets go out.

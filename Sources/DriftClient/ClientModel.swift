@@ -44,6 +44,8 @@ final class ClientModel {
     @ObservationIgnored var onMicrophone: (() -> Void)?
     /// When the user opened an app there, until its window comes or they go on with another Mac.
     @ObservationIgnored private var openedAt: ContinuousClock.Instant?
+    /// Until then a window may come forward by itself.
+    @ObservationIgnored var recentTime = Duration.seconds(40)
 
     @ObservationIgnored var menus: MenuMirror?
     @ObservationIgnored var notifier: (any Notifying)?
@@ -828,8 +830,9 @@ final class ClientModel {
 
     private func windowOpened(_ id: UInt32) {
         guard let window = windows.first(where: { $0.id == id }) else { return }
-        opening.opened(windowOf: window.app, hadWindows: !controllers(of: window.app).isEmpty)
-        let isAwaited = openedAt.map { $0.duration(to: .now) < .seconds(40) } ?? false || menuBar?.awaitsWindow == true
+        let wasOpening = opening.opened(windowOf: window.app, hadWindows: !controllers(of: window.app).isEmpty)
+        let isRecent = openedAt.map { $0.duration(to: .now) < recentTime } ?? false || menuBar?.awaitsWindow == true
+        let isAwaited = isRecent || wasOpening
         if openedAt != nil { dockStrip?.finishedOpening() }
         if controllers[id] != nil {
             // The app was asked for, and is here already.
@@ -839,7 +842,8 @@ final class ClientModel {
         guard isAwaited || !controllers(of: window.app).isEmpty else { return }
         openedAt = nil
         // Whoever is typing somewhere else, maybe for another Mac, mustn't lose the keyboard to it.
-        if isAwaited || hasFocusedWindow { floats.open(window).show() } else { floats.openInBackground(window) }
+        // So does whoever has gone on to something else because it took so long.
+        if isRecent || hasFocusedWindow || (isAwaited && NSApp.isActive) { floats.open(window).show() } else { floats.openInBackground(window) }
     }
 
     // MARK: Prompts of macOS there
@@ -1066,15 +1070,18 @@ final class ClientModel {
             guard !Task.isCancelled else { return }
             self?.showsOpening.insert(app.id)
             self?.updateOpening()
-            // The agent gives up before that.
-            try? await Task.sleep(for: .seconds(45))
-            guard !Task.isCancelled else { return }
-            self?.opening.stop(app.id)
+            // The agent gives up before that, and says why.
+            try? await Task.sleep(for: self?.openingPatience ?? .zero)
+            guard !Task.isCancelled, let self else { return }
+            opening.stop(app.id)
+            dockStrip?.finishedOpening()
+            errorMessage = "\(app.name) is taking very long to open on \(name). Its window will be in the list once it's there."
         }
     }
 
     /// Apps without a window here yet.
     @ObservationIgnored private(set) var opening = OpeningApps() { didSet { if opening != oldValue { updateOpening() } } }
+    @ObservationIgnored var openingPatience = OpeningApps.patience
     @ObservationIgnored private var openingTimers: [String: Task<Void, Never>] = [:]
     /// Those that take long enough to say so.
     @ObservationIgnored private var showsOpening: Set<String> = []

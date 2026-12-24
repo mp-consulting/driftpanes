@@ -544,6 +544,26 @@ struct ClientTests {
         #expect(signs().isEmpty)
     }
 
+    /// On a busy Mac WhatsApp took a minute and a half. The sign went away before, and the window never came.
+    @Test func waitsForAnAppThatTakesLong() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        let app = InstalledApp(id: "com.example.notes", name: "Notes")
+        agent.peer?.send(.apps([app]))
+        try await eventually { model.apps == [app] }
+        model.recentTime = .zero
+        model.open(app)
+        let window = RemoteWindow(id: 2, app: "Notes", title: "", frame: CGRect(x: 0, y: 0, width: 300, height: 200), isOnScreen: true)
+        agent.peer?.send(.windows(model.windows + [window]))
+        agent.peer?.send(.windowOpened(windowID: 2))
+        try await eventually { model.floating == [1, 2] }
+        // Never without a word.
+        model.openingPatience = .milliseconds(100)
+        model.open(app)
+        try await eventually { model.errorMessage?.hasPrefix("Notes is taking very long") == true }
+        #expect(model.opening.apps.isEmpty)
+    }
+
     @Test func launcherStaysAboveTheDock() async throws {
         defer { finish() }
         _ = try await connectAndFloat()

@@ -33,4 +33,19 @@ struct OpeningAppsTests {
         opening.stop("slack")
         #expect(opening.apps.isEmpty)
     }
+
+    @Test func tellsWhetherSomeoneWaited() {
+        var opening = both
+        #expect(!opening.opened(windowOf: "Mail", hadWindows: true) && opening.opened(windowOf: "Notes", hadWindows: false))
+    }
+
+    @Test func waitsLongerForAnAppThatHasToStart() {
+        let start = OpeningApps.patience(wasRunning: false, isOrdinary: true)
+        #expect(start >= .seconds(90) && start < OpeningApps.patience)
+        #expect(OpeningApps.patience(wasRunning: true, isOrdinary: true) == .seconds(30) && OpeningApps.patience(wasRunning: false, isOrdinary: false) == .seconds(30))
+    }
+
+    @Test func namesComeWithoutInvisibleMarks() {
+        #expect("\u{200E}WhatsApp".appName == "WhatsApp" && "Café 日本".appName == "Café 日本" && "👩‍💻 Code".appName == "👩‍💻 Code")
+    }
 }

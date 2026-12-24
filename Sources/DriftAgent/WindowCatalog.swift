@@ -126,7 +126,7 @@ struct WindowCatalog {
                 ($0.windowID, Window(id: $0.windowID, pid: $0.owningApplication?.processID, title: $0.title ?? "", frame: frame($0), rim: rims[$0.windowID] ?? 0, isOnScreen: $0.isOnScreen, source: $0))
             }, uniquingKeysWith: { first, _ in first }),
             listed: screens + listed.map {
-                RemoteWindow(id: $0.windowID, app: $0.owningApplication?.applicationName ?? "", title: $0.title ?? "",
+                RemoteWindow(id: $0.windowID, app: $0.owningApplication?.applicationName.appName ?? "", title: $0.title ?? "",
                              frame: frame($0), isOnScreen: $0.isOnScreen)
             }.sorted { ($0.app, $0.title, $0.id) < ($1.app, $1.title, $1.id) },
             displays: displays.map { Display(id: $0.displayID, frame: $0.frame, source: $0) }, apps: content.applications)

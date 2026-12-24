@@ -50,16 +50,18 @@ enum AgentInstaller {
     fail() { echo "$1" >&2; exit 1; }
     name="Driftpanes Agent.app"
     folder="$HOME/Applications"
+    shared="${DRIFTPANES_APPLICATIONS:-/Applications}"
     pid=$(pgrep -x -u "$(id -u)" DriftAgent | head -n 1)
     if [ -n "$pid" ]; then
       running=$(ps -o comm= -p "$pid")
       place=$(dirname "${running%/Contents/MacOS/DriftAgent}")
       case "$running" in
         */AppTranslocation/*) ;;
-        *"/$name/Contents/MacOS/DriftAgent") [ -w "$place" ] && folder="$place" ;;
+        *"/$name/Contents/MacOS/DriftAgent") [ -w "$place" ] && [ -w "$place/$name" ] && folder="$place" ;;
       esac
-    elif [ ! -d "$folder/$name" ] && [ -d "/Applications/$name" ] && [ -w /Applications ]; then
-      folder=/Applications
+    elif [ ! -d "$folder/$name" ] && [ -w "$shared" ]; then
+      # Everyone on that Mac can open it there. Someone else may have put it there, and only they can replace it.
+      if [ ! -d "$shared/$name" ] || [ -w "$shared/$name" ]; then folder="$shared"; fi
     fi
     mkdir -p "$folder" || fail @replace
     new=$(mktemp -d "$folder/.driftpanes-new.XXXXXX") || fail @replace

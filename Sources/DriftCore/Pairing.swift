@@ -129,6 +129,14 @@ public enum Service {
     }
 }
 
+/// Several people can be logged in on one Mac, and each of their agents needs a port.
+public enum AgentPorts {
+    /// The first one that nobody has, from the default port on.
+    public static func free(besides taken: Set<UInt16>) -> UInt16 {
+        (Service.defaultPort..<Service.defaultPort + 100).first { !taken.contains($0) } ?? Service.defaultPort
+    }
+}
+
 /// Small owner-only JSON file in Application Support.
 public struct SecretFile<Value: Codable> {
     private let url: URL

@@ -122,7 +122,7 @@ final class FakeMac {
     private(set) var received: [AgentMessage] = []
     private(set) var isClosed = false
 
-    init(port: UInt16 = 0) {
+    init(port: UInt16 = 0, registry: AgentRegistry? = nil) {
         var system = AgentSystem()
         system.state = { [self] in state }
         system.logins = { [self] in logins }
@@ -190,7 +190,7 @@ final class FakeMac {
             return true
         }
         system.droppedFolder = folder.appending(path: "Dropped")
-        server = AgentServer(directory: folder, port: port, isAnnounced: false, system: system)
+        server = AgentServer(directory: folder, port: port, isAnnounced: false, system: system, registry: registry)
     }
 
     private func isAsleep() -> Bool {
@@ -359,6 +359,47 @@ struct SessionTests {
         // Only keys going up, so that none stays down, and the whole screen.
         #expect(try await log() == ["key a 1", "key b \(RemoteWindow.screenID(0))"])
         #expect(mac.received.contains(.clicked(windowID: 1, problem: .locked)))
+    }
+
+    @Test func saysWhereTheOthersAgentsAre() async throws {
+        let folder = URL.temporaryDirectory.appending(path: "driftpanes-registry-\(UUID().uuidString)"), me = getuid()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let registry = AgentRegistry(directory: folder, accounts: { [.init(id: me, account: "ana", name: "Ana"), .init(id: me + 1, account: "ben", name: "Ben")] })
+        let mac = FakeMac(registry: registry)
+        try await mac.connect()
+        func users() -> [MacUser]? { mac.received.compactMap { if case .status(let status) = $0 { status.users } else { nil } }.last }
+        try await eventually { users()?.first?.port != nil }
+        #expect(users() == [MacUser(id: me, name: "Ana", port: mac.server.listeningPort, isCurrent: true), MacUser(id: me + 1, name: "Ben", port: nil)])
+        mac.stop()
+        // It has ended, but the port stays taken.
+        #expect(registry.users[0].port == nil)
+        var other = registry
+        other.me = me + 1
+        #expect(other.isTaken(try #require(portOnDisk(folder, me))) && other.isFirst(1024))
+    }
+
+    private func portOnDisk(_ folder: URL, _ user: uid_t) -> UInt16? {
+        let data = try? Data(contentsOf: folder.appending(path: ".driftpanes-agent-\(user).json"))
+        return (data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["port"] as? UInt16
+    }
+
+    /// Anyone can write there, and must not be able to send a client to a port of their own as if it were someone else's.
+    @Test func believesOnlyWhatTheUserWrote() throws {
+        let folder = URL.temporaryDirectory.appending(path: "driftpanes-registry-\(UUID().uuidString)"), me = getuid()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var registry = AgentRegistry(directory: folder, accounts: { [.init(id: me, account: "ana", name: "Ana"), .init(id: me + 1, account: "ben", name: "Ben")] })
+        try registry.announce(47800)
+        #expect(registry.users[0].port == 47800)
+        let mine = folder.appending(path: ".driftpanes-agent-\(me).json"), others = folder.appending(path: ".driftpanes-agent-\(me + 1).json")
+        try FileManager.default.copyItem(at: mine, to: others)
+        #expect(registry.users[1].port == nil && !registry.isTaken(47800) && registry.isFirst(47900))
+        // Nor through a link.
+        try FileManager.default.moveItem(at: mine, to: folder.appending(path: "real"))
+        try FileManager.default.createSymbolicLink(at: mine, withDestinationURL: folder.appending(path: "real"))
+        registry.me = me + 1
+        #expect(registry.users[0].port == nil && registry.freePort == 47800)
     }
 
     @Test func saysWhoCanLogInOnlyWhileLocked() async throws {

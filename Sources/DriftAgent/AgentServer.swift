@@ -40,18 +40,51 @@ final class AgentServer {
     private static let name = Host.current().localizedName ?? "Mac"
     static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
 
+    /// The agents of the others on this Mac. `nil` in tests.
+    @ObservationIgnored private let registry: AgentRegistry?
+    @ObservationIgnored private var watch: Task<Void, Never>?
+    /// It has never run before for this user.
+    @ObservationIgnored let isNew: Bool
+
     /// Tests give a folder and a port of their own.
-    init(directory: URL = .applicationSupportDirectory, port: UInt16? = nil, isAnnounced: Bool = true, activity: ActivityLog = ActivityLog(), system: AgentSystem = AgentSystem()) {
+    init(directory: URL = .applicationSupportDirectory, port: UInt16? = nil, isAnnounced: Bool = true, activity: ActivityLog = ActivityLog(), system: AgentSystem = AgentSystem(),
+         registry: AgentRegistry? = nil) {
         self.activity = activity
+        self.registry = registry
+        var system = system
+        if let registry { system.users = { registry.users } }
         self.system = system
         self.isAnnounced = isAnnounced
         codeFile = SecretFile(name: "agent-code", directory: directory)
         clientsFile = SecretFile(name: "agent-clients", directory: directory)
         clients = clientsFile.load() ?? []
-        self.port = port ?? UserDefaults.standard.string(forKey: Self.portKey).flatMap { Service.listeningPort(from: $0) } ?? Service.defaultPort
+        self.port = port ?? UserDefaults.standard.string(forKey: Self.portKey).flatMap { Service.listeningPort(from: $0) } ?? registry?.freePort ?? Service.defaultPort
+        isNew = codeFile.load() == nil
         code = codeFile.load().flatMap { PairingCode($0) } ?? .random()
         saveCode()
         listen()
+        if registry != nil { watch = Task { [weak self] in await self?.watchOthers() } }
+    }
+
+    /// The one that stood for this Mac on the network may have ended.
+    private func watchOthers() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(5))
+            guard let listener, (listener.service != nil) != standsForMac else { continue }
+            listener.service = service
+        }
+    }
+
+    private var standsForMac: Bool { isAnnounced && registry?.isFirst(port) ?? true }
+    private var service: NWListener.Service? { standsForMac ? NWListener.Service(name: Self.name, type: Service.bonjourType) : nil }
+
+    /// The port is this user's own from now on, whoever logs in first the next time.
+    private func isListening() {
+        if !isConnected { state = "Waiting for a connection" }
+        guard let registry, let port = listeningPort else { return }
+        // Any port, in tests.
+        if self.port != 0 { UserDefaults.standard.set(String(port), forKey: Self.portKey) }
+        do { try registry.announce(port) } catch { log.error("The agents of other users can't find this one: \(error)") }
     }
 
     func copyCode() {
@@ -164,13 +197,15 @@ final class AgentServer {
             let parameters = PeerKey.accepting([code.key] + clients.map(\.key))
             parameters.allowLocalEndpointReuse = true
             let listener = try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: port) ?? .any)
-            if isAnnounced { listener.service = NWListener.Service(name: Self.name, type: Service.bonjourType) }
+            listener.service = service
             listener.stateUpdateHandler = { [weak self, weak listener] state in
                 Task { @MainActor in
                     guard let self, let listener, listener === self.listener else { return }
                     switch state {
-                    case .ready: if !self.isConnected { self.state = "Waiting for a connection" }
+                    case .ready: self.isListening()
                     case .waiting(let error): self.state = "Can't listen on port \(self.port): \(error.localizedDescription)"
+                    case .failed(.posix(.EADDRINUSE)) where self.registry?.isTaken(self.port) == true:
+                        self.setPort(self.registry?.freePort ?? self.port)
                     case .failed(let error):
                         self.state = "Can't listen on port \(self.port): \(error.localizedDescription)"
                         // Nobody may be near to do it by hand.
@@ -291,6 +326,8 @@ final class AgentServer {
     }
 
     func stop() {
+        watch?.cancel()
+        if let port = listeningPort { try? registry?.announce(port, isRunning: false) }
         isRestarting = false
         listener?.cancel()
         listener = nil

@@ -598,6 +598,59 @@ struct ClientTests {
         try await eventually { lock.choices == nil }
     }
 
+    @Test func opensTheWindowsOfSomeoneElseOnTheSameMac() async throws {
+        let bens = FakeAgent()
+        defer {
+            bens.stop()
+            finish()
+        }
+        let port = try await agent.start().rawValue, bensPort = try await bens.start().rawValue, store = model.store
+        let macs = Macs(store: store) { [pasteboard] in Clipboard(pasteboard: pasteboard) }
+        macs.add(model)
+        let saved = SavedConnection(name: "Fake", route: .address(host: "127.0.0.1", port: port), code: agent.code.value, color: .blue)
+        store.save(saved)
+        model.connect(to: saved)
+        try await eventually { agent.peer != nil && model.isConnected }
+        #expect(model.users.isEmpty)
+        let ana = MacUser(id: 501, name: "Ana", port: port, isCurrent: true)
+        var ben = MacUser(id: 502, name: "Ben", port: nil), status = AgentStatus(name: "Fake", canCapture: true, canControl: true, version: 11)
+        status.users = [ana, ben]
+        agent.peer?.send(.status(status))
+        try await eventually { model.users.count == 2 }
+        #expect(store.connections[0].userID == 501)
+        // Not logged in, and the one who is here already.
+        macs.open(ben, on: model)
+        macs.open(ana, on: model)
+        #expect(macs.introduction == nil)
+
+        ben.port = bensPort
+        macs.open(ben, on: model)
+        let introduction = try #require(macs.introduction)
+        #expect(store.connections.count == 1)
+        macs.finish(introduction, code: bens.code)
+        #expect(macs.introduction == nil && store.connections.count == 2)
+        let second = try #require(store.connections.last)
+        #expect(second.name == "Fake – Ben" && second.mac == saved.id && second.route == .address(host: "127.0.0.1", port: bensPort) && second.color != .blue)
+        try await eventually { macs.connected.count == 2 }
+        let other = try #require(macs.connected.last)
+        #expect(macs.shown === other && model.isConnected)
+
+        // Paired, so no code is needed, and the agent may have moved.
+        var paired = second
+        paired.key = SavedConnection.Key(id: second.id, secret: PeerKey.randomSecret())
+        paired.route = .address(host: "127.0.0.1", port: 1)
+        store.save(paired)
+        macs.open(ben, on: model)
+        #expect(macs.introduction == nil && store.connections.last?.route == second.route && macs.connected.count == 2)
+        // The way back.
+        #expect(store.connection(for: ana, besides: second)?.id == saved.id)
+        store.save(SavedConnection(name: "Another", route: .address(host: "127.0.0.1", port: 2), code: ""))
+        #expect(store.listed.map(\.name) == ["Fake", "Fake – Ben", "Another"])
+        other.disconnect()
+        store.delete(saved)
+        #expect(store.connections.map(\.name) == ["Another"])
+    }
+
     @Test func blackScreenLastsUntilSomeoneThereEndsIt() async throws {
         defer { finish() }
         let controller = try await connectAndFloat()
@@ -1825,7 +1878,7 @@ struct AgentInstallerTests {
     }
 
     private func install(opens: Bool = true) async throws -> PairingCode {
-        try write("#!/bin/sh\nexport HOME=\"\(home.path)\" PATH=\"\(home.path)/bin:$PATH\"\nfor last; do :; done\nexec /bin/zsh -c \"$last\"\n", to: "ssh")
+        try write("#!/bin/sh\nexport HOME=\"\(home.path)\" PATH=\"\(home.path)/bin:$PATH\" DRIFTPANES_APPLICATIONS=\"\(home.path)/Shared\"\nfor last; do :; done\nexec /bin/zsh -c \"$last\"\n", to: "ssh")
         try write("#!/bin/sh\n\(opens ? "touch \"$HOME/opened\"" : "exit 1")\n", to: "bin/open")
         try write("#!/bin/sh\n[ -e \"$HOME/opened\" ] && echo 999999\n", to: "bin/pgrep")
         try write("#!/bin/sh\nfor last; do :; done\n[ -d \"$last\" ]\n", to: "bin/codesign")
@@ -1835,6 +1888,28 @@ struct AgentInstallerTests {
         let ditto = try Process.run(URL(filePath: "/usr/bin/ditto"), arguments: ["-ck", home.appending(path: "zip").path, zip.path])
         ditto.waitUntilExit()
         return try await AgentInstaller.install(zip, on: "somewhere", port: nil, sshExecutable: home.appending(path: "ssh"))
+    }
+
+    @Test func aNewOneGoesWhereEveryoneCanOpenIt() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        try FileManager.default.createDirectory(at: home.appending(path: "Shared"), withIntermediateDirectories: true)
+        _ = try await install()
+        #expect(installed == nil)
+        #expect(try String(contentsOf: home.appending(path: "Shared/Driftpanes Agent.app/version"), encoding: .utf8) == "new")
+    }
+
+    /// Only they can replace it.
+    @Test func leavesTheAppOfSomeoneElseAlone() async throws {
+        let theirs = home.appending(path: "Shared/Driftpanes Agent.app")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: theirs.path)
+            try? FileManager.default.removeItem(at: home)
+        }
+        try write("theirs", to: "Shared/Driftpanes Agent.app/version")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: theirs.path)
+        _ = try await install()
+        #expect(installed == "new")
+        #expect(try String(contentsOf: theirs.appending(path: "version"), encoding: .utf8) == "theirs")
     }
 
     private var installed: String? { try? String(contentsOf: home.appending(path: "Applications/Driftpanes Agent.app/version"), encoding: .utf8) }

@@ -33,6 +33,8 @@ For steps, see the [how-to guides](how-to.md). For the reasons, see [About Drift
 | Address | A fixed address or a VPN | IP address or host name, port if not 47800, pairing code |
 | SSH | A Mac you reach with `ssh` | `user@host` or an alias, agent port if not 47800, pairing code |
 
+With several people on one Mac, the first agent listens on port 47800 and each other one on the next free port, which stays theirs. Without SSH, your Mac has to reach those ports, too.
+
 SSH connections run `/usr/bin/ssh`, with your keys, config and known hosts.
 
 ## Connection settings
@@ -105,7 +107,7 @@ when the other Mac locks or stops answering, and when you unplug it.
 
 ## Known limits
 
-- The agent serves one Mac at a time. A new one replaces the one before.
+- The agent serves one Mac at a time. A new one replaces the one before. Each person logged in there has an agent of their own.
 - With different versions the Macs still connect, so that you can update, but some things may not work.
 - Password prompts may show up blank. Answer them on the other Mac or through Screen Sharing.
 - When a remote app won't take the size a window manager asks for, its picture is shrunk to fit.
@@ -121,4 +123,5 @@ when the other Mac locks or stops answering, and when you unplug it.
 |---|---|
 | `~/Library/Application Support/Driftpane/` | Connections, codes, keys, window sets and the activity log, readable only by your account |
 | `~/Library/Application Support/Driftpane/Dropped` | On the other Mac: files you dropped or pasted, removed a week after their last change |
+| `/Users/Shared/.driftpanes-agent-<user ID>.json` | On the other Mac: the port of that user's agent. Everyone there can read it |
 | `~/Library/Caches/Driftpane/Copied` | On your Mac: files copied there, removed just as late |

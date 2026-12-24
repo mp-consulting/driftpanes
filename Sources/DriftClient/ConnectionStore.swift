@@ -66,8 +66,21 @@ final class ConnectionStore {
         return store()
     }
 
+    /// The Macs the user added, each followed by the others who use it.
+    var listed: [SavedConnection] {
+        let owners = connections.filter { connection in !connections.contains { $0.id == connection.mac } }
+        return owners.flatMap { owner in [owner] + connections.filter { $0.mac == owner.id } }
+    }
+
+    /// Of someone on the Mac that `connection` leads to, whoever that one is for.
+    func connection(for user: MacUser, besides connection: SavedConnection) -> SavedConnection? {
+        let mac = connection.mac ?? connection.id
+        return connections.first { ($0.id == mac || $0.mac == mac) && $0.userID == user.id }
+    }
+
+    /// With the others who use that Mac.
     func delete(_ connection: SavedConnection) {
-        connections.removeAll { $0.id == connection.id }
+        connections.removeAll { $0.id == connection.id || $0.mac == connection.id }
         store()
     }
 

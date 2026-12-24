@@ -72,3 +72,11 @@ struct InputTests {
         #expect(tracker.isDown(keyCode: 57, flags: .maskAlphaShift) == nil)
     }
 }
+
+struct AgentPortTests {
+    @Test func everyoneOnAMacGetsAPortOfTheirOwn() {
+        #expect(AgentPorts.free(besides: []) == Service.defaultPort)
+        #expect(AgentPorts.free(besides: [Service.defaultPort + 1]) == Service.defaultPort)
+        #expect(AgentPorts.free(besides: [Service.defaultPort, Service.defaultPort + 1]) == Service.defaultPort + 2)
+    }
+}

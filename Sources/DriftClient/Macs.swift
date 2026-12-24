@@ -74,6 +74,51 @@ final class Macs {
         store.saveEdited(connection)
     }
 
+    // MARK: Several people on one Mac
+
+    /// Someone whose agent doesn't know this Mac yet.
+    struct Introduction: Identifiable {
+        let id = UUID()
+        let user: MacUser
+        let mac: String
+        /// All but the code.
+        var connection: SavedConnection
+    }
+
+    /// Their code is asked for.
+    var introduction: Introduction?
+
+    /// Opens that user's windows, next to those of the one who is connected.
+    func open(_ user: MacUser, on model: ClientModel) {
+        guard !user.isCurrent, let port = user.port, let current = model.savedConnection, let route = model.route(to: port) else { return }
+        let mac = current.mac ?? current.id
+        if var known = store.connection(for: user, besides: current), known.key != nil {
+            // The Mac may have another address by now, or the agent another port. What the user entered stays.
+            if known.mac != nil, known.route != route {
+                known.route = route
+                store.save(known)
+            }
+            return connect(to: known)
+        }
+        let name = store.connections.first { $0.id == mac }?.name ?? current.name
+        var connection = store.connection(for: user, besides: current) ?? SavedConnection(name: "\(name) – \(user.name)", route: route, code: "", color: store.unusedColor)
+        if connection.mac == nil, connection.id != mac {
+            (connection.mac, connection.userID) = (mac, user.id)
+            (connection.quality, connection.hidesScreen, connection.haloSize) = (current.quality, current.hidesScreen, current.haloSize)
+        }
+        if connection.mac != nil { connection.route = route }
+        introduction = Introduction(user: user, mac: name, connection: connection)
+    }
+
+    /// With the code from that user's agent.
+    func finish(_ introduction: Introduction, code: PairingCode) {
+        self.introduction = nil
+        var connection = introduction.connection
+        connection.code = code.value
+        guard store.save(connection) else { return }
+        connect(to: connection)
+    }
+
     /// Goes to the Mac if it's connected already.
     func connect(to connection: SavedConnection) { connect(to: connection, keepsTrying: false) }
 

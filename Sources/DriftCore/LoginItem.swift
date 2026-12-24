@@ -17,6 +17,9 @@ public enum LoginItem {
         }
     }
 
+    /// Without asking or saying anything if it doesn't work.
+    public static func turnOn() { try? SMAppService.mainApp.register() }
+
     public static func toggle() {
         let service = SMAppService.mainApp
         do {

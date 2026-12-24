@@ -30,6 +30,7 @@ struct MainView: View {
         .frame(minWidth: smallest.width, maxWidth: hasWindows ? .infinity : smallest.width, minHeight: smallest.height, maxHeight: hasWindows ? .infinity : smallest.height)
         .onChange(of: hasWindows, initial: true) { onSwitch(hasWindows) }
         .sheet(item: $macs.edited) { ConnectionEditor(draft: $0, macs: macs) }
+        .sheet(item: $macs.introduction) { IntroductionSheet(introduction: $0, macs: macs) }
         .alert("Driftpanes", isPresented: Binding { macs.errorMessage != nil } set: { if !$0 { macs.errorMessage = nil } }) {
         } message: {
             Text(macs.errorMessage ?? "")
@@ -78,7 +79,7 @@ private struct WindowListView: View {
             if let model = macs.shown {
                 if model.isConnected {
                     // Nothing of one Mac's list is left in the next one's.
-                    WindowGridView(model: model, updater: updater, name: model.name) { macs.editSettings(of: model) }.id(ObjectIdentifier(model))
+                    WindowGridView(model: model, updater: updater, name: model.name, openUser: { macs.open($0, on: model) }) { macs.editSettings(of: model) }.id(ObjectIdentifier(model))
                 } else {
                     ConnectingView(name: model.name, isUpdating: model.isUpdatingAgent, isWaking: model.isWaking, isReconnecting: model.isReconnecting) { model.disconnect() }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -92,7 +93,7 @@ private struct ConnectMenu: View {
     let macs: Macs
 
     var body: some View {
-        let others = macs.store.connections.filter { macs.session(for: $0) == nil }
+        let others = macs.store.listed.filter { macs.session(for: $0) == nil }
         Menu {
             ForEach(others) { connection in Button(connection.name) { macs.connect(to: connection) } }
             if !others.isEmpty { Divider() }
@@ -205,6 +206,7 @@ struct WindowGridView: View {
     @Bindable var model: ClientModel
     let updater: Updater
     let name: String
+    var openUser: (MacUser) -> Void = { _ in }
     let editSettings: () -> Void
     @AppStorage("pictureWidth") private var pictureWidth = 176.0
     @AppStorage(Self.groupsKey) private var groupsByApp = true
@@ -342,6 +344,7 @@ struct WindowGridView: View {
                         .fixedSize()
                         .help("Apps on \(name) can record from \(model.microphone.device ?? "it"). Options and the Driftpanes menu turn it off.")
                 }
+                if !model.users.isEmpty { UserMenu(users: model.users, name: name, open: openUser).equatable() }
                 OptionsMenu(model: model, editSettings: editSettings).equatable()
             }
             .padding()
@@ -614,6 +617,60 @@ private struct WindowCard: View {
                 }
             }
             .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
+    }
+}
+
+/// Whose windows to show. Several people's can be open at once.
+struct UserMenu: View, Equatable {
+    let users: [MacUser]
+    let name: String
+    let open: (MacUser) -> Void
+
+    nonisolated static func == (one: Self, other: Self) -> Bool { one.users == other.users && one.name == other.name }
+
+    var body: some View {
+        Menu(users.first(where: \.isCurrent)?.name ?? "Users", systemImage: "person.crop.circle") {
+            Section("Windows on \(name)") {
+                ForEach(users) { user in
+                    Toggle(user.port == nil && !user.isCurrent ? "\(user.name) – Agent Not Open" : user.name, isOn: Binding { user.isCurrent } set: { _ in open(user) })
+                        .disabled(user.port == nil && !user.isCurrent)
+                }
+            }
+        }
+        .fixedSize()
+        .help("Show the windows of someone else who is logged in there. Their Driftpanes Agent has to be open.")
+    }
+}
+
+/// Asks for the code of someone else's agent, once.
+struct IntroductionSheet: View {
+    let introduction: Macs.Introduction
+    let macs: Macs
+    @State private var code = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Pairing code", text: $code).monospaced().onSubmit(connect)
+            } header: {
+                Text("Show the windows of \(introduction.user.name)")
+            } footer: {
+                Text("From the menu bar icon of Driftpanes Agent in \(introduction.user.name)'s session on \(introduction.mac). You only need it once: each user lets this Mac in separately.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 420)
+        .fixedSize(horizontal: false, vertical: true)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) { Button("Connect", action: connect).disabled(PairingCode(code) == nil) }
+        }
+    }
+
+    private func connect() {
+        if let code = PairingCode(code) { macs.finish(introduction, code: code) }
     }
 }
 

@@ -23,6 +23,11 @@ struct SavedConnection: Codable, Identifiable, Equatable {
         var secret: Data
     }
 
+    /// Whose windows these are, by the ID of the account there. `nil` until an agent has told.
+    var userID: UInt32?
+    /// The connection to the same Mac that this one was opened from, for someone else there. `nil` for one the user added.
+    var mac: UUID?
+
     /// Typed by the user. Used up once there is a `key`.
     var code: String
     /// Belongs to this Mac only. The agent gives it in exchange for the code.

@@ -15,6 +15,7 @@ New here? [Get started](get-started.md) first. For every option and limit, see t
 - [How to reach the other Mac's menu bar and Dock](#how-to-reach-the-other-macs-menu-bar-and-dock)
 - [How to use the whole screen](#how-to-use-the-whole-screen)
 - [How to unlock the other Mac](#how-to-unlock-the-other-mac)
+- [How to use the windows of several people on one Mac](#how-to-use-the-windows-of-several-people-on-one-mac)
 - [How to wake the other Mac](#how-to-wake-the-other-mac)
 - [How to update](#how-to-update)
 - [How to take away a Mac's access](#how-to-take-away-a-macs-access)
@@ -99,6 +100,16 @@ Right-click an app in that Dock for its windows, a new window, or to quit it the
 ## How to unlock the other Mac
 
 Click **Unlock…** on one of its windows and enter the password. To unlock another account, choose the user first. The menu has everyone who can log in there; if fast user switching is off on that Mac, or it has only one account, there is a text field instead. If that doesn't work, use Screen Sharing instead.
+
+## How to use the windows of several people on one Mac
+
+With fast user switching, several people can be logged in on the other Mac at once. You can use the windows of all of them, whoever is on its screen.
+
+1. On the other Mac, open Driftpanes Agent once in each person's session. From then on it opens when they log in; the agent's settings turn that off.
+2. Connect as usual, then pick the person from the menu with the user's name, below the window list.
+3. The first time, enter the pairing code from the agent's menu in that person's session.
+
+If someone is marked **Agent Not Open**, they aren't logged in, or the agent isn't running there. In the connection list, the others are below the Mac they belong to.
 
 ## How to wake the other Mac
 

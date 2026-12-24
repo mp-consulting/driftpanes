@@ -41,6 +41,9 @@ The pairing code is a 100-bit secret, and **anyone who has it can see and contro
 shows a new code. You can take one Mac's key away without touching the others. Without a code or a key, nobody gets past the TLS handshake. Each connection also has fresh encryption keys, so a recording of it can't be
 read later, not even with the key.
 
+When several people are logged in on one Mac, each has an agent of their own and lets your Mac in separately. Your Mac connects to each of them directly, so no agent sees what is meant for another, and the key to one account
+opens no other. They do share the app, and an administrator there can replace it.
+
 Once you're in, input reaches only the windows you have opened, and what pops up from them. Opening the whole screen gives up that limit, and showing the menu bar opens up its icons and the Apple menu.
 
 Video and sound go straight from Mac to Mac over UDP where the network allows it, encrypted with keys of their own, because waiting for lost packets would make them stutter. Over SSH or for an address on the internet, both

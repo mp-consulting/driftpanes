@@ -124,6 +124,8 @@ public struct AgentStatus: Codable, Sendable, Equatable {
     /// The full names of everyone the lock screen lets in, while it's locked and fast user switching is on. `nil` otherwise, and from
     /// agents older than this field. Never to be logged.
     public var logins: [String]?
+    /// Everyone with an account there, each with an agent of their own. `nil` from agents older than this field.
+    public var users: [MacUser]?
 
     /// Raise it whenever a message changes: client and agent only understand their own version.
     public static let currentVersion = 19
@@ -138,6 +140,19 @@ public struct AgentStatus: Codable, Sendable, Equatable {
         self.version = version
         self.appVersion = appVersion
     }
+}
+
+/// Someone with an account on the other Mac.
+public struct MacUser: Codable, Sendable, Equatable, Identifiable {
+    public var id: UInt32
+    /// Never to be logged.
+    public var name: String
+    /// Where their agent listens. `nil` while it isn't running, as when they aren't logged in.
+    public var port: UInt16?
+    /// Whose agent says this.
+    public var isCurrent: Bool
+
+    public init(id: UInt32, name: String, port: UInt16?, isCurrent: Bool = false) { (self.id, self.name, self.port, self.isCurrent) = (id, name, port, isCurrent) }
 }
 
 public enum UnlockProblem: String, Codable, Sendable {

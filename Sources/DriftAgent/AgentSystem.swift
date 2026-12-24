@@ -19,6 +19,8 @@ struct AgentSystem {
     }
     /// Who can log in on the lock screen. `nil` without fast user switching.
     var logins: () -> [String]? = { Users.logins }
+    /// Everyone with an account, and where their agents listen.
+    var users: () -> [MacUser]? = { nil }
     var mainDisplay: () -> CGDirectDisplayID = { CGMainDisplayID() }
     /// Returns at once. A big screen takes seconds to come on.
     var wakeScreen: () -> Void = {

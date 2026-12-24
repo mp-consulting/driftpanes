@@ -15,7 +15,7 @@ struct ConnectionListView: View {
                 if store.connections.isEmpty {
                     Text("Add the Mac you want to see windows from.").foregroundStyle(.secondary)
                 }
-                ForEach(store.connections) { connection in
+                ForEach(store.listed) { connection in
                     HStack(spacing: 10) {
                         ConnectionBadge(color: connection.color ?? .blue, symbol: connection.symbol)
                         VStack(alignment: .leading) {
@@ -27,6 +27,8 @@ struct ConnectionListView: View {
                             Text(session.isConnected ? "Connected" : "Connecting…").font(.callout).foregroundStyle(.secondary)
                         }
                     }
+                    // Someone else on the Mac above.
+                    .padding(.leading, connection.mac == nil ? 0 : 24)
                     .accessibilityElement(children: .combine)
                     .listRowSeparator(.hidden)
                 }
@@ -49,7 +51,7 @@ struct ConnectionListView: View {
             }
         }
         // So Return connects to the usual Mac straight away.
-        .onAppear { selection = selection ?? store.connections.first?.id }
+        .onAppear { selection = selection ?? store.listed.first?.id }
         .contextMenu(forSelectionType: UUID.self) { ids in
             if let connection = store.connections.first(where: { ids.contains($0.id) }) {
                 if let session = macs.session(for: connection) {
@@ -149,6 +151,9 @@ struct ConnectionDraft: Identifiable {
 
     /// It has a key of its own, and needs no code.
     var isPaired: Bool { original?.key != nil }
+
+    /// Added from the connection of another user of that Mac.
+    var isSomeoneElse: Bool { original?.mac != nil }
 
     /// `nil` while something is missing or wrong.
     var connection: SavedConnection? {
@@ -335,7 +340,14 @@ struct ConnectionEditor: View {
         let host = draft.host.trimmingCharacters(in: .whitespaces), port = UInt16(draft.port.trimmingCharacters(in: .whitespaces))
         installation = Task {
             do {
-                draft.code = try await AgentInstaller.install(agent, on: host, port: port).formatted
+                let code = try await AgentInstaller.install(agent, on: host, port: port)
+                // That code belongs to whoever signs in over SSH.
+                guard !draft.isSomeoneElse else {
+                    outcome = ("Installed. The agent of \(draft.name) starts again with it if it runs from the same app.", false)
+                    installation = nil
+                    return
+                }
+                draft.code = code.formatted
                 outcome = ("Installed, and the pairing code is filled in. On that Mac, allow Screen Recording and Accessibility from the agent's menu bar icon.", false)
             } catch {
                 if !Task.isCancelled { outcome = (error.localizedDescription, true) }

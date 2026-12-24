@@ -99,7 +99,10 @@ Right-click an app in that Dock for its windows, a new window, or to quit it the
 
 ## How to unlock the other Mac
 
-Click **Unlock…** on one of its windows and enter the password. To unlock another account, choose the user first. The menu has everyone who can log in there; if fast user switching is off on that Mac, or it has only one account, there is a text field instead. If that doesn't work, use Screen Sharing instead.
+Click **Unlock…** on one of its windows and enter the password. To unlock another account, choose the user first. The menu has everyone who can log in there; if fast user switching is off on that Mac, or it has only one account, there is a text field instead. If that doesn't work:
+
+- **Show Lock Screen** opens that Mac's screen in a window, where you click and type yourself. The window closes once the Mac is unlocked.
+- **Open … Windows** appears when you choose someone else who has Driftpanes Agent open there. It opens that person's windows and leaves the screen locked.
 
 ## How to use the windows of several people on one Mac
 

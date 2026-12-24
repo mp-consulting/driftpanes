@@ -41,6 +41,8 @@ extension NSWindow {
         title = "Driftpanes"
         // The app sidebar goes up to the window's buttons.
         styleMask.insert(.fullSizeContentView)
+        // Or macOS draws a strip of its own there, which may not end where the sidebar does. The header's background goes up to the top instead.
+        titlebarAppearsTransparent = true
     }
 }
 
@@ -110,6 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             macs?.stopMirroring(key)
         }
         macs.onAttention = { [weak self] in self?.showProblem() }
+        macs.onShowList = { [weak self] in self?.showWindowList() }
         switcher.start { [weak self] in self?.switcherKey.isOn = $0 }
         // Without a bundle, as with `swift run`, macOS would end the app.
         if Bundle.main.bundleIdentifier != nil {

@@ -17,17 +17,20 @@ final class RemoteLock {
     var logins: [String]
     /// The password is on its way.
     private(set) var isUnlocking = false
-    /// The user went to Screen Sharing instead.
-    private(set) var isInScreenSharing = false
+    /// Those whose own agent runs there, so their windows can be used without unlocking anything.
+    var usersWithAgent: Set<String> = []
     private(set) var problem: String?
     /// The agent gives up before that: it may first wait for the screen, then look for the password field for 75 s.
     private static let patience = Duration.seconds(120)
     @ObservationIgnored private let send: (String, String) -> Void
-    @ObservationIgnored private let openScreen: () async throws -> Void
+    /// Shows the lock screen in a window here. `false` if that Mac lists no screen.
+    @ObservationIgnored private let openScreen: () -> Bool
+    @ObservationIgnored private let openWindows: (String) -> Void
     @ObservationIgnored private var timeout: Task<Void, Never>?
 
-    init(name: String, since: Date? = nil, user: String = "", logins: [String] = [], send: @escaping (String, String) -> Void, openScreen: @escaping () async throws -> Void) {
-        (self.name, self.since, self.send, self.openScreen) = (name, since, send, openScreen)
+    init(name: String, since: Date? = nil, user: String = "", logins: [String] = [], send: @escaping (String, String) -> Void, openScreen: @escaping () -> Bool,
+         openWindows: @escaping (String) -> Void = { _ in }) {
+        (self.name, self.since, self.send, self.openScreen, self.openWindows) = (name, since, send, openScreen, openWindows)
         self.logins = logins
         (self.user, defaultUser) = (user, user)
     }
@@ -61,7 +64,7 @@ final class RemoteLock {
         case .noSuchUser: fail("\(name) has no user \u{201C}\(user)\u{201D}.")
         case .notFound: fail("Couldn't find \(user.isEmpty ? "the user" : user) on the lock screen. Nothing was typed.")
         case .unclear: fail("Someone else on \(name) has nearly the same name, so it wasn't clear whose password field it was. Nothing was typed.")
-        case .switchRefused: fail("macOS on \(name) didn't switch to \(user). Nothing was typed. Screen Sharing may get you there.")
+        case .switchRefused: fail("macOS on \(name) didn't switch to \(user). Nothing was typed.")
         case .otherSession: fail("\(name) shows \(user)'s session now. These windows stay locked.")
         }
     }
@@ -73,15 +76,13 @@ final class RemoteLock {
     }
 
     func showScreen() {
-        isInScreenSharing = true
-        problem = nil
-        Task {
-            do { try await openScreen() } catch {
-                isInScreenSharing = false
-                problem = "Couldn't open Screen Sharing. \(error.localizedDescription)"
-            }
-        }
+        problem = openScreen() ? nil : "\(name) lists no screen now. It may be asleep: Unlock wakes it."
     }
+
+    /// Someone else's windows are in their own session, so this one may stay locked.
+    var canOpenWindows: Bool { isOtherUser && usersWithAgent.contains(user) }
+
+    func showWindows() { openWindows(user) }
 
     var sinceText: String? {
         since.map { "Since " + $0.formatted(Calendar.current.isDateInToday($0) ? .dateTime.hour().minute() : .dateTime.weekday(.wide).hour().minute()) }
@@ -136,7 +137,15 @@ struct UnlockForm: View {
                 .foregroundStyle(lock.problem == nil ? .secondary : .primary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Use Screen Sharing Instead", action: openScreen).buttonStyle(.link).font(.caption)
+            VStack(spacing: 6) {
+                if lock.canOpenWindows {
+                    Button("Open \(lock.user)'s Windows", action: lock.showWindows).help("Uses \(lock.user)'s own session, without unlocking \(lock.name)'s screen")
+                }
+                Button("Show Lock Screen", action: openScreen).help("Opens \(lock.name)'s screen in a window, to unlock it there yourself")
+            }
+            .buttonStyle(.link)
+            .font(.caption)
+            .disabled(lock.isUnlocking)
         }
         .controlSize(.large)
         .onChange(of: lock.problem) { if lock.problem != nil { isFocused = true } }
@@ -145,8 +154,6 @@ struct UnlockForm: View {
     private var detail: String {
         if let problem = lock.problem { return problem }
         if lock.isUnlocking { return "Looking for the password field on \(lock.name)'s lock screen. This can take a minute." }
-        // Screen Sharing leaves a Mac as it found it.
-        if lock.isInScreenSharing { return "Keep Screen Sharing open: closing it may lock that Mac again." }
         if lock.isOtherUser { return "Opens \(lock.user)'s session on that Mac. These windows belong to \(lock.defaultUser) and may stay locked." }
         return "Typed on \(lock.name)'s lock screen, never saved."
     }

@@ -13,6 +13,10 @@ final class ClientModel {
     /// There while the other Mac is locked.
     private(set) var lock: RemoteLock?
     @ObservationIgnored private var unlockedFrom: UInt32?
+    /// The screen that was opened here only to unlock it.
+    @ObservationIgnored private var lockScreenID: UInt32?
+    /// Opens the windows of someone else logged in there.
+    @ObservationIgnored var onOpenUser: ((MacUser) -> Void)?
     private(set) var windows: [RemoteWindow] = []
     /// By app name.
     private(set) var icons: [String: NSImage] = [:]
@@ -498,7 +502,7 @@ final class ClientModel {
         windows = []
         listedApp = nil
         lock = nil
-        unlockedFrom = nil
+        (unlockedFrom, lockScreenID) = (nil, nil)
         curtainEnd = nil
         onDockChange?()
         icons = [:]
@@ -824,26 +828,39 @@ final class ClientModel {
     }
 
     private func updateLock(_ status: AgentStatus) {
-        let wasUnlocking = lock?.isInScreenSharing == true
         if (status.isLocked == true) != (lock != nil) { note(.screen, lock == nil ? "Locked" : "Unlocked") }
         if status.isLocked == true { microphone.cut(.lockedMeanwhile) }
         if status.isLocked != true {
             lock = nil
-            // Screen Sharing is in front, and the user wants to go on where they were.
-            if wasUnlocking {
-                NSApp.activate()
-                if let unlockedFrom { controllers[unlockedFrom]?.bringToFront() }
+            if let lockScreenID, let screen = controllers[lockScreenID] {
+                // Only from there: the user may be typing in another window by now.
+                let wasInFront = screen.window.isKeyWindow
+                screen.close()
+                if wasInFront, let unlockedFrom { controllers[unlockedFrom]?.bringToFront() }
             }
-            unlockedFrom = nil
+            (unlockedFrom, lockScreenID) = (nil, nil)
         } else if let lock {
             if lock.since != status.lockedSince { lock.since = status.lockedSince }
             if lock.logins != status.logins ?? [] { lock.logins = status.logins ?? [] }
         } else {
             lock = RemoteLock(name: name, since: status.lockedSince, user: status.user ?? "", logins: status.logins ?? []) { [weak self] in
                 self?.link.send(.unlock(user: $0, password: $1))
-            } openScreen: { [weak self] in try await self?.openScreenSharing() }
+            } openScreen: { [weak self] in self?.showLockScreen() == true } openWindows: { [weak self] name in
+                guard let self, let user = users.first(where: { $0.name == name && !$0.isCurrent && $0.port != nil }) else { return }
+                onOpenUser?(user)
+            }
         }
+        let withAgent = Set(users.filter { !$0.isCurrent && $0.port != nil }.map(\.name))
+        if let lock, lock.usersWithAgent != withAgent { lock.usersWithAgent = withAgent }
         onDockChange?()
+    }
+
+    /// In a window like any other: a whole screen takes mouse and keyboard also while it's locked.
+    private func showLockScreen() -> Bool {
+        guard let screen = windows.first(where: \.isScreen) else { return false }
+        if controllers[screen.id] == nil { lockScreenID = screen.id }
+        floats.bringToFront(screen)
+        return true
     }
 
     /// Opens the lock screen, where the user types the password. `id` is the window to come back to.

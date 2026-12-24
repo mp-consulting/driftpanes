@@ -601,6 +601,55 @@ struct ClientTests {
         try await eventually { lock.choices == nil }
     }
 
+    /// Both without Screen Sharing.
+    @Test func getsPastTheLockScreenInOtherWays() async throws {
+        defer { finish() }
+        let controller = try await connectAndFloat()
+        let ana = MacUser(id: 501, name: "Ana", port: 1, isCurrent: true), ben = MacUser(id: 502, name: "Ben", port: 2), cleo = MacUser(id: 503, name: "Cleo", port: nil)
+        var status = AgentStatus(name: "Fake", canCapture: true, canControl: true, isLocked: true, user: "Ana")
+        (status.users, status.logins) = ([ana, ben, cleo], ["Ana", "Ben", "Cleo"])
+        agent.peer?.send(.status(status))
+        try await eventually { model.lock != nil }
+        let lock = try #require(model.lock)
+
+        // Only someone else, and only with an agent.
+        var opened: [MacUser] = []
+        model.onOpenUser = { opened.append($0) }
+        #expect(!lock.canOpenWindows)
+        lock.user = "Cleo"
+        #expect(!lock.canOpenWindows)
+        lock.user = "Ben"
+        #expect(lock.canOpenWindows)
+        lock.showWindows()
+        #expect(opened == [ben])
+
+        model.unlock(from: 1)
+        #expect(lock.problem != nil && model.controllers.count == 1)
+        let screen = RemoteWindow(id: RemoteWindow.screenID(0), app: "Whole Screen", title: "Display", frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+        agent.peer?.send(.windows([editor, screen]))
+        try await eventually { model.windows.count == 2 }
+        model.unlock(from: 1)
+        #expect(lock.problem == nil)
+        try await eventually { agent.received.contains(.startStream(windowID: screen.id)) }
+        // It shows the lock screen itself, not the card over it.
+        #expect(model.controllers[screen.id]?.view(for: screen.id)?.lock == nil)
+        status.isLocked = false
+        agent.peer?.send(.status(status))
+        try await eventually { model.lock == nil && model.controllers[screen.id] == nil }
+        #expect(model.controllers[1] === controller)
+
+        // One that was open anyway stays.
+        model.toggle(screen)
+        status.isLocked = true
+        agent.peer?.send(.status(status))
+        try await eventually { model.lock != nil }
+        model.unlock(from: 1)
+        status.isLocked = false
+        agent.peer?.send(.status(status))
+        try await eventually { model.lock == nil }
+        #expect(model.controllers[screen.id] != nil)
+    }
+
     @Test func opensTheWindowsOfSomeoneElseOnTheSameMac() async throws {
         let bens = FakeAgent()
         defer {

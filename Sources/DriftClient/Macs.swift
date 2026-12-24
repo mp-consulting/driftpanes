@@ -76,6 +76,8 @@ final class Macs {
     var target: ClientModel? { connected.first(where: \.hasFocusedWindow) ?? connected.first { $0 === shown } ?? connected.first }
 
     @ObservationIgnored var onAttention: (() -> Void)?
+    /// The user went on to something that is in the window list.
+    @ObservationIgnored var onShowList: (() -> Void)?
 
     func session(for connection: SavedConnection) -> ClientModel? { active.first { $0.id == connection.id } }
 
@@ -165,6 +167,11 @@ final class Macs {
             self?.onConnectionsChange?()
         }
         model.onAttention = { [weak self] in self?.onAttention?() }
+        model.onOpenUser = { [weak self, weak model] user in
+            guard let self, let model else { return }
+            open(user, on: model)
+            onShowList?()
+        }
         model.onStripChange = { [weak self] in self?.updateEdge() }
         model.onDockDone = { [weak self] in self?.dockEdge.dismiss() }
         model.onDockChange = { [weak self] in self?.updateDock() }

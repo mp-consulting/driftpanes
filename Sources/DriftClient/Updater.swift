@@ -71,7 +71,7 @@ import SwiftUI
     func start() {
         guard schedule == nil else { return }
         schedule = Task { [weak self] in
-            let signed = await Task.detached { Self.satisfies(Bundle.main.bundleURL, Self.appRequirement) }.value
+            let signed = await Task.detached { AppOnDisk.satisfies(Bundle.main.bundleURL, Self.appRequirement) }.value
             self?.isEnabled = signed
             guard signed else { return }
             while !Task.isCancelled {
@@ -225,7 +225,7 @@ import SwiftUI
         let image = work.appending(path: "Driftpanes.dmg")
         try files.moveItem(at: download, to: image)
         report(InstallProgress(step: "Checking the download's signature…", fraction: 0.82))
-        guard satisfies(image, diskImageRequirement) else {
+        guard AppOnDisk.satisfies(image, diskImageRequirement) else {
             throw InstallError("the download isn't a notarized disk image signed by Driftpanes's developer.")
         }
 
@@ -240,7 +240,7 @@ import SwiftUI
         report(InstallProgress(step: "Copying the new version…", fraction: 0.88))
         try files.copyItem(at: mountPoint.appending(path: appName), to: staged)
         report(InstallProgress(step: "Checking the app's signature…", fraction: 0.93))
-        guard satisfies(staged, appRequirement, flags: [.checkNestedCode]) else {
+        guard AppOnDisk.satisfies(staged, appRequirement, flags: [.checkNestedCode]) else {
             throw InstallError("the app in the download isn't signed by Driftpanes's developer.")
         }
         guard installedVersion(of: staged) == release.version
@@ -354,11 +354,6 @@ import SwiftUI
         }
     }
 
-    private nonisolated static func satisfies(_ url: URL, _ requirement: String, flags: SecCSFlags = []) -> Bool {
-        var compiled: SecRequirement?
-        guard SecRequirementCreateWithString(requirement as CFString, [], &compiled) == errSecSuccess, let compiled else { return false }
-        return AppOnDisk.satisfies(url, compiled, flags: flags)
-    }
 }
 
 /// Bytes received by the update's download, from the task the async `download` creates. Reports only when the

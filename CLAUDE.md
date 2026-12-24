@@ -205,6 +205,7 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 - SwiftUI's app lifecycle puts its own menu bar back, hence the `NSApplicationDelegate` in `ClientApp.swift`.
 - TLS with an external pre-shared key works only up to TLS 1.2 in Network.framework. Fresh keys per connection work there with suite 0xCCAC
   (ECDHE-PSK), which has no name in the SDK. Leaving the plain PSK suite out of the list doesn't refuse it.
+- Once a running app has been replaced and the old one deleted, `SecCodeCopySelf` fails (100002), so `AgentReplacement` reads its own signing requirement at launch.
 - A listener restarted on the same port fails with "Address already in use" until the old one says it's cancelled, also with `allowLocalEndpointReuse`.
 - Every `en*` interface says it's running, also without a cable, so `WakeOnLAN` takes only those with an IP address. Wi-Fi may use a private hardware
   address, so the agent sends the permanent one (`IOMACAddress`) too. Never log either. Tests set `ClientModel.sendWake`, or real packets go out.

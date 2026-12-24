@@ -9,11 +9,21 @@ public enum AppOnDisk {
     }
 
     /// Whether everything in it is still as signed, by someone who meets the requirement.
-    public static func satisfies(_ url: URL, _ requirement: SecRequirement, flags: SecCSFlags = []) -> Bool {
-        var code: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code else { return false }
+    public static func satisfies(_ url: URL, _ requirement: String, flags: SecCSFlags = []) -> Bool {
+        var code: SecStaticCode?, compiled: SecRequirement?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
+              SecRequirementCreateWithString(requirement as CFString, [], &compiled) == errSecSuccess, let compiled else { return false }
         let checks = flags.union(SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate))
-        return SecStaticCodeCheckValidity(code, checks, requirement) == errSecSuccess
+        return SecStaticCodeCheckValidity(code, checks, compiled) == errSecSuccess
+    }
+
+    /// What the running app asks of its own updates. Only as long as it's still where it was started from.
+    public static var ownRequirement: String? {
+        var me: SecCode?, myself: SecStaticCode?, requirement: SecRequirement?, text: CFString?
+        guard SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCopyStaticCode(me, [], &myself) == errSecSuccess, let myself,
+              SecCodeCopyDesignatedRequirement(myself, [], &requirement) == errSecSuccess, let requirement,
+              SecRequirementCopyString(requirement, [], &text) == errSecSuccess else { return nil }
+        return text as String?
     }
 
     /// Opens the app once this process has ended, so quit after it. It tries for a while: after a failure nobody may be near to do it by hand.

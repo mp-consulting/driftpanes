@@ -429,6 +429,44 @@ struct ClientTests {
         #expect(model.floating.isEmpty)
     }
 
+    @available(macOS 14.4, *)
+    @Test func anAppsMenuInTheWindowListQuitsIt() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        agent.peer?.send(.status(AgentStatus(name: "Fake", canCapture: true, canControl: true)))
+        agent.peer?.send(.apps([InstalledApp(id: "chess", name: "Chess", isRunning: true)]))
+        let chess = RemoteWindow(id: 2, app: "Chess", title: "Game", frame: CGRect(x: 0, y: 0, width: 300, height: 200), isOnScreen: true)
+        let tool = RemoteWindow(id: 3, app: "Tool", title: "Tool", frame: CGRect(x: 0, y: 0, width: 300, height: 200), isOnScreen: true)
+        agent.peer?.send(.windows([editor, chess, tool]))
+        try await eventually { model.windows.count == 3 && model.apps.count == 1 && model.status != nil }
+        func menu(_ app: String, _ window: RemoteWindow? = nil) -> NSMenu {
+            let menu = NSHostingMenu(rootView: AppMenu(model: model, app: app, window: window))
+            menu.update()
+            return menu
+        }
+        func titles(_ menu: NSMenu) -> [String] { menu.items.map { $0.isSeparatorItem ? "-" : $0.title } }
+        #expect(titles(menu("Chess")) == ["Game", "-", "New Window", "-", "Quit Chess"])
+        #expect(titles(menu("Chess", chess)) == ["Show on This Mac", "-", "New Window", "-", "Quit Chess"])
+        // Not in the agent's list of apps, so only through a window that is here.
+        #expect(titles(menu("Tool", tool)) == ["Show on This Mac"])
+        #expect(titles(menu(editor.app, editor)) == ["Stop Mirroring", "-", "Quit \(editor.app)"])
+
+        let quit = menu("Chess", chess)
+        quit.performActionForItem(at: quit.indexOfItem(withTitle: "Quit Chess"))
+        try await eventually { agent.received.contains(.quitRunningApp(appID: "chess")) }
+        model.choose(.quit, ofApp: editor.app)
+        try await eventually { agent.received.contains(.quitApp(windowID: 1)) }
+
+        agent.peer?.send(.status(AgentStatus(name: "Fake", canCapture: true, canControl: true, isLocked: true)))
+        try await eventually { model.lock != nil }
+        let locked = menu("Chess", chess)
+        #expect(locked.item(withTitle: "Quit Chess")?.isEnabled == false)
+        let count = agent.received.count { $0 == .quitRunningApp(appID: "chess") }
+        model.choose(.quit, ofApp: "Chess")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(agent.received.count { $0 == .quitRunningApp(appID: "chess") } == count)
+    }
+
     @Test func quitsTheRemoteAppAndKeepsItsWindowUntilItIsGone() async throws {
         defer { finish() }
         _ = try await connectAndFloat()
@@ -949,6 +987,8 @@ struct ClientTests {
         let current = AgentStatus.currentVersion
         #expect(problem(current, "0.2.0") == nil && problem(current, "0.3.0") == nil && problem(current, nil) == nil && problem(current, "0.1.0", client: nil) == nil)
         #expect(problem(current, "0.1.9") == .agentIsOlder)
+        // Trial versions of the same release.
+        #expect(problem(current, "0.1.6.5", client: "0.1.6.7") == nil && problem(current, "0.1.6.5", client: "0.1.7") == .agentIsOlder)
         #expect(problem(nil, nil) == .agentIsOlder && problem(current - 1, "0.2.0") == .agentIsOlder)
         #expect(problem(current + 1, "0.3.0") == .clientIsOlder)
     }

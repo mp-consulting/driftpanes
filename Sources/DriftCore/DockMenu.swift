@@ -8,6 +8,8 @@ public enum DockMenu {
         public var title: String
         public var choice: Choice
         public var isChecked = false
+
+        public init(title: String, choice: Choice, isChecked: Bool = false) { (self.title, self.choice, self.isChecked) = (title, choice, isChecked) }
     }
 
     /// Between them goes a line. `here` are the windows open on this Mac. Agents before version 18 know neither `newWindow` nor

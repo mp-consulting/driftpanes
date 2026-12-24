@@ -350,12 +350,30 @@ final class ClientModel {
         }
     }
 
+    // MARK: The window list's menu of an app
+
+    /// Like in the other Mac's Dock. An app that isn't in its list can only be quit through a window that is here.
+    func menu(ofApp name: String) -> [[DockMenu.Item]] {
+        if let app = apps.first(where: { $0.name == name }) { return dockMenu(of: app) }
+        let app = InstalledApp(id: "", name: name, isRunning: true)
+        let sections = DockMenu.sections(for: app, windows: windows, here: floating, takesCommands: false)
+        return controllers(of: name).isEmpty ? sections : sections + [[DockMenu.Item(title: "Quit", choice: .quit)]]
+    }
+
+    func choose(_ choice: DockMenu.Choice, ofApp name: String) {
+        if choice == .quit, takesCommands, !controllers(of: name).isEmpty { return quit(app: name) }
+        choose(choice, of: apps.first { $0.name == name } ?? InstalledApp(id: "", name: name, isRunning: true))
+    }
+
+    /// What a locked or silent Mac wouldn't do.
+    var takesCommands: Bool { isConnected && !isStalled && lock == nil }
+
     private func dockMenu(of app: InstalledApp) -> [[DockMenu.Item]] {
         DockMenu.sections(for: app, windows: windows, here: floating, takesCommands: (status?.version ?? 0) >= 18)
     }
 
     private func choose(_ choice: DockMenu.Choice, of app: InstalledApp) {
-        guard isConnected, !isStalled, lock == nil else { return }
+        guard takesCommands else { return }
         switch choice {
         case .window(let id):
             if let window = windows.first(where: { $0.id == id }) { bringToFront(window) }
@@ -644,8 +662,8 @@ final class ClientModel {
         let version = status.version ?? 0
         if version != AgentStatus.currentVersion { return version < AgentStatus.currentVersion ? .agentIsOlder : .clientIsOlder }
         guard let agent = status.appVersion.flatMap(AppVersion.init), let client = client.flatMap(AppVersion.init), agent != client else { return nil }
-        // They understand each other. The app updates itself, so only the agent needs a hint.
-        return agent < client ? .agentIsOlder : nil
+        // They understand each other. The app updates itself, so only the agent needs a hint, and not for every trial version.
+        return agent.release < client.release ? .agentIsOlder : nil
     }
 
     /// Over SSH this app can put its own agent there.

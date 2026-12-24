@@ -175,6 +175,7 @@ struct AppSidebar: View {
                 Image(systemName: "app.dashed")
             }
         }
+        .contextMenu { if !group.isScreen { AppMenu(model: model, app: group.app) } }
     }
 
     /// Without windows it's still connecting.
@@ -199,6 +200,46 @@ struct AppSidebar: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([title, state].compactMap(\.self).joined(separator: ", "))
         .accessibilityValue(windows.map { "\($0.count) windows, \(shown) shown here" } ?? "Connecting")
+    }
+}
+
+/// Right-click on an app, or on one of its windows. The other Mac's Dock has the same.
+struct AppMenu: View {
+    let model: ClientModel
+    let app: String
+    /// The one that was clicked. Its line says what a click on it does, instead of the list of all.
+    var window: RemoteWindow?
+
+    private var sections: [[DockMenu.Item]] {
+        let all = model.menu(ofApp: app)
+        guard window != nil else { return all }
+        return all.map { $0.filter { if case .window = $0.choice { false } else { true } } }.filter { !$0.isEmpty }
+    }
+
+    var body: some View {
+        if let window {
+            Button(model.floating.contains(window.id) ? "Stop Mirroring" : "Show on This Mac") { model.toggle(window) }
+        }
+        ForEach(Array(sections.enumerated()), id: \.offset) { index, section in
+            if index > 0 || window != nil { Divider() }
+            ForEach(Array(section.enumerated()), id: \.offset) { _, item in line(item) }
+        }
+        if window == nil, model.windows.contains(where: { $0.app == app && model.floating.contains($0.id) }) {
+            Divider()
+            Button("Stop Mirroring") { model.stopMirroring(app: app) }
+        }
+    }
+
+    @ViewBuilder private func line(_ item: DockMenu.Item) -> some View {
+        let choose = { model.choose(item.choice, ofApp: app) }
+        switch item.choice {
+        case .window: Toggle(item.title, isOn: Binding { item.isChecked } set: { _ in choose() })
+        case .quit:
+            // It says which one: a window's title often doesn't.
+            Button("Quit \(app)", action: choose).disabled(!model.takesCommands)
+        case .showAll, .newWindow, .open:
+            Button(item.title, action: choose).disabled(!model.takesCommands)
+        }
     }
 }
 
@@ -355,6 +396,8 @@ struct WindowGridView: View {
             .background(.bar)
         }
         .onChange(of: sharpness, initial: true) { model.thumbnailWidth = sharpness }
+        // The agent quits only apps from the list it sent.
+        .onAppear { if model.apps.isEmpty { model.loadApps() } }
     }
 
     @ViewBuilder private func cards(_ windows: [RemoteWindow], showsApp: Bool = false) -> some View {
@@ -376,6 +419,7 @@ struct WindowGridView: View {
         let icon = !showsApp ? nil : window.isScreen ? Image(systemName: "display") : model.icons[window.app].map(Image.init(nsImage:))
         return WindowCard(window: window, picture: model.thumbnails[window.id], mode: mode, showsApp: showsApp, icon: icon,
                           isFloating: model.floating.contains(window.id), isLocked: model.lock != nil && !window.isScreen, width: pictureWidth) { model.toggle(window) }
+            .contextMenu { if !window.isScreen { AppMenu(model: model, app: window.app, window: window) } }
     }
 
     /// The checkbox is for all of the app's windows at once.
@@ -397,6 +441,8 @@ struct WindowGridView: View {
             Spacer(minLength: 0)
         }
         .padding(.top, 8)
+        .contentShape(.rect)
+        .contextMenu { if !group.isScreen { AppMenu(model: model, app: group.app) } }
     }
 
     /// For the app picked in the sidebar.

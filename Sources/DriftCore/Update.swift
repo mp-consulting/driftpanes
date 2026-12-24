@@ -13,6 +13,10 @@ public struct AppVersion: Comparable, Sendable, CustomStringConvertible {
         self.numbers = numbers.compactMap { $0 }
     }
 
+    /// Trial versions have a fourth number.
+    public var release: AppVersion { AppVersion(numbers: Array(numbers.prefix(3))) }
+    private init(numbers: [Int]) { self.numbers = numbers }
+
     public var description: String { numbers.map(String.init).joined(separator: ".") }
 
     public static func == (a: AppVersion, b: AppVersion) -> Bool { a.padded(to: b) == b.padded(to: a) }

@@ -7,6 +7,7 @@ New here? [Get started](get-started.md) first. For every option and limit, see t
 - [How to connect over SSH](#how-to-connect-over-ssh)
 - [How to connect from outside your network](#how-to-connect-from-outside-your-network)
 - [How to open an app that has no window yet](#how-to-open-an-app-that-has-no-window-yet)
+- [How to quit an app on the other Mac](#how-to-quit-an-app-on-the-other-mac)
 - [How to switch windows from the keyboard](#how-to-switch-windows-from-the-keyboard)
 - [How to save a set of windows](#how-to-save-a-set-of-windows)
 - [How to move files between the Macs](#how-to-move-files-between-the-macs)
@@ -44,6 +45,10 @@ it, or choose to show all apps in the menu next to the search field.
 When something you click opens another app there, such as a link that opens in Safari, that app's window opens here by itself.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/launcher-dark.png"><img src="screenshots/launcher.png" width="320" alt="The launcher: a search field above the apps of the other Mac"></picture>
+
+## How to quit an app on the other Mac
+
+Right-click the app in the window list, or one of its windows, and choose **Quit**. It may ask to save first, on the other Mac, so show its window here before. The same menu opens a new window, or stops showing the app's windows on this Mac.
 
 ## How to switch windows from the keyboard
 

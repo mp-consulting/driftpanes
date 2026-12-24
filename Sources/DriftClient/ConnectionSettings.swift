@@ -42,7 +42,7 @@ final class ConnectionSettings {
     var wakeAddresses: [String] { (saved ?? current)?.wakeAddresses ?? [] }
 
     func keep(userID: UInt32?) {
-        if let userID, (saved ?? current)?.userID != userID { change { $0.userID = userID } }
+        if let userID, latest?.userID != userID { change { $0.userID = userID } }
     }
 
     /// Saves them only if they changed: the status comes often.

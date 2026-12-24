@@ -176,8 +176,9 @@ final class RemoteControl: InputControl {
         guard let user = Users.fullName(of: user) else { return .noSuchUser }
         releaseAll()
         guard let display = display.source else { return .notFound }
-        if let problem = await showPasswordField(of: user, on: display, without: apps) { return Permissions.isLocked ? problem : nil }
+        let problem = await showPasswordField(of: user, on: display, without: apps)
         guard Permissions.isLocked else { return nil }
+        if let problem { return problem }
         // Anything left from an earlier try.
         for _ in 0..<40 { guard await lockScreenKey(51) else { return nil } }
         let layout = KeyboardLayout.current()
@@ -201,7 +202,7 @@ final class RemoteControl: InputControl {
         var way = LockScreenWay(to: user, among: users)
         // A busy Mac takes seconds to read each picture. The client waits longer than this (`RemoteLock.patience`).
         let end = ContinuousClock.now + .seconds(75)
-        for _ in 0..<18 where ContinuousClock.now < end {
+        search: for _ in 0..<18 where ContinuousClock.now < end {
             guard !Task.isCancelled, Permissions.isLocked else { return .notFound }
             guard let picture = await Thumbnail.picture(of: display, without: apps) else {
                 // The screen may still be coming on.
@@ -216,7 +217,7 @@ final class RemoteControl: InputControl {
             guard Permissions.isLocked else { return .notFound }
             switch move {
             case .type: return nil
-            case .giveUp: return way.wasRefused ? .switchRefused : way.wasUnclear ? .unclear : .notFound
+            case .giveUp: break search
             case .wait: break
             case .click: clickLockScreen(way.target, of: display)
             case .clearAndClickBeside:
@@ -227,7 +228,7 @@ final class RemoteControl: InputControl {
             }
             try? await Task.sleep(for: .milliseconds(move == .wait ? 250 : 1000))
         }
-        return way.wasUnclear ? .unclear : .notFound
+        return way.wasRefused ? .switchRefused : way.wasUnclear ? .unclear : .notFound
     }
 
     private static let beside = CGPoint(x: 0.2, y: 0.5)

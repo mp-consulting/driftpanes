@@ -79,4 +79,16 @@ struct AgentPortTests {
         #expect(AgentPorts.free(besides: [Service.defaultPort + 1]) == Service.defaultPort)
         #expect(AgentPorts.free(besides: [Service.defaultPort, Service.defaultPort + 1]) == Service.defaultPort + 2)
     }
+
+    @Test func onlyANewOneGoesElsewhereWhenItsPortIsInUse() {
+        let first = Service.defaultPort
+        // Whoever has it, also an agent that doesn't say so or another app.
+        #expect(AgentPorts.next(after: [first], isSettled: false, taken: []) == first + 1)
+        #expect(AgentPorts.next(after: [first, first + 1], isSettled: false, taken: [first + 2]) == first + 3)
+        // The clients of the other look for it there, so it waits, unless that port is someone else's now.
+        #expect(AgentPorts.next(after: [first], isSettled: true, taken: [first + 1]) == nil)
+        #expect(AgentPorts.next(after: [first], isSettled: true, taken: [first]) == first + 1)
+        #expect(AgentPorts.next(after: Array(first..<first + 100), isSettled: false, taken: []) == nil)
+        #expect([first, first + 1, 5000].map(AgentPorts.number) == [1, 2, 1])
+    }
 }

@@ -17,7 +17,7 @@ enum Main {
 /// The menu bar icon and its menu. While other MP Consulting apps run, they share one icon and the same menu opens under that.
 final class AgentDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let activity = ActivityLog(file: SecretFile(name: "agent-activity"))
-    private lazy var server = AgentServer(activity: activity, registry: AgentRegistry())
+    private lazy var server = AgentServer(activity: activity, system: AgentSystem(registry: AgentRegistry()))
     private lazy var activityWindow = ActivityView.window(for: activity)
     private lazy var settings = SettingsWindow(title: "Driftpanes Agent Settings") { [server, group] in AgentSettingsView(server: server, group: group) }
     private let menu = NSMenu()
@@ -52,15 +52,7 @@ final class AgentDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         syncIcon()
         // So that everyone's is there once they log in. Only the first time, and it can be turned off.
         if server.isNew, Bundle.main.bundleURL.deletingLastPathComponent().lastPathComponent == "Applications" { LoginItem.turnOn() }
-        Task {
-            while true {
-                try? await Task.sleep(for: .seconds(2))
-                guard AgentReplacement.isThere() else { continue }
-                // It may still be on its way.
-                try? await Task.sleep(for: .seconds(1))
-                if AgentReplacement.isThere() { return AgentReplacement.start() }
-            }
-        }
+        Task { await AgentReplacement.watch() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

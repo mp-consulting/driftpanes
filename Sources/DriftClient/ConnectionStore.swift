@@ -35,6 +35,7 @@ final class ConnectionStore {
         connection.key = old?.code == connection.code ? old?.key : nil
         if let old {
             (connection.wakeAddresses, connection.places) = (old.wakeAddresses, old.places)
+            (connection.userID, connection.mac) = (old.userID, old.mac)
             (connection.hearsApps, connection.fitsScreen, connection.isCollapsed) = (old.hearsApps, old.fitsScreen, old.isCollapsed)
         }
         save(connection)
@@ -72,15 +73,28 @@ final class ConnectionStore {
         return owners.flatMap { owner in [owner] + connections.filter { $0.mac == owner.id } }
     }
 
-    /// Of someone on the Mac that `connection` leads to, whoever that one is for.
-    func connection(for user: MacUser, besides connection: SavedConnection) -> SavedConnection? {
-        let mac = connection.mac ?? connection.id
-        return connections.first { ($0.id == mac || $0.mac == mac) && $0.userID == user.id }
+    /// Of someone on the Mac that `connection` leads to, whoever that one is for. Also one that the user added with the same `route`.
+    func connection(for user: MacUser, besides connection: SavedConnection, route: SavedConnection.Route) -> SavedConnection? {
+        connections.first { $0.macID == connection.macID && $0.userID == user.id } ?? connections.first { $0.route == route && $0.isFor(user.id) }
     }
 
-    /// With the others who use that Mac.
+    /// Under its Mac, the name of that Mac isn't needed again.
+    func listedName(of connection: SavedConnection) -> String {
+        guard let owner = connections.first(where: { $0.id == connection.mac }) else { return connection.name }
+        let start = Self.name(of: "", on: owner.name)
+        return connection.name.hasPrefix(start) && connection.name.count > start.count ? String(connection.name.dropFirst(start.count)) : connection.name
+    }
+
+    static func name(of user: String, on mac: String) -> String { "\(mac) – \(user)" }
+
+    /// The others who use that Mac stay, and the first of them takes its place.
     func delete(_ connection: SavedConnection) {
-        connections.removeAll { $0.id == connection.id || $0.mac == connection.id }
+        connections.removeAll { $0.id == connection.id }
+        if let heir = connections.firstIndex(where: { $0.mac == connection.id }) {
+            let id = connections[heir].id
+            connections[heir].mac = nil
+            for index in connections.indices where connections[index].mac == connection.id { connections[index].mac = id }
+        }
         store()
     }
 

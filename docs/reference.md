@@ -33,7 +33,7 @@ For steps, see the [how-to guides](how-to.md). For the reasons, see [About Drift
 | Address | A fixed address or a VPN | IP address or host name, port if not 47800, pairing code |
 | SSH | A Mac you reach with `ssh` | `user@host` or an alias, agent port if not 47800, pairing code |
 
-With several people on one Mac, the first agent listens on port 47800 and each other one on the next free port, which stays theirs. Without SSH, your Mac has to reach those ports, too.
+With several people on one Mac, the first agent listens on port 47800 and each other one on the next free port, which stays theirs. On the local network the first one has the name of the Mac, and the others have a number after it, such as Studio (2). Without SSH, your Mac has to reach those ports, too.
 
 SSH connections run `/usr/bin/ssh`, with your keys, config and known hosts.
 

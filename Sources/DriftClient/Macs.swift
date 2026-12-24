@@ -2,6 +2,19 @@ import AppKit
 import DriftCore
 import Observation
 
+/// Someone on the other Mac, as seen from here.
+enum UserAccess {
+    /// Whose windows the list shows.
+    case shown
+    /// Theirs are here, too.
+    case connected
+    case paired
+    /// Their agent doesn't know this Mac yet.
+    case needsCode
+    /// Their agent isn't running.
+    case unavailable
+}
+
 /// All connected Macs. Each has a `ClientModel` of its own; this holds what they share: the window list, the menu bar,
 /// the Dock icons and the keyboard.
 @Observable
@@ -90,24 +103,31 @@ final class Macs {
 
     /// Opens that user's windows, next to those of the one who is connected.
     func open(_ user: MacUser, on model: ClientModel) {
-        guard !user.isCurrent, let port = user.port, let current = model.savedConnection, let route = model.route(to: port) else { return }
-        let mac = current.mac ?? current.id
-        if var known = store.connection(for: user, besides: current), known.key != nil {
-            // The Mac may have another address by now, or the agent another port. What the user entered stays.
-            if known.mac != nil, known.route != route {
-                known.route = route
-                store.save(known)
-            }
-            return connect(to: known)
+        guard !user.isCurrent, let current = model.savedConnection, let route = model.route(to: user) else { return }
+        let name = store.connections.first { $0.id == current.macID }?.name ?? current.name
+        var connection = store.connection(for: user, besides: current, route: route) ?? {
+            var new = SavedConnection(name: ConnectionStore.name(of: user.name, on: name), route: route, code: "", color: store.unusedColor)
+            (new.mac, new.userID) = (current.macID, user.id)
+            (new.quality, new.hidesScreen, new.haloSize) = (current.quality, current.hidesScreen, current.haloSize)
+            return new
+        }()
+        // The Mac may have another address by now, or the agent another port. What the user entered stays.
+        let hasMoved = connection.mac != nil && connection.route != route
+        if hasMoved { connection.route = route }
+        guard connection.key != nil else {
+            introduction = Introduction(user: user, mac: name, connection: connection)
+            return
         }
-        let name = store.connections.first { $0.id == mac }?.name ?? current.name
-        var connection = store.connection(for: user, besides: current) ?? SavedConnection(name: "\(name) – \(user.name)", route: route, code: "", color: store.unusedColor)
-        if connection.mac == nil, connection.id != mac {
-            (connection.mac, connection.userID) = (mac, user.id)
-            (connection.quality, connection.hidesScreen, connection.haloSize) = (current.quality, current.hidesScreen, current.haloSize)
-        }
-        if connection.mac != nil { connection.route = route }
-        introduction = Introduction(user: user, mac: name, connection: connection)
+        if hasMoved { store.save(connection) }
+        connect(to: connection)
+    }
+
+    /// What picking a user in the menu would do.
+    func access(to user: MacUser, on model: ClientModel) -> UserAccess {
+        if user.isCurrent { return .shown }
+        guard let current = model.savedConnection, let route = model.route(to: user) else { return .unavailable }
+        guard let connection = store.connection(for: user, besides: current, route: route), connection.key != nil else { return .needsCode }
+        return session(for: connection)?.isConnected == true ? .connected : .paired
     }
 
     /// With the code from that user's agent.

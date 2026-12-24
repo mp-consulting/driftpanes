@@ -12,6 +12,16 @@ struct SavedConnection: Codable, Identifiable, Equatable {
         /// Without a port, the SSH config decides.
         /// `agentPort` is where the agent listens on that Mac, if not on the default port.
         case ssh(destination: String, port: UInt16?, agentPort: UInt16? = nil)
+
+        /// The way to someone else's agent on the same Mac. `nil` while it isn't running.
+        func leading(to user: MacUser) -> Route? {
+            guard let port = user.port else { return nil }
+            switch self {
+            case .network: return user.service.map { .network(serviceName: $0) }
+            case .address(let host, _): return .address(host: host, port: port)
+            case .ssh(let destination, let sshPort, _): return .ssh(destination: destination, port: sshPort, agentPort: port == Service.defaultPort ? nil : port)
+            }
+        }
     }
 
     var id = UUID()
@@ -27,6 +37,12 @@ struct SavedConnection: Codable, Identifiable, Equatable {
     var userID: UInt32?
     /// The connection to the same Mac that this one was opened from, for someone else there. `nil` for one the user added.
     var mac: UUID?
+
+    /// The connection of the user who was there first, for this one, too.
+    var macID: UUID { mac ?? id }
+
+    /// Whether a code from this user's agent is for this connection. One that hasn't been used yet doesn't say whose it is.
+    func isFor(_ user: UInt32) -> Bool { userID == nil || userID == user }
 
     /// Typed by the user. Used up once there is a `key`.
     var code: String

@@ -1,6 +1,5 @@
 import AppKit
 import DriftCore
-import Network
 import Observation
 
 /// One connected Mac: what it has, and what goes to and from it. `Macs` has all of them. `AgentLink` is the way there,
@@ -647,8 +646,12 @@ final class ClientModel {
     /// Over SSH this app can put its own agent there.
     var canUpdateAgent: Bool {
         guard case .ssh = settings.current?.route else { return false }
-        return agent != nil && versionProblem == .agentIsOlder
+        return agent != nil && versionProblem == .agentIsOlder && !hasUpdatedAgent
     }
+
+    /// It was updated over SSH, and yet the one here is as old as before: someone else's, from another copy of the app.
+    var isAgentUpdatedElsewhere: Bool { hasUpdatedAgent && versionProblem == .agentIsOlder }
+    private var hasUpdatedAgent = false
 
     /// Replaces the agent and connects again.
     func updateAgent() {
@@ -657,14 +660,14 @@ final class ClientModel {
         phase = .connecting(current.name)
         agentUpdate = Task {
             do {
-                let code = try await AgentInstaller.install(agent, on: destination, port: port, sshExecutable: sshExecutable)
+                let installed = try await AgentInstaller.install(agent, on: destination, port: port, sshExecutable: sshExecutable)
                 guard !Task.isCancelled else { return }
                 agentUpdate = nil
+                hasUpdatedAgent = true
                 note(.app, "Updated the agent")
                 // It is open, but may not listen yet.
                 retryUntil = .now + .seconds(15)
-                // It belongs to whoever signs in over SSH, not to someone else there.
-                if settings.current?.key == nil, settings.current?.mac == nil { settings.change { $0.code = code.value } }
+                if let current = settings.current, current.key == nil, current.isFor(installed.userID) { settings.change { $0.code = installed.code.value } }
                 if let current = settings.current { attempt(current) }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -851,23 +854,10 @@ final class ClientModel {
 
     // MARK: Others who use that Mac
 
-    /// Everyone there, if there is more than one.
-    var users: [MacUser] { status?.users.flatMap { $0.count > 1 ? $0 : nil } ?? [] }
+    /// Everyone with an account there.
+    var users: [MacUser] { status?.users ?? [] }
 
-    /// The way to another agent on the same Mac.
-    func route(to port: UInt16) -> SavedConnection.Route? {
-        switch settings.current?.route {
-        case .ssh(let destination, let sshPort, _): return .ssh(destination: destination, port: sshPort, agentPort: port == Service.defaultPort ? nil : port)
-        case .address(let host, _): return .address(host: host, port: port)
-        // Only one agent has the name.
-        case .network:
-            guard case .hostPort(let host, _) = link.peer?.remoteEndpoint else { return nil }
-            // An IPv4 address comes with the interface, which means nothing the next time. IPv6 may need it.
-            if case .ipv4 = host { return .address(host: String("\(host)".prefix { $0 != "%" }), port: port) }
-            return .address(host: "\(host)", port: port)
-        case nil: return nil
-        }
-    }
+    func route(to user: MacUser) -> SavedConnection.Route? { settings.current?.route.leading(to: user) }
 
     /// The connected Mac's whole screen, in Screen Sharing.
     func shareScreen() {

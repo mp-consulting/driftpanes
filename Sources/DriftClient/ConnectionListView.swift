@@ -17,9 +17,9 @@ struct ConnectionListView: View {
                 }
                 ForEach(store.listed) { connection in
                     HStack(spacing: 10) {
-                        ConnectionBadge(color: connection.color ?? .blue, symbol: connection.symbol)
+                        ConnectionBadge(color: connection.color ?? .blue, symbol: connection.mac == nil ? connection.symbol : "person.fill")
                         VStack(alignment: .leading) {
-                            Text(connection.name)
+                            Text(store.listedName(of: connection))
                             Text(connection.summary).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 8)
@@ -152,8 +152,8 @@ struct ConnectionDraft: Identifiable {
     /// It has a key of its own, and needs no code.
     var isPaired: Bool { original?.key != nil }
 
-    /// Added from the connection of another user of that Mac.
-    var isSomeoneElse: Bool { original?.mac != nil }
+    /// Whether a code from this user's agent is for this connection.
+    func isFor(_ user: UInt32) -> Bool { original?.isFor(user) ?? true }
 
     /// `nil` while something is missing or wrong.
     var connection: SavedConnection? {
@@ -340,15 +340,13 @@ struct ConnectionEditor: View {
         let host = draft.host.trimmingCharacters(in: .whitespaces), port = UInt16(draft.port.trimmingCharacters(in: .whitespaces))
         installation = Task {
             do {
-                let code = try await AgentInstaller.install(agent, on: host, port: port)
-                // That code belongs to whoever signs in over SSH.
-                guard !draft.isSomeoneElse else {
-                    outcome = ("Installed. The agent of \(draft.name) starts again with it if it runs from the same app.", false)
-                    installation = nil
-                    return
+                let installed = try await AgentInstaller.install(agent, on: host, port: port)
+                if draft.isFor(installed.userID) {
+                    draft.code = installed.code.formatted
+                    outcome = ("Installed, and the pairing code is filled in. On that Mac, allow Screen Recording and Accessibility from the agent's menu bar icon.", false)
+                } else {
+                    outcome = ("Installed for the user you sign in as over SSH. This connection is for someone else there, whose agent follows if it runs from the same app.", false)
                 }
-                draft.code = code.formatted
-                outcome = ("Installed, and the pairing code is filled in. On that Mac, allow Screen Recording and Accessibility from the agent's menu bar icon.", false)
             } catch {
                 if !Task.isCancelled { outcome = (error.localizedDescription, true) }
             }

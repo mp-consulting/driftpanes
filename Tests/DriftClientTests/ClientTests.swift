@@ -589,8 +589,11 @@ struct ClientTests {
         agent.peer?.send(.status(status))
         try await eventually { lock.choices == ["Ana", "Ben"] }
         #expect(lock.user == "Ana" && model.lock === lock)
-        // What is chosen has to be in the menu.
+        // What is chosen has to be in the menu, and what went wrong was about the one before.
+        lock.failed(.notFound)
+        #expect(lock.problem != nil)
         lock.user = "Cleo"
+        #expect(lock.problem == nil)
         #expect(lock.choices == ["Ana", "Ben", "Cleo"])
         lock.user = "Ana"
         status.logins = ["Ana"]
@@ -621,9 +624,10 @@ struct ClientTests {
         // Not logged in, and the one who is here already.
         macs.open(ben, on: model)
         macs.open(ana, on: model)
-        #expect(macs.introduction == nil)
+        #expect(macs.introduction == nil && macs.access(to: ben, on: model) == .unavailable && macs.access(to: ana, on: model) == .shown)
 
         ben.port = bensPort
+        #expect(macs.access(to: ben, on: model) == .needsCode)
         macs.open(ben, on: model)
         let introduction = try #require(macs.introduction)
         #expect(store.connections.count == 1)
@@ -642,13 +646,62 @@ struct ClientTests {
         store.save(paired)
         macs.open(ben, on: model)
         #expect(macs.introduction == nil && store.connections.last?.route == second.route && macs.connected.count == 2)
-        // The way back.
-        #expect(store.connection(for: ana, besides: second)?.id == saved.id)
-        store.save(SavedConnection(name: "Another", route: .address(host: "127.0.0.1", port: 2), code: ""))
-        #expect(store.listed.map(\.name) == ["Fake", "Fake – Ben", "Another"])
+        #expect(macs.access(to: ben, on: model) == .connected)
         other.disconnect()
-        store.delete(saved)
-        #expect(store.connections.map(\.name) == ["Another"])
+        #expect(macs.access(to: ben, on: model) == .paired)
+        // The way back.
+        #expect(store.connection(for: ana, besides: second, route: saved.route)?.id == saved.id)
+        // The editor was opened before the agent had told whose it is.
+        var draft = paired
+        (draft.userID, draft.mac, draft.route) = (nil, nil, second.route)
+        store.saveEdited(draft)
+        #expect(store.connections.last?.userID == 502 && store.connections.last?.mac == saved.id)
+    }
+
+    @Test func aConnectionAddedByHandIsFoundAgain() {
+        let store = model.store, ben = MacUser(id: 502, name: "Ben", port: 47801, service: "Fake (2)")
+        let anas = SavedConnection(name: "Fake", route: .ssh(destination: "fake", port: nil), code: "")
+        store.save(anas)
+        let route = anas.route.leading(to: ben)
+        #expect(route == .ssh(destination: "fake", port: nil, agentPort: 47801))
+        #expect(store.connection(for: ben, besides: anas, route: route!) == nil)
+        var bens = SavedConnection(name: "Ben", route: route!, code: "")
+        store.save(bens)
+        #expect(store.connection(for: ben, besides: anas, route: route!)?.id == bens.id)
+        // Someone else's by now.
+        bens.userID = 503
+        store.save(bens)
+        #expect(store.connection(for: ben, besides: anas, route: route!) == nil)
+    }
+
+    @Test func theUserMenuSaysWhatPickingSomeoneDoes() {
+        let ben = MacUser(id: 502, name: "Ben", port: 1)
+        #expect([.shown, .connected, .paired, .needsCode, .unavailable].map { UserMenu.Row(user: ben, access: $0).title }
+            == ["Ben", "Ben – Connected", "Ben", "Ben…", "Ben – Agent Not Open"])
+    }
+
+    @Test func leadsToTheOthersTheSameWay() {
+        let ben = MacUser(id: 502, name: "Ben", port: 47801, service: "Studio (2)"), ana = MacUser(id: 501, name: "Ana", port: Service.defaultPort, service: "Studio")
+        typealias Route = SavedConnection.Route
+        #expect(Route.network(serviceName: "Studio").leading(to: ben) == .network(serviceName: "Studio (2)"))
+        #expect(Route.address(host: "studio.local", port: Service.defaultPort).leading(to: ben) == .address(host: "studio.local", port: 47801))
+        #expect(Route.ssh(destination: "me@studio", port: 22, agentPort: 47801).leading(to: ana) == .ssh(destination: "me@studio", port: 22))
+        #expect(Route.network(serviceName: "Studio").leading(to: MacUser(id: 503, name: "Cleo", port: nil)) == nil)
+    }
+
+    @Test func deletingOneUsersConnectionKeepsTheOthers() {
+        let store = model.store, first = SavedConnection(name: "Studio", route: .network(serviceName: "Studio"), code: "")
+        var ben = SavedConnection(name: "Studio – Ben", route: .network(serviceName: "Studio (2)"), code: ""), cleo = ben
+        cleo.id = UUID()
+        cleo.name = "Work"
+        (ben.mac, cleo.mac) = (first.id, first.id)
+        let another = SavedConnection(name: "Another", route: .network(serviceName: "Another"), code: "")
+        [first, another, ben, cleo].forEach { store.save($0) }
+        #expect(store.listed.map(store.listedName) == ["Studio", "Ben", "Work", "Another"])
+        store.delete(first)
+        #expect(store.listed.map(\.name) == ["Another", "Studio – Ben", "Work"])
+        #expect(store.connections.first { $0.id == ben.id }?.mac == nil && store.connections.last?.mac == ben.id)
+        #expect(store.listedName(of: store.connections[1]) == "Studio – Ben")
     }
 
     @Test func blackScreenLastsUntilSomeoneThereEndsIt() async throws {
@@ -1877,7 +1930,7 @@ struct AgentInstallerTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
     }
 
-    private func install(opens: Bool = true) async throws -> PairingCode {
+    private func install(opens: Bool = true) async throws -> AgentInstaller.Installed {
         try write("#!/bin/sh\nexport HOME=\"\(home.path)\" PATH=\"\(home.path)/bin:$PATH\" DRIFTPANES_APPLICATIONS=\"\(home.path)/Shared\"\nfor last; do :; done\nexec /bin/zsh -c \"$last\"\n", to: "ssh")
         try write("#!/bin/sh\n\(opens ? "touch \"$HOME/opened\"" : "exit 1")\n", to: "bin/open")
         try write("#!/bin/sh\n[ -e \"$HOME/opened\" ] && echo 999999\n", to: "bin/pgrep")
@@ -1912,14 +1965,29 @@ struct AgentInstallerTests {
         #expect(try String(contentsOf: theirs.appending(path: "version"), encoding: .utf8) == "theirs")
     }
 
+    /// It would only run until the next login, which opens the shared one again.
+    @Test func doesNotReplaceTheRunningAppOfSomeoneElse() async throws {
+        let theirs = home.appending(path: "Shared/Driftpanes Agent.app")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: theirs.path)
+            try? FileManager.default.removeItem(at: home)
+        }
+        try write("theirs", to: "Shared/Driftpanes Agent.app/version")
+        try write("#!/bin/sh\necho \"$HOME/Shared/Driftpanes Agent.app/Contents/MacOS/DriftAgent\"\n", to: "bin/ps")
+        try write("", to: "opened")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: theirs.path)
+        await #expect { try await install() } throws: { $0.localizedDescription.contains("only they can update it") }
+        #expect(installed == nil)
+    }
+
     private var installed: String? { try? String(contentsOf: home.appending(path: "Applications/Driftpanes Agent.app/version"), encoding: .utf8) }
 
     @Test func installsAndReadsTheCode() async throws {
         defer { try? FileManager.default.removeItem(at: home) }
         try write("old", to: "Applications/Driftpanes Agent.app/version")
-        let code = try await install()
+        let agent = try await install()
         let saved = try JSONDecoder().decode(String.self, from: Data(contentsOf: home.appending(path: "Library/Application Support/Driftpane/agent-code.json")))
-        #expect(code.value == saved)
+        #expect(agent.code.value == saved && agent.userID == getuid())
         #expect(installed == "new")
         // Nothing is left behind.
         #expect(try FileManager.default.contentsOfDirectory(atPath: home.appending(path: "Applications").path) == ["Driftpanes Agent.app"])
@@ -1939,8 +2007,8 @@ struct AgentInstallerTests {
             Issue.record("Not an SSH connection")
             return
         }
-        let code = try await AgentInstaller.install(URL(filePath: try #require(environment["DRIFTPANES_AGENT"])), on: destination, port: port)
-        let isSaved = code.value == PairingCode(connection.code)?.value
+        let agent = try await AgentInstaller.install(URL(filePath: try #require(environment["DRIFTPANES_AGENT"])), on: destination, port: port)
+        let isSaved = agent.code.value == PairingCode(connection.code)?.value
         #expect(isSaved, "The agent there has another pairing code than the saved connection")
     }
 

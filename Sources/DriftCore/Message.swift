@@ -149,10 +149,14 @@ public struct MacUser: Codable, Sendable, Equatable, Identifiable {
     public var name: String
     /// Where their agent listens. `nil` while it isn't running, as when they aren't logged in.
     public var port: UInt16?
+    /// What it's called on the local network. `nil` like the port.
+    public var service: String?
     /// Whose agent says this.
     public var isCurrent: Bool
 
-    public init(id: UInt32, name: String, port: UInt16?, isCurrent: Bool = false) { (self.id, self.name, self.port, self.isCurrent) = (id, name, port, isCurrent) }
+    public init(id: UInt32, name: String, port: UInt16?, service: String? = nil, isCurrent: Bool = false) {
+        (self.id, self.name, self.port, self.service, self.isCurrent) = (id, name, port, service, isCurrent)
+    }
 }
 
 public enum UnlockProblem: String, Codable, Sendable {

@@ -8,7 +8,10 @@ final class RemoteLock {
     let name: String
     var since: Date?
     /// Who to unlock it as. The user of the windows unless changed, and kept between the cards of all windows.
-    var user: String
+    var user: String {
+        // What went wrong was about the other one.
+        didSet { if user != oldValue { problem = nil } }
+    }
     let defaultUser: String
     /// Everyone who can log in there. Empty if that Mac doesn't say.
     var logins: [String]
@@ -119,7 +122,11 @@ struct UnlockForm: View {
                 .onSubmit(unlock)
                 .disabled(lock.isUnlocking)
             Button(action: unlock) {
-                Text(lock.isUnlocking ? "Unlocking…" : "Unlock").frame(maxWidth: .infinity)
+                HStack(spacing: 6) {
+                    if lock.isUnlocking { ProgressView().controlSize(.small) }
+                    Text(lock.isUnlocking ? "Unlocking…" : "Unlock")
+                }
+                .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .disabled(password.isEmpty || lock.isUnlocking)
@@ -137,6 +144,7 @@ struct UnlockForm: View {
 
     private var detail: String {
         if let problem = lock.problem { return problem }
+        if lock.isUnlocking { return "Looking for the password field on \(lock.name)'s lock screen. This can take a minute." }
         // Screen Sharing leaves a Mac as it found it.
         if lock.isInScreenSharing { return "Keep Screen Sharing open: closing it may lock that Mac again." }
         if lock.isOtherUser { return "Opens \(lock.user)'s session on that Mac. These windows belong to \(lock.defaultUser) and may stay locked." }

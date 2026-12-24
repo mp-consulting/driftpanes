@@ -109,7 +109,7 @@ With fast user switching, several people can be logged in on the other Mac at on
 2. Connect as usual, then pick the person from the menu with the user's name, below the window list.
 3. The first time, enter the pairing code from the agent's menu in that person's session.
 
-If someone is marked **Agent Not Open**, they aren't logged in, or the agent isn't running there. In the connection list, the others are below the Mac they belong to.
+Someone marked **Connected** has windows open here already, and **…** after a name means that the code is still needed. If someone is marked **Agent Not Open**, they aren't logged in, or the agent isn't running there. In the connection list, the others are below the Mac they belong to.
 
 ## How to wake the other Mac
 
@@ -122,6 +122,8 @@ Connect to it as usual. For this to work:
 
 Choose **Check for Updates…** in the Driftpanes menu. If the agent on the other Mac is older, **Update Agent** replaces it over SSH. Without SSH, install
 the new agent there by hand.
+
+If several people on that Mac open the agent from the same Applications folder, updating it once is enough: the others' agents start again by themselves. Only the user who installed it can update it over SSH.
 
 ## How to take away a Mac's access
 

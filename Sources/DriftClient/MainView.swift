@@ -30,7 +30,7 @@ struct MainView: View {
         .frame(minWidth: smallest.width, maxWidth: hasWindows ? .infinity : smallest.width, minHeight: smallest.height, maxHeight: hasWindows ? .infinity : smallest.height)
         .onChange(of: hasWindows, initial: true) { onSwitch(hasWindows) }
         .sheet(item: $macs.edited) { ConnectionEditor(draft: $0, macs: macs) }
-        .sheet(item: $macs.introduction) { IntroductionSheet(introduction: $0, macs: macs) }
+        .sheet(item: $macs.introduction) { introduction in IntroductionSheet(introduction: introduction) { macs.finish(introduction, code: $0) } }
         .alert("Driftpanes", isPresented: Binding { macs.errorMessage != nil } set: { if !$0 { macs.errorMessage = nil } }) {
         } message: {
             Text(macs.errorMessage ?? "")
@@ -79,7 +79,7 @@ private struct WindowListView: View {
             if let model = macs.shown {
                 if model.isConnected {
                     // Nothing of one Mac's list is left in the next one's.
-                    WindowGridView(model: model, updater: updater, name: model.name, openUser: { macs.open($0, on: model) }) { macs.editSettings(of: model) }.id(ObjectIdentifier(model))
+                    WindowGridView(model: model, updater: updater, name: model.name, access: { macs.access(to: $0, on: model) }, openUser: { macs.open($0, on: model) }) { macs.editSettings(of: model) }.id(ObjectIdentifier(model))
                 } else {
                     ConnectingView(name: model.name, isUpdating: model.isUpdatingAgent, isWaking: model.isWaking, isReconnecting: model.isReconnecting) { model.disconnect() }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -206,6 +206,7 @@ struct WindowGridView: View {
     @Bindable var model: ClientModel
     let updater: Updater
     let name: String
+    var access: (MacUser) -> UserAccess = { $0.isCurrent ? .shown : .unavailable }
     var openUser: (MacUser) -> Void = { _ in }
     let editSettings: () -> Void
     @AppStorage("pictureWidth") private var pictureWidth = 176.0
@@ -258,6 +259,9 @@ struct WindowGridView: View {
 
     @ViewBuilder private var versionNotice: some View {
         switch model.versionProblem {
+        case .agentIsOlder where model.isAgentUpdatedElsewhere:
+            Label("This user's agent on \(name) is still the older one. If it stays that way, it runs from another copy of the app: replace that one in their session.",
+                  systemImage: "arrow.down.circle")
         case .agentIsOlder:
             HStack(alignment: .firstTextBaseline) {
                 Label(model.canUpdateAgent ? "The agent on \(name) is older than this app, so some things may not work."
@@ -344,7 +348,7 @@ struct WindowGridView: View {
                         .fixedSize()
                         .help("Apps on \(name) can record from \(model.microphone.device ?? "it"). Options and the Driftpanes menu turn it off.")
                 }
-                if !model.users.isEmpty { UserMenu(users: model.users, name: name, open: openUser).equatable() }
+                if model.users.count > 1 { UserMenu(rows: model.users.map { .init(user: $0, access: access($0)) }, name: name, open: openUser).equatable() }
                 OptionsMenu(model: model, editSettings: editSettings).equatable()
             }
             .padding()
@@ -622,42 +626,80 @@ private struct WindowCard: View {
 
 /// Whose windows to show. Several people's can be open at once.
 struct UserMenu: View, Equatable {
-    let users: [MacUser]
+    struct Row: Equatable, Identifiable {
+        let user: MacUser
+        let access: UserAccess
+        var id: UInt32 { user.id }
+
+        var title: String {
+            switch access {
+            case .shown, .paired: user.name
+            case .connected: "\(user.name) – Connected"
+            // As everywhere, for what asks something first.
+            case .needsCode: "\(user.name)…"
+            case .unavailable: "\(user.name) – Agent Not Open"
+            }
+        }
+    }
+
+    let rows: [Row]
     let name: String
     let open: (MacUser) -> Void
 
-    nonisolated static func == (one: Self, other: Self) -> Bool { one.users == other.users && one.name == other.name }
+    nonisolated static func == (one: Self, other: Self) -> Bool { MainActor.assumeIsolated { one.rows == other.rows && one.name == other.name } }
 
     var body: some View {
-        Menu(users.first(where: \.isCurrent)?.name ?? "Users", systemImage: "person.crop.circle") {
+        Menu {
             Section("Windows on \(name)") {
-                ForEach(users) { user in
-                    Toggle(user.port == nil && !user.isCurrent ? "\(user.name) – Agent Not Open" : user.name, isOn: Binding { user.isCurrent } set: { _ in open(user) })
-                        .disabled(user.port == nil && !user.isCurrent)
+                ForEach(rows) { row in
+                    Toggle(row.title, isOn: Binding { row.access == .shown } set: { _ in open(row.user) })
+                        .disabled(row.access == .unavailable)
                 }
             }
+        } label: {
+            Label(shownName, systemImage: "person.crop.circle").labelStyle(.titleAndIcon)
         }
         .fixedSize()
-        .help("Show the windows of someone else who is logged in there. Their Driftpanes Agent has to be open.")
+        .help("Show the windows of someone else who is logged in on \(name). Their Driftpanes Agent has to be open.")
+        .accessibilityLabel("User on \(name)")
+        .accessibilityValue(current)
     }
+
+    private var current: String { rows.first { $0.access == .shown }?.user.name ?? "Users" }
+
+    /// A full name can be long, and the narrowest window has little room beside it.
+    private var shownName: String { current.count > 20 ? current.prefix(19).trimmingCharacters(in: .whitespaces) + "…" : current }
 }
 
 /// Asks for the code of someone else's agent, once.
 struct IntroductionSheet: View {
     let introduction: Macs.Introduction
-    let macs: Macs
-    @State private var code = ""
+    let connect: (PairingCode) -> Void
+    @State var code = ""
+    /// Connect was chosen with something that can't be a code.
+    @State var isWrong = false
+    @FocusState private var isFocused: Bool
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         Form {
             Section {
-                TextField("Pairing code", text: $code).monospaced().onSubmit(connect)
+                LabeledContent("Pairing code") {
+                    TextField("Pairing code", text: $code, prompt: Text(verbatim: "XXXXX-XXXXX-XXXXX-XXXXX")).labelsHidden().monospaced()
+                        .focused($isFocused).onSubmit(submit)
+                }
             } header: {
                 Text("Show the windows of \(introduction.user.name)")
             } footer: {
-                Text("From the menu bar icon of Driftpanes Agent in \(introduction.user.name)'s session on \(introduction.mac). You only need it once: each user lets this Mac in separately.")
-                    .foregroundStyle(.secondary)
+                Group {
+                    if isWrong {
+                        Label("A pairing code has 20 letters and digits, in four groups of five.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                    } else {
+                        Text("It's in the menu of Driftpanes Agent in \(introduction.user.name)'s session on \(introduction.mac). You need it only once.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .formStyle(.grouped)
@@ -665,12 +707,16 @@ struct IntroductionSheet: View {
         .fixedSize(horizontal: false, vertical: true)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            ToolbarItem(placement: .confirmationAction) { Button("Connect", action: connect).disabled(PairingCode(code) == nil) }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Connect", action: submit).disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
         }
+        .onAppear { isFocused = true }
+        .onChange(of: code) { isWrong = false }
     }
 
-    private func connect() {
-        if let code = PairingCode(code) { macs.finish(introduction, code: code) }
+    private func submit() {
+        if let code = PairingCode(code) { connect(code) } else { isWrong = true }
     }
 }
 

@@ -12,12 +12,17 @@ struct AgentRegistry {
         var pid: Int32
         /// Process IDs start anew with every start of the Mac.
         var boot: String
+        /// Tells the agents apart on the local network, and stays its own like the port. `nil` from the first trial versions.
+        var number: Int?
+        var shownNumber: Int { number ?? AgentPorts.number(for: port) }
     }
 
     var directory = URL(filePath: "/Users/Shared")
     var me = getuid()
     /// Who has an account here.
     var accounts: () -> [Users.Account] = { Users.visible }
+    /// Of this Mac.
+    var name = Host.current().localizedName ?? "Mac"
 
     private func url(of user: uid_t) -> URL { directory.appending(path: ".driftpanes-agent-\(user).json") }
 
@@ -50,23 +55,28 @@ struct AgentRegistry {
     /// Everyone with an account, for the client.
     var users: [MacUser] {
         accounts().map { account in
-            MacUser(id: account.id, name: account.name, port: entry(of: account.id).flatMap { isRunning($0) ? $0.port : nil }, isCurrent: account.id == me)
+            let entry = entry(of: account.id).flatMap { isRunning($0) ? $0 : nil }
+            return MacUser(id: account.id, name: account.name, port: entry?.port, service: entry.map { service($0.shownNumber) }, isCurrent: account.id == me)
         }
     }
 
     private var others: [Entry] { accounts().filter { $0.id != me }.compactMap { entry(of: $0.id) } }
 
     /// The others' ports, also of those who aren't logged in now: they'll want them back.
-    func isTaken(_ port: UInt16) -> Bool { others.contains { $0.port == port } }
+    var takenPorts: Set<UInt16> { Set(others.map(\.port)) }
 
-    var freePort: UInt16 { AgentPorts.free(besides: Set(others.map(\.port))) }
+    /// From `first` on, one that nobody else has.
+    func freeNumber(from first: Int) -> Int {
+        let taken = Set(others.map(\.shownNumber))
+        return (first...).first { !taken.contains($0) } ?? first
+    }
 
-    /// One agent stands for the Mac on the local network, or it would be found once per person.
-    func isFirst(_ port: UInt16) -> Bool { !others.contains { isRunning($0) && $0.port < port } }
+    /// What an agent is called on the local network.
+    func service(_ number: Int) -> String { number == 1 ? name : "\(name) (\(number))" }
 
     /// When it starts to listen, and when it ends.
-    func announce(_ port: UInt16, isRunning: Bool = true) throws {
-        let entry = Entry(port: port, pid: isRunning ? getpid() : 0, boot: Self.boot), url = url(of: me)
+    func announce(_ port: UInt16, number: Int, isRunning: Bool = true) throws {
+        let entry = Entry(port: port, pid: isRunning ? getpid() : 0, boot: Self.boot, number: number), url = url(of: me)
         try JSONEncoder().encode(entry).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
     }

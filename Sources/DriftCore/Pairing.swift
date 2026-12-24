@@ -133,8 +133,21 @@ public enum Service {
 public enum AgentPorts {
     /// The first one that nobody has, from the default port on.
     public static func free(besides taken: Set<UInt16>) -> UInt16 {
-        (Service.defaultPort..<Service.defaultPort + 100).first { !taken.contains($0) } ?? Service.defaultPort
+        range.first { !taken.contains($0) } ?? Service.defaultPort
     }
+
+    private static let range = Service.defaultPort..<Service.defaultPort + 100
+
+    /// Where to go when the last of the `tried` ports is in use. `nil` to wait for it, because that's where the clients look. An agent that hasn't had a
+    /// port yet (`isSettled`) has no such clients. Another one only leaves if that port belongs to someone else's agent now.
+    public static func next(after tried: [UInt16], isSettled: Bool, taken: Set<UInt16>) -> UInt16? {
+        guard let port = tried.last, !isSettled || taken.contains(port) else { return nil }
+        let next = free(besides: taken.union(tried))
+        return tried.contains(next) ? nil : next
+    }
+
+    /// The number of an agent that got this port as the next free one: 1 for the first.
+    public static func number(for port: UInt16) -> Int { range.contains(port) ? Int(port - range.lowerBound) + 1 : 1 }
 }
 
 /// Small owner-only JSON file in Application Support.

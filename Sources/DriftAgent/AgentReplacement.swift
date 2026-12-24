@@ -1,29 +1,32 @@
 import AppKit
+import DriftCore
 import Security
 
 /// Everyone's agent may run from the same app. When one of them is updated, the others go on with what is no longer there, so they start again.
 enum AgentReplacement {
-    /// Whether another version is in the place of this one, signed by the same developer: whoever may write there could put anything.
-    static func isThere(at app: URL = Bundle.main.bundleURL, running version: String? = AgentServer.appVersion) -> Bool {
-        guard let version, let info = NSDictionary(contentsOf: app.appending(path: "Contents/Info.plist")),
-              let found = info["CFBundleShortVersionString"] as? String, found != version else { return false }
-        return isOurs(app)
+    /// Starts again once another version is in the place of this one, signed by the same developer: whoever may write there could put anything.
+    static func watch() async {
+        let app = Bundle.main.bundleURL
+        guard let version = AgentServer.appVersion else { return }
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(10), tolerance: .seconds(5))
+            guard let found = AppOnDisk.version(of: app), found != version else { continue }
+            // It may still be on its way.
+            try? await Task.sleep(for: .seconds(1))
+            if await isOurs(app) {
+                do { try AppOnDisk.openAfterThisEnds(app) } catch { continue }
+                return NSApp.terminate(nil)
+            }
+            // Not ours, or not all there yet. Checking reads the whole app, so not again at once.
+            try? await Task.sleep(for: .seconds(60), tolerance: .seconds(20))
+        }
     }
 
-    private static func isOurs(_ app: URL) -> Bool {
-        var me: SecCode?, myself: SecStaticCode?, requirement: SecRequirement?, other: SecStaticCode?
+    /// Whether it's signed the way this one asks of its own updates.
+    @concurrent private nonisolated static func isOurs(_ app: URL) async -> Bool {
+        var me: SecCode?, myself: SecStaticCode?, requirement: SecRequirement?
         guard SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCopyStaticCode(me, [], &myself) == errSecSuccess, let myself,
-              SecCodeCopyDesignatedRequirement(myself, [], &requirement) == errSecSuccess, let requirement,
-              SecStaticCodeCreateWithPath(app as CFURL, [], &other) == errSecSuccess, let other else { return false }
-        return SecStaticCodeCheckValidity(other, SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures | kSecCSCheckNestedCode), requirement) == errSecSuccess
-    }
-
-    /// Opens the app again once this one has ended.
-    static func start() {
-        let shell = Process()
-        shell.executableURL = URL(filePath: "/bin/sh")
-        shell.arguments = ["-c", #"while kill -0 "$0" 2>/dev/null; do sleep 0.2; done; open "$1""#, String(getpid()), Bundle.main.bundleURL.path]
-        do { try shell.run() } catch { return }
-        NSApp.terminate(nil)
+              SecCodeCopyDesignatedRequirement(myself, [], &requirement) == errSecSuccess, let requirement else { return false }
+        return AppOnDisk.satisfies(app, requirement, flags: SecCSFlags(rawValue: kSecCSCheckNestedCode))
     }
 }

@@ -161,8 +161,7 @@ import SwiftUI
 
     /// The version in the app's folder now. Newer than the one running when another account updated the app.
     private nonisolated static func installedVersion(of app: URL) -> AppVersion? {
-        (NSDictionary(contentsOf: app.appending(path: "Contents/Info.plist"))?["CFBundleShortVersionString"] as? String)
-            .flatMap(AppVersion.init)
+        AppOnDisk.version(of: app).flatMap(AppVersion.init)
     }
 
     /// Another account updated the app under this one: offer a relaunch instead of the same update again.
@@ -244,9 +243,7 @@ import SwiftUI
         guard satisfies(staged, appRequirement, flags: [.checkNestedCode]) else {
             throw InstallError("the app in the download isn't signed by Driftpanes's developer.")
         }
-        let info = NSDictionary(contentsOf: staged.appending(path: "Contents/Info.plist"))
-        guard let version = (info?["CFBundleShortVersionString"] as? String).flatMap(AppVersion.init),
-              version == release.version
+        guard installedVersion(of: staged) == release.version
         else { throw InstallError("the download holds a different version than the release.") }
 
         if canReplace(app) {
@@ -317,12 +314,8 @@ import SwiftUI
 
     /// Waits for this process to exit, then opens the new copy.
     private func relaunch() {
-        let waiter = Process()
-        waiter.executableURL = URL(filePath: "/bin/sh")
-        waiter.arguments = ["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"$2\"",
-                            "sh", String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundleURL.path]
         do {
-            try waiter.run()
+            try AppOnDisk.openAfterThisEnds(Bundle.main.bundleURL)
             NSApp.terminate(nil)
         } catch {
             failedToInstall = true
@@ -362,13 +355,9 @@ import SwiftUI
     }
 
     private nonisolated static func satisfies(_ url: URL, _ requirement: String, flags: SecCSFlags = []) -> Bool {
-        var code: SecStaticCode?
         var compiled: SecRequirement?
-        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
-              SecRequirementCreateWithString(requirement as CFString, [], &compiled) == errSecSuccess, let compiled
-        else { return false }
-        let checks = flags.union([.checkAllArchitectures, .strictValidate])
-        return SecStaticCodeCheckValidity(code, checks, compiled) == errSecSuccess
+        guard SecRequirementCreateWithString(requirement as CFString, [], &compiled) == errSecSuccess, let compiled else { return false }
+        return AppOnDisk.satisfies(url, compiled, flags: flags)
     }
 }
 

@@ -109,7 +109,8 @@ when the other Mac locks or stops answering, and when you unplug it.
 
 - The agent serves one Mac at a time. A new one replaces the one before. Each person logged in there has an agent of their own.
 - With different versions the Macs still connect, so that you can update, but some things may not work.
-- Password prompts may show up blank. Answer them on the other Mac or through Screen Sharing.
+- macOS's own password prompts can't be captured, so Driftpanes shows them as a form of its own while a window of that Mac is open here. Touch ID can't be used for them. In a session that isn't on that Mac's
+  physical screen they may not be readable, and have to be answered there.
 - When a remote app won't take the size a window manager asks for, its picture is shrunk to fit.
 - While a window hangs off the edge of the remote screen, macOS shows a sharing symbol in place of its red, yellow and green buttons.
 - When the remote session isn't on that Mac's physical screen, windows can't grow beyond the remote screen.

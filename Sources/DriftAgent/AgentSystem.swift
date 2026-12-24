@@ -60,6 +60,12 @@ struct AgentSystem {
     var notificationCenter: () -> pid_t? = { NotificationBanners.pid }
     var banners: (pid_t) async -> [BannerElement] = { await NotificationBanners.read(pid: $0) }
     var appID: (String) -> String? = { NotificationBanners.appID($0) }
+    /// The process that shows macOS's password prompts, what is in the one it shows, and the answer to it.
+    var promptAgent: () -> pid_t? = { SystemPrompts.pid }
+    var readPrompt: (pid_t) async -> [SystemPrompt.Element] = { await SystemPrompts.read(pid: $0) }
+    var answerPrompt: (pid_t, SystemPrompt, _ values: [String], _ button: Int) async -> Bool = { await SystemPrompts.answer(pid: $0, prompt: $1, values: $2, button: $3) }
+    /// How long macOS may take to accept an answer.
+    var promptPatience = Duration.seconds(4)
     var audioDevices: () -> [AudioDevice] = { AudioObject.devices() }
     var makeMicrophonePlayer: (AudioDevice) -> any MicrophonePlaying = { SoundPlayer(microphone: $0.id) }
     var makeControl: () -> any InputControl = { RemoteControl() }

@@ -521,6 +521,7 @@ final class ClientModel {
         listedApp = nil
         lock = nil
         opening = OpeningApps()
+        show(nil as SystemPrompt?)
         (unlockedFrom, lockScreenID) = (nil, nil)
         curtainEnd = nil
         onDockChange?()
@@ -792,6 +793,8 @@ final class ClientModel {
             floats.view(for: id)?.clickAnswered(problem)
         case .unlockFailed(let problem):
             lock?.failed(problem)
+        case .systemPrompt(let prompt):
+            show(prompt)
         case .curtainEnded(let reason):
             curtainEnd = reason
             note(.screen, reason == .escape ? "Someone there ended the black screen with Esc" : "The screen there couldn't be made black")
@@ -837,6 +840,21 @@ final class ClientModel {
         openedAt = nil
         // Whoever is typing somewhere else, maybe for another Mac, mustn't lose the keyboard to it.
         if isAwaited || hasFocusedWindow { floats.open(window).show() } else { floats.openInBackground(window) }
+    }
+
+    // MARK: Prompts of macOS there
+
+    @ObservationIgnored private(set) var promptPanel: PromptPanel?
+
+    /// The user may have closed the form. Then only another prompt opens it again.
+    private func show(_ prompt: SystemPrompt?) {
+        if let prompt, let promptPanel, promptPanel.model.prompt.id == prompt.id { return promptPanel.model.update(prompt) }
+        let hadKeyboard = hasFocusedWindow && NSApp.isActive
+        promptPanel?.close()
+        promptPanel = nil
+        guard let prompt else { return }
+        let model = RemotePrompt(mac: name, prompt: prompt) { [weak self] in self?.link.send(.answerPrompt(id: prompt.id, values: $0, button: $1)) }
+        promptPanel = PromptPanel(model, over: focusedID.flatMap { controllers[$0]?.window }, takesKeyboard: hadKeyboard)
     }
 
     // MARK: Lock

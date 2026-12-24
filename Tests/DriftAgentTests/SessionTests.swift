@@ -114,6 +114,9 @@ final class FakeMac {
     let notificationCenter: pid_t = 950
     var banners: [BannerElement] = []
     var bannerReads = 0
+    let promptAgent: pid_t = 960
+    var prompt: [SystemPrompt.Element] = []
+    var promptAnswers: [String] = []
     /// How often the windows are still listed without a screen once it has been woken. `nil` while it's awake.
     var wakesAfter: Int?
     private var isWaking = false
@@ -168,6 +171,13 @@ final class FakeMac {
             bannerReads += 1
             return banners
         }
+        system.promptAgent = { [self] in windows.contains { $0.pid == promptAgent } ? promptAgent : nil }
+        system.readPrompt = { [self] _ in prompt }
+        system.answerPrompt = { [self] _, _, values, button in
+            promptAnswers.append("\(button) \(values)")
+            return true
+        }
+        system.promptPatience = .milliseconds(500)
         system.appID = { "id.\($0)" }
         system.audioDevices = { [self] in audioDevices }
         system.makeMicrophonePlayer = { [microphone] in

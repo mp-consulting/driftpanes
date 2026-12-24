@@ -26,6 +26,7 @@ final class Session {
     private let microphone: ClientMicrophone
     private let files: AgentFiles
     private let notifications: NotificationWatcher
+    private let prompts: PromptWatcher
     private let lane = InputLane()
     private lazy var curtain = Curtain { [weak self] in self?.curtainEnded(.escape) }
 
@@ -62,6 +63,7 @@ final class Session {
         microphone = ClientMicrophone(peer: peer, system: system, note: note)
         files = AgentFiles(peer: peer, control: control, system: system, note: note)
         notifications = NotificationWatcher(peer: peer, system: system)
+        prompts = PromptWatcher(peer: peer, system: system, windows: windows, note: note)
         loop = Task { [weak self] in
             var lastRefresh = ContinuousClock.now - .seconds(1)
             while !Task.isCancelled {
@@ -90,6 +92,7 @@ final class Session {
         windows.end()
         sound.end()
         notifications.end()
+        prompts.end()
         microphone.turnOff()
         control.releaseAll()
         // Again after whatever is still being replayed.
@@ -128,7 +131,7 @@ final class Session {
         switch message {
         // Everything that ends in a click, a key or a window that moves happens in order.
         case .mouse, .scroll, .key, .releaseAllInput, .closeMenus, .focus, .resize, .resizing, .performMenuItem, .startStream, .stopStream, .curtain, .fitScreen, .unlock,
-             .takeFileDrag, .dropDraggedFiles, .quitApp, .quitRunningApp, .newWindow, .requestMenu:
+             .takeFileDrag, .dropDraggedFiles, .quitApp, .quitRunningApp, .newWindow, .requestMenu, .answerPrompt:
             lane.run { [weak self] in await self?.replay(message) }
         case .dropFiles(let id, let windowID, let position):
             files.arrive(id) { [weak self, lane] in
@@ -211,6 +214,7 @@ final class Session {
         case .requestMenu(let id): sendMenu(of: id)
         case .curtain(let isOn): await setCurtain(isOn)
         case .unlock(let user, let password): await unlock(user, with: password)
+        case .answerPrompt(let id, let values, let button): await prompts.answer(id, values: values, button: button)
         case .takeFileDrag(let id): files.take(id)
         case .dropDraggedFiles(let id, let windowID, let position) where !RemoteWindow.isMenuBar(windowID): await files.dropDragged(id, on: windows.target(windowID), at: position)
         default: break

@@ -128,7 +128,7 @@ public struct AgentStatus: Codable, Sendable, Equatable {
     public var users: [MacUser]?
 
     /// Raise it whenever a message changes: client and agent only understand their own version.
-    public static let currentVersion = 19
+    public static let currentVersion = 20
 
     public init(name: String, canCapture: Bool, canControl: Bool, isLocked: Bool? = false, lockedSince: Date? = nil, user: String? = nil, version: Int? = currentVersion, appVersion: String? = nil) {
         self.name = name
@@ -272,6 +272,8 @@ public enum AgentMessage: Codable, Sendable, Equatable {
     case clicked(windowID: UInt32, problem: ClickProblem?)
     /// Answers `unlock`. Success shows in the status.
     case unlockFailed(UnlockProblem)
+    /// macOS asks for something there. Again when it changes, `nil` once it's gone. Its texts are never to be logged.
+    case systemPrompt(SystemPrompt?)
     /// The screen of the agent's Mac shows again, though the client wanted it black.
     case curtainEnded(CurtainEnd)
     case apps([InstalledApp])
@@ -312,6 +314,8 @@ public enum ClientMessage: Codable, Sendable, Equatable {
     case quality(StreamQuality)
     /// Types the password on the lock screen. Neither side keeps or logs it.
     case unlock(user: String, password: String)
+    /// Presses a button of that prompt, after filling in its fields if it's the one that agrees. Neither side keeps or logs the values.
+    case answerPrompt(id: UInt32, values: [String], button: Int)
     /// Whether to send the notifications that pop up there. Off until asked for.
     case watchNotifications(Bool)
     /// Black on the agent's own displays, or not.

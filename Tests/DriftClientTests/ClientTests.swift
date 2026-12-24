@@ -634,6 +634,32 @@ struct ClientTests {
         try await eventually { clicks == 1 }
     }
 
+    @Test func answersAPromptOfMacOS() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        var prompt = SystemPrompt(id: 9, elements: [.text("App wants to update."), .field(.init(name: "Username", value: "ana")), .field(.init(name: "Password", isSecret: true)),
+                                                    .button("OK", isDefault: true), .button("Cancel", isDefault: false)])
+        agent.peer?.send(.systemPrompt(prompt))
+        try await eventually { model.promptPanel?.isVisible == true }
+        let form = try #require(model.promptPanel?.model)
+        form.answer(0, values: ["ana", "made up"])
+        try await eventually { agent.received.contains(.answerPrompt(id: 9, values: ["ana", "made up"], button: 0)) }
+        #expect(form.isAnswering)
+        prompt.refusals = 1
+        agent.peer?.send(.systemPrompt(prompt))
+        try await eventually { !form.isAnswering }
+        #expect(model.promptPanel?.model === form)
+        // What was typed stays here.
+        form.answer(1, values: ["ana", "made up"])
+        try await eventually { agent.received.contains(.answerPrompt(id: 9, values: [], button: 1)) }
+        agent.peer?.send(.systemPrompt(nil))
+        try await eventually { model.promptPanel == nil }
+        agent.peer?.send(.systemPrompt(prompt))
+        try await eventually { model.promptPanel != nil }
+        model.disconnect()
+        #expect(model.promptPanel == nil)
+    }
+
     @Test func offersTheLoginsOfALockedMac() async throws {
         defer { finish() }
         _ = try await connectAndFloat()

@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     dependencies: [
         // One shared menu bar icon with the other MP Consulting menu bar apps.
-        .package(url: "https://github.com/mp-consulting/menubar-kit.git", from: "0.3.2"),
+        .package(url: "https://github.com/mp-consulting/menubar-kit.git", from: "0.4.0"),
     ],
     targets: [
         .target(name: "DriftCore"),

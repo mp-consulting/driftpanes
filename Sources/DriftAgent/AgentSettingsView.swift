@@ -1,11 +1,9 @@
 import AppKit
 import DriftCore
-import MPMenuBarKit
 import SwiftUI
 
 struct AgentSettingsView: View {
     let server: AgentServer
-    @Bindable var group: MenuBarGroup
     /// The README's picture has its own.
     var currentAccess: () -> Access = { .current }
     @State var access = Access.current
@@ -26,7 +24,6 @@ struct AgentSettingsView: View {
         Form {
             Section("General") {
                 LoginToggle(help: "So this Mac can be reached again after a restart, once its user has logged in.")
-                Toggle("Share one icon with MP Consulting apps", isOn: $group.isEnabled)
                 if let version = AgentServer.appVersion { LabeledContent("Version", value: version) }
             }
             connection

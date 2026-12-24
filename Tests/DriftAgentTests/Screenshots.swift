@@ -1,6 +1,5 @@
 import AppKit
 import DriftCore
-import MPMenuBarKit
 import SwiftUI
 import Testing
 @testable import DriftAgent
@@ -14,10 +13,9 @@ struct Screenshots {
         defer { try? FileManager.default.removeItem(at: folder) }
         // Never started, so nothing listens.
         let server = AgentServer(directory: folder, port: Service.defaultPort, isAnnounced: false)
-        let group = MenuBarGroup(member: MenuBarMember(id: "test", name: "Test", symbol: "macwindow", order: 0, actions: []), onOpen: { _ in })
         let access = AgentSettingsView.Access(capture: true, control: true, isControlLimited: false, folders: false)
         for (suffix, appearance) in [("", NSAppearance.Name.aqua), ("-dark", .darkAqua)] {
-            let view = NSHostingView(rootView: AgentSettingsView(server: server, group: group, currentAccess: { access }))
+            let view = NSHostingView(rootView: AgentSettingsView(server: server, currentAccess: { access }))
             let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 480, height: 640), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
             window.title = "Driftpanes Agent Settings"
             window.isReleasedWhenClosed = false

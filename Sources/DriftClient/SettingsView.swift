@@ -1,11 +1,9 @@
 import DriftCore
-import MPMenuBarKit
 import SwiftUI
 
 /// What isn't about one connection. That is in the connection's own settings.
 struct SettingsView: View {
     @Bindable var updater: Updater
-    @Bindable var group: MenuBarGroup
     let checkNow: () -> Void
     let showConnections: () -> Void
     @AppStorage(Macs.reconnectsKey) private var reconnects = true
@@ -17,10 +15,6 @@ struct SettingsView: View {
                 LoginToggle(help: "Starts Driftpanes when you log in to this Mac.")
                 Toggle("Reconnect to the last Macs at launch", isOn: $reconnects)
                 Toggle("Group windows by app in the window list", isOn: $groupsByApp)
-                VStack(alignment: .leading, spacing: 2) {
-                    Toggle("Show in the MP menu bar icon", isOn: $group.isEnabled)
-                    Text("Brings up the window list from the icon MP Consulting apps share.").font(.caption).foregroundStyle(.secondary)
-                }
             }
             Section {
                 Toggle("Check every day", isOn: $updater.checksDaily).disabled(!updater.isEnabled)

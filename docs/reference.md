@@ -59,8 +59,8 @@ To change them while connected, choose **Options** → **Settings…**. A new ad
 
 | App | Settings |
 |---|---|
-| Driftpanes | Open at login, reconnect to the last Macs at launch, group windows by app in the window list, the shared MP menu bar icon, daily update check |
-| Driftpanes Agent | Open at login, the shared MP menu bar icon, pairing code, port, paired Macs, permissions |
+| Driftpanes | Open at login, reconnect to the last Macs at launch, group windows by app in the window list, daily update check |
+| Driftpanes Agent | Open at login, pairing code, port, paired Macs, permissions |
 
 ## Window list
 

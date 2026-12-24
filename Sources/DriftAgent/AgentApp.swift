@@ -19,7 +19,7 @@ final class AgentDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let activity = ActivityLog(file: SecretFile(name: "agent-activity"))
     private lazy var server = AgentServer(activity: activity, system: AgentSystem(registry: AgentRegistry()))
     private lazy var activityWindow = ActivityView.window(for: activity)
-    private lazy var settings = SettingsWindow(title: "Driftpanes Agent Settings") { [server, group] in AgentSettingsView(server: server, group: group) }
+    private lazy var settings = SettingsWindow(title: "Driftpanes Agent Settings") { [server] in AgentSettingsView(server: server) }
     private let menu = NSMenu()
     private let quitSignal = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
     private lazy var statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)

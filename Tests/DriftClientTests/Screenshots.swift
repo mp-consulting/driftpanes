@@ -1,6 +1,5 @@
 import AppKit
 import DriftCore
-import MPMenuBarKit
 import SwiftUI
 import Testing
 @testable import DriftClient
@@ -309,8 +308,7 @@ struct Screenshots {
     }
 
     @Test func settings() async throws {
-        let group = MenuBarGroup(member: MenuBarMember(id: "test", name: "Test", symbol: "macwindow", order: 0, actions: []), onOpen: { _ in })
-        try await capture(SettingsView(updater: Updater(), group: group, checkNow: {}, showConnections: {}), title: "Driftpanes Settings", size: nil, name: "settings")
+        try await capture(SettingsView(updater: Updater(), checkNow: {}, showConnections: {}), title: "Driftpanes Settings", size: nil, name: "settings")
     }
 
     @Test func editor() async throws {

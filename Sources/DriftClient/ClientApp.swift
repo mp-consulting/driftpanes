@@ -68,8 +68,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             default: break
             }
         })
-    private(set) lazy var settings = SettingsWindow(title: "Driftpanes Settings", onKey: { [macs] in macs.unfocus() }) { [updater, group, weak self] in
-        SettingsView(updater: updater, group: group, checkNow: { self?.checkForUpdates() }, showConnections: { self?.showConnections() })
+    private(set) lazy var settings = SettingsWindow(title: "Driftpanes Settings", onKey: { [macs] in macs.unfocus() }) { [updater, weak self] in
+        SettingsView(updater: updater, checkNow: { self?.checkForUpdates() }, showConnections: { self?.showConnections() })
     }
     private lazy var overview = WindowOverview(macs: macs)
     private lazy var switcher = WindowSwitcher(macs: macs)

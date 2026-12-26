@@ -152,7 +152,7 @@ nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput,
         func pixels(_ points: CGFloat) -> Int { max(2, Int((points * scale / 2).rounded()) * 2) }
         let configuration = SCStreamConfiguration()
         // Shows around the window when there is more room than it needs.
-        configuration.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        configuration.setBackground(NSColor.windowBackgroundColor.cgColor)
         configuration.width = pixels(aim.area.width)
         configuration.height = pixels(aim.area.height)
         if let display = aim.display {
@@ -175,7 +175,7 @@ nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput,
         let filter = filter(for: aim)
         let configuration = configuration(for: aim, filter)
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
-        configuration.backgroundColor = .clear
+        configuration.setBackground(.clear)
         guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) else { return nil }
         let scale = Double(filter.pointPixelScale), width = image.width
         var rim = Int((aim.margin * scale).rounded())

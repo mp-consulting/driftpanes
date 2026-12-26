@@ -34,7 +34,7 @@ enum Thumbnail {
         configuration.ignoreShadowsSingleWindow = true
         configuration.ignoreGlobalClipSingleWindow = true
         // JPEG has no transparency, and glass would turn black.
-        if rim > 0 { configuration.backgroundColor = NSColor.windowBackgroundColor.cgColor }
+        if rim > 0 { configuration.setBackground(NSColor.windowBackgroundColor.cgColor) }
         guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) else { return nil }
         let seen = CGRect(x: 0, y: 0, width: image.width, height: image.height).insetBy(dx: rim * scale, dy: rim * scale)
         guard let image = rim > 0 ? image.cropping(to: seen) : image else { return nil }

@@ -6,6 +6,11 @@ import MPMenuBarKit
 enum Main {
     static func main() {
         if let report = UserDefaults.standard.string(forKey: "inputTest") { return InputTest.run(report: URL(filePath: report)) }
+        if let report = UserDefaults.standard.string(forKey: "soundTest") {
+            // Never go on from here, or a second agent would run.
+            guard #available(macOS 14.2, *) else { return print("The sound test needs macOS 14.2 or later.") }
+            return SoundTest.run(report: URL(filePath: report))
+        }
         let delegate = AgentDelegate()
         let app = NSApplication.shared
         app.delegate = delegate

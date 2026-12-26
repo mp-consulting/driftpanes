@@ -30,12 +30,7 @@ final class AppSound {
         description.muteBehavior = .mutedWhenTapped
         var tap = AudioObjectID(kAudioObjectUnknown), device = AudioObjectID(kAudioObjectUnknown)
         try Self.check("tap", AudioHardwareCreateProcessTap(description, &tap))
-        let settings: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "Driftpanes", kAudioAggregateDeviceUIDKey: UUID().uuidString,
-            kAudioAggregateDeviceIsPrivateKey: true, kAudioAggregateDeviceTapAutoStartKey: true,
-            kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString, kAudioSubTapDriftCompensationKey: true]],
-        ]
-        let status = AudioHardwareCreateAggregateDevice(settings as CFDictionary, &device)
+        let status = AudioHardwareCreateAggregateDevice(Self.device(for: description) as CFDictionary, &device)
         self.tap = tap
         self.device = device
         sampleRate = AudioObject.value(device, kAudioDevicePropertyNominalSampleRate, 0.0)
@@ -49,6 +44,15 @@ final class AppSound {
             stop()
             throw error
         }
+    }
+
+    /// The settings of the device that a tap is heard through. `SoundTest` uses the same.
+    static func device(for tap: CATapDescription) -> [String: Any] {
+        [
+            kAudioAggregateDeviceNameKey: "Driftpanes", kAudioAggregateDeviceUIDKey: UUID().uuidString,
+            kAudioAggregateDeviceIsPrivateKey: true, kAudioAggregateDeviceTapAutoStartKey: true,
+            kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: tap.uuid.uuidString, kAudioSubTapDriftCompensationKey: true]],
+        ]
     }
 
     /// Made outside the main actor, because Core Audio calls it on its own queue.
@@ -89,15 +93,19 @@ final class AppSound {
     }
 
     func stop() {
+        Self.destroy(tap: tap, device: device, callback: callback)
+        callback = nil
+        device = AudioObjectID(kAudioObjectUnknown)
+        tap = AudioObjectID(kAudioObjectUnknown)
+    }
+
+    static func destroy(tap: AudioObjectID, device: AudioObjectID, callback: AudioDeviceIOProcID?) {
         if let callback {
             AudioDeviceStop(device, callback)
             AudioDeviceDestroyIOProcID(device, callback)
         }
-        callback = nil
         if device != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(device) }
         if tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
-        device = AudioObjectID(kAudioObjectUnknown)
-        tap = AudioObjectID(kAudioObjectUnknown)
     }
 
     private static func check(_ step: String, _ status: OSStatus) throws {
@@ -124,16 +132,19 @@ enum AudioObject {
         var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
         guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &devices) == noErr else { return [] }
         return devices.prefix(Int(size) / MemoryLayout<AudioObjectID>.size).map { device in
-            AudioDevice(id: device, name: name(of: device), isVirtual: value(device, kAudioDevicePropertyTransportType, UInt32(0)) == kAudioDeviceTransportTypeVirtual,
+            AudioDevice(id: device, name: text(device, kAudioObjectPropertyName) ?? "", isVirtual: value(device, kAudioDevicePropertyTransportType, UInt32(0)) == kAudioDeviceTransportTypeVirtual,
                         hasInput: hasStreams(device, kAudioObjectPropertyScopeInput), hasOutput: hasStreams(device, kAudioObjectPropertyScopeOutput))
         }
     }
 
-    private static func name(of object: AudioObjectID) -> String {
-        var address = address(kAudioObjectPropertyName), name: Unmanaged<CFString>?, size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &name) == noErr else { return "" }
-        return name?.takeRetainedValue() as String? ?? ""
+    static func text(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> String? {
+        var address = address(selector), text: Unmanaged<CFString>?, size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &text) == noErr else { return nil }
+        return text?.takeRetainedValue() as String?
     }
+
+    @available(macOS 14.2, *)
+    static func isPlaying(_ process: AudioObjectID) -> Bool { value(process, kAudioProcessPropertyIsRunningOutput, UInt32(0)) != 0 }
 
     private static func hasStreams(_ device: AudioObjectID, _ scope: AudioObjectPropertyScope) -> Bool {
         var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: scope, mElement: kAudioObjectPropertyElementMain), size: UInt32 = 0

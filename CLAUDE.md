@@ -156,6 +156,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 - ScreenCaptureKit's sound is silent in a session off the physical screen, and an `including:` filter costs the window
   buttons. Core Audio process taps work there without another permission. Browsers play through helper processes, matched
   with `responsibility_get_pid_responsible_for_pid`.
+- `Driftpanes Agent.app --args -soundTest <file>` tries the ways of tapping sound in the session it runs in and writes how loud it was. With `-soundTestSeconds <n>`
+  it only listens to the apps that play. If an app's peak stays 0 while it plays, the app itself is silent (seen with an app that had run for hours).
 - Apps can only record from an audio device, and a virtual one takes a HAL driver, an administrator and a restart of coreaudiod. So the user installs BlackHole.
   Zoom and Teams bring virtual devices with input and output too, hence the names in `AudioDevice`.
 - Under the hardened runtime the microphone also takes the entitlement `com.apple.security.device.audio-input` (`Resources/client.entitlements`). Without

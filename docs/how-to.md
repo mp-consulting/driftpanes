@@ -92,7 +92,7 @@ Click a notification to go to its app.
 
 ## How to reach the other Mac's menu bar and Dock
 
-Turn on **Menu Bar** or **Dock** under **Options**. Then rest the pointer at the top edge of your screen, or at the edge where your Dock is, and the other Mac's slides out.
+Turn on **Menu Bar** or **Dock** under **Options**. Then rest the pointer at the top edge of your screen, or at the edge where your Dock is, and the other Mac's slides out. Its menu bar appears at the right end, below your own icons.
 Right-click an app in that Dock for its windows, a new window, or to quit it there.
 
 ## How to use the whole screen

@@ -94,16 +94,17 @@ struct ClientTests {
         #expect(model.menuBar == nil)
         model.showsMenuBar = true
         let strip = try #require(model.menuBar), screen = try #require(NSScreen.main)
-        let icons = RemoteWindow.menuBarID, top = screen.visibleFrame.maxY
-        strip.slideOut(on: screen, x: screen.frame.maxX - 5, top: top)
+        let icons = RemoteWindow.menuBarID
+        strip.slideOut(at: EdgePlace(screen: screen, side: .maxY, pointer: screen.frame.origin, depth: screen.frame.maxY - screen.visibleFrame.maxY))
         try await eventually { agent.received.contains(.startStream(windowID: icons)) }
         #expect(strip.shownMessage == "Loading…")
         agent.peer?.send(.menuBar(icons: nil))
         try await eventually { strip.shownMessage == "No menu bar there right now" }
         agent.peer?.send(.menuBar(icons: CGSize(width: 300, height: 30)))
         try await eventually { strip.shownMessage == "Loading…" }
-        #expect(strip.panelFrame.maxX <= screen.frame.maxX)
         try await Task.sleep(for: .milliseconds(300))
+        // At the right end, whatever its width.
+        #expect(abs(strip.panelFrame.maxX - (screen.frame.maxX - 8)) <= 1)
         agent.peer?.send(.popups([Popup(id: 9, parentID: icons, frame: CGRect(x: 700, y: 30, width: 200, height: 300), offset: CGPoint(x: 0, y: 30), isMenu: true),
                                   Popup(id: 8, parentID: 1, frame: .zero, offset: .zero)]))
         try await eventually { strip.popupFrames.count == 1 }

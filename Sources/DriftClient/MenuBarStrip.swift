@@ -49,7 +49,7 @@ final class MenuBarStrip: EdgeStrip {
     private let files: FileTransfers
     private let send: (ClientMessage) -> Void
     private var popups: [UInt32: (popup: Popup, window: StripPanel, view: RemoteView)] = [:]
-    private var place: (screen: NSScreen, x: CGFloat, top: CGFloat)?
+    private var place: EdgePlace?
     private var stop: Task<Void, Never>?
     private var isStarted = false
     /// The picture is from now, not from the last time it was out.
@@ -121,11 +121,8 @@ final class MenuBarStrip: EdgeStrip {
     func owns(_ window: NSWindow?) -> Bool { window === panel || popups.values.contains { $0.window === window } }
     var thickness: CGFloat { lastSize.height + 4 }
 
-    func slideOut(at place: EdgePlace) { slideOut(on: place.screen, x: place.pointer.x, top: place.screen.frame.maxY - place.depth) }
-
-    /// `x` is where the pointer is, `top` the lower edge of the menu bar.
-    func slideOut(on screen: NSScreen, x: CGFloat, top: CGFloat) {
-        place = (screen, x, top)
+    func slideOut(at place: EdgePlace) {
+        self.place = place
         stop?.cancel()
         if !isStarted {
             (isStarted, isFresh) = (true, false)
@@ -221,8 +218,9 @@ final class MenuBarStrip: EdgeStrip {
         icons.isHidden = message != nil
         apple.alphaValue = message == nil ? 1 : 0.5
         guard let place else { return panel.setContentSize(total) }
-        let left = min(max(place.x - total.width / 2, screen.minX + 8), screen.maxX - total.width - 8)
-        panel.setFrame(CGRect(x: left.rounded(), y: place.top - total.height, width: total.width, height: total.height), display: true)
+        // On the right like this Mac's own icons. Reaching it along the menu bar keeps it out.
+        let left = max(screen.maxX - total.width - 8, screen.minX + 8)
+        panel.setFrame(CGRect(x: left.rounded(), y: screen.maxY - place.depth - total.height, width: total.width, height: total.height), display: true)
         popups.values.forEach { $0.window.setFrame(frame(of: $0.popup), display: true) }
     }
 

@@ -182,7 +182,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 - While a display is captured, macOS holds banners back unless they are allowed when mirroring or sharing the display (reported for other apps, not checked here).
 - No app hears of the pointer over the menu bar or the Dock, so `StripEdge` polls for it.
 - `NSMenu.popUp` returns only when the menu is closed, and runs the run loop in another mode. Called from a task or the main queue it would hold up
-  everything else there, so `DockStrip` opens its menu with `RunLoop.perform`.
+  everything else there, so `DockStrip` and `AgentDelegate` open their menus with `RunLoop.perform`. The agent once hung for good on its own menu:
+  opened from afar, only the agent could have passed on the click that closes it.
 - A capture includes the window's own minimize and close animations, with black where the window was. `PictureHold` keeps the
   last whole picture. For the red and yellow buttons, found by color (`WindowButtons`), the client hides its window first
   and passes the click on after that; it comes back if the app asks something.

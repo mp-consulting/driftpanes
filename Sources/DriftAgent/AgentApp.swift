@@ -33,8 +33,9 @@ final class AgentDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                               symbol: "macwindow", order: 60, actions: [MenuBarAction(id: "settings", title: "Driftpanes Agent Settings…"),
                                                                                  MenuBarAction(id: "quit", title: "Quit Driftpanes Agent")]),
         onOpen: { [weak self] anchor in
-            // Not from inside the shared menu's own tracking.
-            Task { @MainActor in self?.showMenu(below: anchor) }
+            // Not from inside the shared menu's own tracking, and never from a task: until the menu closes, everything else on the
+            // main actor would wait for it. A client that opened it from afar could then never close it.
+            RunLoop.main.perform { MainActor.assumeIsolated { self?.showMenu(below: anchor) } }
         },
         onAction: { [weak self] action in
             switch action {

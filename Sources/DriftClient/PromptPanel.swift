@@ -18,9 +18,9 @@ final class RemotePrompt {
         prompt = new
     }
 
-    /// Only the button that agrees takes what was entered.
+    /// Only the buttons that agree take what was entered.
     func answer(_ button: Int, values: [String]) {
-        let values = button == prompt.defaultButton ? values : []
+        let values = prompt.agrees(button) ? values : []
         guard !isAnswering, prompt.takes(values, button: button) else { return }
         isAnswering = true
         send(values, button)
@@ -92,7 +92,7 @@ struct PromptForm: View {
                         .keyboardShortcut(.defaultAction)
                         .disabled(!isComplete || model.isAnswering)
                     } else {
-                        Button { answer(index) } label: { Text(title).frame(maxWidth: .infinity) }.disabled(model.isAnswering)
+                        Button { answer(index) } label: { Text(title).frame(maxWidth: .infinity) }.disabled(model.isAnswering || prompt.agrees(index) && !isComplete)
                     }
                 }
                 if !prompt.isReadable { Button(action: close) { Text("Close").frame(maxWidth: .infinity) }.keyboardShortcut(.defaultAction) }

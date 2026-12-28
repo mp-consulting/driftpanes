@@ -73,8 +73,8 @@ struct AgentSystem {
     var makeStream: (_ id: CGWindowID, _ window: SCWindow?, StreamQuality, PeerConnection, _ onStop: @escaping @Sendable (String) -> Void) -> any WindowStreaming = {
         WindowStream(id: $0, window: $1, quality: $2, peer: $3, onStop: $4)
     }
-    /// Before trying again when macOS refused a capture that is allowed.
-    var captureRetry = Duration.seconds(2)
+    /// The first pause after macOS refused a capture that is allowed.
+    var capturePause = Duration.seconds(5)
     /// Drops files at a global point, with `mouse` for the left button.
     var drop: @MainActor (_ files: [URL], _ point: CGPoint, _ mouse: @MainActor (MouseInput.Phase, CGPoint) -> Void) async -> Bool = {
         await FileDrop.drop($0, at: $1, mouse: $2)

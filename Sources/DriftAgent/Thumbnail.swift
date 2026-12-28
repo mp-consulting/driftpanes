@@ -5,12 +5,12 @@ import ScreenCaptureKit
 /// Small pictures for the client's window list.
 enum Thumbnail {
     /// `rim` is what is cut off all around.
-    static func capture(_ window: SCWindow, rim: CGFloat, width: Int) async -> Data? {
-        await capture(SCContentFilter(desktopIndependentWindow: window), size: WindowRules.trimmed(window.frame, by: rim).size, rim: rim, width: width)
+    static func capture(_ window: SCWindow, rim: CGFloat, width: Int) async throws -> Data? {
+        try await capture(SCContentFilter(desktopIndependentWindow: window), size: WindowRules.trimmed(window.frame, by: rim).size, rim: rim, width: width)
     }
 
-    static func capture(_ display: SCDisplay, without apps: [SCRunningApplication], width: Int) async -> Data? {
-        await capture(SCContentFilter(display: display, excludingApplications: apps, exceptingWindows: []), size: display.frame.size, width: width)
+    static func capture(_ display: SCDisplay, without apps: [SCRunningApplication], width: Int) async throws -> Data? {
+        try await capture(SCContentFilter(display: display, excludingApplications: apps, exceptingWindows: []), size: display.frame.size, width: width)
     }
 
     /// At full size, to read what's on the lock screen.
@@ -23,7 +23,7 @@ enum Thumbnail {
         return try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
     }
 
-    private static func capture(_ filter: SCContentFilter, size: CGSize, rim: CGFloat = 0, width: Int) async -> Data? {
+    private static func capture(_ filter: SCContentFilter, size: CGSize, rim: CGFloat = 0, width: Int) async throws -> Data? {
         let maximumSize = CGSize(width: CGFloat(width), height: CGFloat(width) * ThumbnailSize.ratio)
         guard size.width > 0, size.height > 0 else { return nil }
         let scale = min(maximumSize.width / size.width, maximumSize.height / size.height, 1)
@@ -35,7 +35,7 @@ enum Thumbnail {
         configuration.ignoreGlobalClipSingleWindow = true
         // JPEG has no transparency, and glass would turn black.
         if rim > 0 { configuration.setBackground(NSColor.windowBackgroundColor.cgColor) }
-        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) else { return nil }
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
         let seen = CGRect(x: 0, y: 0, width: image.width, height: image.height).insetBy(dx: rim * scale, dy: rim * scale)
         guard let image = rim > 0 ? image.cropping(to: seen) : image else { return nil }
         return NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.6])

@@ -13,6 +13,7 @@ final class FloatedWindows {
     private var aims: [CGWindowID: WindowStream.Aim] = [:]
     private var quality = StreamQuality.standard
     private var isEnded = false
+    private var pause: CapturePause
 
     var catalog = WindowCatalog()
     /// Open right now. Only `PopupTracker` changes them.
@@ -36,6 +37,25 @@ final class FloatedWindows {
     init(peer: PeerConnection, system: AgentSystem) {
         self.peer = peer
         self.system = system
+        pause = CapturePause(unit: system.capturePause)
+    }
+
+    /// Whether macOS has just refused a capture, so that whatever can wait doesn't ask it again.
+    var isPaused: Bool { pause.left() != nil }
+
+    /// Has to hear of every capture that fails.
+    func failed(_ error: any Error) {
+        guard (error as? SCStreamError)?.code == .userDeclined, system.state().canCapture, pause.refused() else { return }
+        log.notice("Capture was refused, though it's allowed. Pausing for \((self.pause.left() ?? .zero).formatted(), privacy: .public)")
+    }
+
+    func loadCatalog(attached: Set<CGWindowID>) async throws -> WindowCatalog {
+        do {
+            return try await system.loadCatalog(floating, attached)
+        } catch {
+            failed(error)
+            throw error
+        }
     }
 
     var isEmpty: Bool { streams.isEmpty }
@@ -75,7 +95,7 @@ final class FloatedWindows {
     func start(_ id: CGWindowID, isPopup: Bool = false) async {
         guard streams[id] == nil else { return }
         if catalog.all[id] == nil, !RemoteWindow.isScreen(id), !RemoteWindow.isMenuBar(id) {
-            if let loaded = try? await system.loadCatalog(floating, Set(popups.map(\.id))) { catalog = loaded }
+            if let loaded = try? await loadCatalog(attached: Set(popups.map(\.id))) { catalog = loaded }
         }
         // A pop-up that closed already needs no error message.
         guard !isEnded, streams[id] == nil else { return }
@@ -103,7 +123,7 @@ final class FloatedWindows {
             guard streams[id] === stream else { return stream.stop() }
             // Or have got another aim, which a capture that is still starting doesn't take.
             if let latest = aims[id], !latest.isSame(as: aim) {
-                do { try await stream.update(latest, changesFilter: true) } catch { log.error("Correcting capture failed: \(error)") }
+                do { try await stream.update(latest, changesFilter: true) } catch { failed(error); log.error("Correcting capture failed: \(error)") }
             }
             // Pop-ups once more when they have finished opening: until then they may be smaller.
             for _ in 0..<(isPopup ? 2 : 1) {
@@ -134,12 +154,14 @@ final class FloatedWindows {
     private func begin(_ stream: any WindowStreaming, _ id: CGWindowID, _ aim: WindowStream.Aim) async throws {
         let start = ContinuousClock.now
         while true {
+            while let left = pause.left(), system.state().canCapture {
+                try await Task.sleep(for: left)
+                guard streams[id] === stream else { return }
+            }
             do {
                 return try await stream.start(aims[id] ?? aim)
             } catch let error as SCStreamError where error.code == .userDeclined && system.state().canCapture && start.duration(to: .now) < .seconds(90) {
-                log.notice("Capture was refused, though it's allowed. Trying again")
-                try await Task.sleep(for: system.captureRetry)
-                guard streams[id] === stream else { return }
+                failed(error)
             }
         }
     }
@@ -172,7 +194,7 @@ final class FloatedWindows {
         for (id, stream) in streams {
             Task {
                 guard let aim = aims[id] else { return }
-                do { try await stream.use(quality, for: aim) } catch { log.error("Changing the quality failed: \(error)") }
+                do { try await stream.use(quality, for: aim) } catch { failed(error); log.error("Changing the quality failed: \(error)") }
             }
         }
     }
@@ -194,8 +216,9 @@ final class FloatedWindows {
             return WindowStream.Aim(area: frame, display: display.source, hiddenApps: own, hasBackground: true)
         }
         // Captured by itself, a sheet comes with the whole window it is attached to, squeezed into its size.
-        let isLoose = popups.contains { $0.id == id } && !sheets.contains(id)
-        if !isLoose, catalog.all[id]?.isOnScreen == true, let display = catalog.displays.first(where: { $0.frame.contains(frame) }) {
+        // One that was seen just now is on screen, also if the list is from before: apps have their open panel ready before they show it.
+        let isSheet = sheets.contains(id), isLoose = popups.contains { $0.id == id } && !isSheet
+        if !isLoose, isSheet || catalog.all[id]?.isOnScreen == true, let display = catalog.displays.first(where: { $0.frame.contains(frame) }) {
             let room = CGRect(x: frame.minX, y: frame.minY, width: display.frame.maxX - frame.minX, height: display.frame.maxY - frame.minY)
             return WindowStream.Aim(area: withRoom ? room : frame, display: display.source, hiddenApps: catalog.apps, hasRoom: withRoom)
         }
@@ -217,6 +240,11 @@ final class FloatedWindows {
         aims[id] = new
         var sameArea = old
         sameArea.area = new.area
-        do { try await stream.update(new, changesFilter: !new.isSame(as: sameArea)) } catch { log.error("Resizing capture failed: \(error)") }
+        do { try await stream.update(new, changesFilter: !new.isSame(as: sameArea)) } catch {
+            failed(error)
+            log.error("Resizing capture failed: \(error)")
+            // The next look at the screen tries again.
+            if isPaused, aims[id]?.isSame(as: new) == true { aims[id] = old }
+        }
     }
 }

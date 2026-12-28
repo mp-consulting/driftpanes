@@ -139,6 +139,7 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
   window as the exception, doesn't, and leaves black around the window (`WindowStream.Aim`).
 - Captured by itself (`desktopIndependentWindow`), a sheet comes with the whole window it is attached to, squeezed into the sheet's size. So sheets are
   cut out of the display like windows, and followed when they move; only menus and alerts go by themselves.
+  An open panel exists, hidden, before it's shown, so an old `WindowCatalog` may say that it isn't on screen: believe `PopupTracker`, which has just seen it.
   Slack attaches its menus to its window, too. That shows as something in the menu's invisible rim (`WindowRules.isRimDrawn`), and from then on
   menus of that app are cut out of the display (`FloatedWindows.cutMenus`), with what is behind them: menus are see-through, and on black they look dark.
 - `SCStreamConfiguration.backgroundColor` doesn't retain its color, nor do the copies a stream keeps, and the agent then crashes now and then. Use `setBackground`.
@@ -171,6 +172,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
   same app has the menu's own frame (`WindowRules.menuMargin`); menus that apps draw themselves have neither. The client cuts the rim off (`Popup.margin`).
   Alerts (layer 8) have the same rim and twin. One that is all its app has is listed as a window without it (`WindowCatalog.Window.rim`), and cut out of the display with what is behind: it's glass, too.
 - Under heavy load (seen at 400 on 8 cores) macOS refused captures of both agents for some minutes with `userDeclined`, though they were allowed, and then let them through again. `FloatedWindows.begin` tries again.
+  It also shows its question for the permission then (seen at 100, refused for less than a second). So after a refusal nothing asks again for a while (`CapturePause`):
+  whoever captures checks `FloatedWindows.isPaused` and tells it what failed.
 - Panels that draw their own shadow leave a see-through rim for it, which video would show as gray. `WindowStream.shape` measures it in the picture
   (`WindowRules.seeThroughRim`), and it's cut off like that of a menu.
 - What is chosen from such a menu may open anywhere, from any app (Panes' grid: layer 101, mid-screen). `FloatedMenuBar` takes what appears within 3 s of the

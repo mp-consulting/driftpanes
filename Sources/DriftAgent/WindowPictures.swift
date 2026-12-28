@@ -46,10 +46,12 @@ final class WindowPictures {
         let listed = catalog.listed.filter { $0.isOnScreen && (app == nil || $0.app == app) }
         for window in listed.filter({ sentPictures[$0.id] == nil }) + listed.filter({ sentPictures[$0.id] != nil }) {
             // The floating windows' video matters more.
-            guard !Task.isCancelled, peer.unsentBytes < Backlog.background else { return }
-            let taken = if let display = windows.catalog.display(window.id)?.source { await Thumbnail.capture(display, without: windows.hiddenApps, width: width) }
-                else if let source = windows.catalog.all[window.id]?.source { await Thumbnail.capture(source, rim: windows.catalog.all[window.id]?.rim ?? 0, width: width) }
-                else { Data?.none }
+            guard !Task.isCancelled, !windows.isPaused, peer.unsentBytes < Backlog.background else { return }
+            var taken: Data?
+            do {
+                if let display = windows.catalog.display(window.id)?.source { taken = try await Thumbnail.capture(display, without: windows.hiddenApps, width: width) }
+                else if let source = windows.catalog.all[window.id]?.source { taken = try await Thumbnail.capture(source, rim: windows.catalog.all[window.id]?.rim ?? 0, width: width) }
+            } catch { windows.failed(error) }
             guard let picture = taken, !Task.isCancelled, sentPictures[window.id] != picture else { continue }
             sentPictures[window.id] = picture
             peer.send(.thumbnail(windowID: window.id, jpeg: picture))

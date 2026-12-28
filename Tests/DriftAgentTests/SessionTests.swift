@@ -84,6 +84,10 @@ final class FakeMac {
     var windows = [WindowInfo(id: 1, pid: 900, layer: 0, alpha: 1, frame: CGRect(x: 10, y: 10, width: 400, height: 300), title: "One", isOnScreen: true),
                    WindowInfo(id: 2, pid: 900, layer: 0, alpha: 1, frame: CGRect(x: 500, y: 10, width: 400, height: 300), title: "Two", isOnScreen: true)]
     var sheets: Set<CGWindowID> = []
+    /// Listed as not on screen, though they are.
+    var listedAsHidden: Set<CGWindowID> = []
+    /// macOS doesn't list the screens for a moment.
+    var hasLostScreens = false
     var dropped: [String] = []
     var icons: [pid_t: [CGRect]] = [901: [CGRect(x: 706, y: 3, width: 24, height: 24)], 902: [CGRect(x: 900, y: 0, width: 90, height: 30)]]
     var frontmostApp: pid_t = 900
@@ -99,6 +103,9 @@ final class FakeMac {
     var attached: Set<CGWindowID> = []
     /// How often macOS refuses a capture before it lets it through.
     var refusals = 0
+    /// Whether it refuses to list the windows, and how often it was asked.
+    var refusesListing = false
+    var listings = 0
     /// How long a capture takes to start.
     var startTime = Duration.zero
     var screenSize = CGSize(width: 1000, height: 800)
@@ -128,19 +135,21 @@ final class FakeMac {
     private(set) var received: [AgentMessage] = []
     private(set) var isClosed = false
 
-    init(port: UInt16 = 0, registry: AgentRegistry? = nil) {
+    init(port: UInt16 = 0, registry: AgentRegistry? = nil, capturePause: Duration = .milliseconds(20)) {
         var system = AgentSystem(registry: registry)
         system.state = { [self] in state }
         system.logins = { [self] in logins }
         system.loadCatalog = { [self] _, attached in
+            listings += 1
+            if refusesListing { throw SCStreamError(.userDeclined) }
             if listingTime > .zero { try await Task.sleep(for: listingTime) }
-            let all = windows.map { WindowCatalog.Window(id: $0.id, pid: $0.pid, title: $0.title, frame: $0.layer == 8 ? $0.visibleFrame : $0.frame, rim: $0.layer == 8 ? $0.margin : 0, isOnScreen: true) }
+            let all = windows.map { WindowCatalog.Window(id: $0.id, pid: $0.pid, title: $0.title, frame: $0.layer == 8 ? $0.visibleFrame : $0.frame, rim: $0.layer == 8 ? $0.margin : 0, isOnScreen: !listedAsHidden.contains($0.id)) }
             return WindowCatalog(
                 all: Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) }),
                 listed: [RemoteWindow(id: RemoteWindow.screenID(0), app: "Whole Screen", title: "Screen", frame: CGRect(origin: .zero, size: screenSize))]
                     + windows.filter { window in !attached.contains(window.id) && WindowRules.isMainLayer(window.layer, hasOrdinaryWindow: windows.contains { $0.pid == window.pid && $0.layer == 0 }) }
                         .map { RemoteWindow(id: $0.id, app: "App", title: $0.title, frame: $0.visibleFrame) },
-                displays: isAsleep() ? [] : [.init(id: 1, frame: CGRect(origin: .zero, size: screenSize))]
+                displays: isAsleep() || hasLostScreens ? [] : [.init(id: 1, frame: CGRect(origin: .zero, size: screenSize))]
                     + (hasSecondScreen ? [.init(id: 2, frame: CGRect(x: 5000, y: 0, width: 1000, height: 800))] : []))
         }
         system.mainDisplay = { 1 }
@@ -203,7 +212,7 @@ final class FakeMac {
             dropped += files.map { (try? String(contentsOf: $0, encoding: .utf8)) ?? "missing" }
             return true
         }
-        system.captureRetry = .milliseconds(20)
+        system.capturePause = capturePause
         system.droppedFolder = folder.appending(path: "Dropped")
         server = AgentServer(directory: folder, port: port, isAnnounced: false, system: system)
     }
@@ -498,6 +507,27 @@ struct SessionTests {
         mac.state.canCapture = false
         mac.peer?.send(.startStream(windowID: 2))
         try await eventually { mac.received.contains { if case .streamFailed(2, _) = $0 { true } else { false } } }
+    }
+
+    /// Each try could bring up macOS's question for a permission it already has.
+    @Test func holdsOffWhenMacOSRefusesToListTheWindows() async throws {
+        let mac = FakeMac(capturePause: .seconds(2))
+        defer { mac.stop() }
+        try await mac.connect()
+        try await mac.float(1)
+        mac.refusesListing = true
+        let before = mac.listings
+        try await eventually { mac.listings > before }
+        let refused = mac.listings
+        // Longer than it takes to look again.
+        try await Task.sleep(for: .milliseconds(1200))
+        #expect(mac.listings == refused)
+        // A client that resized a window waits for the answer.
+        mac.peer?.send(.resize(windowID: 1, size: CGSize(width: 400, height: 300), fills: false))
+        try await eventually { mac.listings == refused + 1 }
+        mac.refusesListing = false
+        mac.windows.append(WindowInfo(id: 77, pid: 900, layer: 0, alpha: 1, frame: CGRect(x: 10, y: 10, width: 300, height: 200), title: "New", isOnScreen: true))
+        try await eventually { mac.received.contains { if case .windows(let all) = $0 { all.contains { $0.id == 77 } } else { false } } }
     }
 
     /// Slack's are attached to its window, and would show all of that in the size of the menu.
@@ -902,6 +932,34 @@ struct SessionTests {
         // A menu goes by itself.
         mac.windows.insert(WindowInfo(id: 9, pid: 900, layer: 101, alpha: 1, frame: sheet, isOnScreen: true), at: 0)
         try await eventually { mac.streams[9]?.state.withLock { $0.aims.last?.area } == CGRect(origin: .zero, size: sheet.size) }
+    }
+
+    /// An app has its open panel ready before it shows it, so on a busy Mac the list may still say that it's hidden.
+    @Test func aSheetIsCutOutAlsoWhenTheListIsOld() async throws {
+        defer { mac.stop() }
+        try await mac.connect()
+        try await mac.float(1)
+        mac.sheets = [8]
+        mac.listedAsHidden = [8]
+        let sheet = CGRect(x: 60, y: 40, width: 200, height: 150)
+        mac.windows.insert(WindowInfo(id: 8, pid: 900, layer: 0, alpha: 1, frame: sheet, isOnScreen: true), at: 0)
+        try await eventually { mac.streams[8]?.state.withLock { !$0.aims.isEmpty } == true }
+        #expect(mac.streams[8]?.state.withLock { $0.aims.map(\.area) } == [sheet])
+    }
+
+    @Test func aSheetIsCutOutOnceTheScreenIsListed() async throws {
+        defer { mac.stop() }
+        try await mac.connect()
+        try await mac.float(1)
+        mac.sheets = [8]
+        mac.hasLostScreens = true
+        try await Task.sleep(for: .milliseconds(700))
+        let sheet = CGRect(x: 60, y: 40, width: 200, height: 150)
+        mac.windows.insert(WindowInfo(id: 8, pid: 900, layer: 0, alpha: 1, frame: sheet, isOnScreen: true), at: 0)
+        try await eventually { mac.streams[8]?.state.withLock { $0.aims.last?.area } == CGRect(origin: .zero, size: sheet.size) }
+        // It doesn't move.
+        mac.hasLostScreens = false
+        try await eventually { mac.streams[8]?.state.withLock { $0.aims.last?.area } == sheet }
     }
 
     // MARK: Files

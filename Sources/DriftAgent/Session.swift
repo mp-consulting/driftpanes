@@ -42,6 +42,8 @@ final class Session {
     private var needsAnotherRefresh = false
     private var refreshes = 0
     private var sentWindows: [RemoteWindow]?
+    /// The client waits for the list, so it is asked for once also while captures pause.
+    private var needsAnswer = false
     private var sentStatus: AgentStatus?
     /// From a click until the app it may bring up has a window.
     private var handoff: AppHandoff?
@@ -200,6 +202,7 @@ final class Session {
             Task {
                 try? await Task.sleep(for: .milliseconds(100))
                 sentWindows = nil
+                needsAnswer = true
                 await refresh()
             }
         case .resizing(let id, let size):
@@ -430,10 +433,11 @@ final class Session {
             peer.send(.status(status))
         }
         sendClipboard()
-        guard state.canCapture else { return }
+        guard state.canCapture, needsAnswer || !windows.isPaused else { return }
+        needsAnswer = false
 
         do {
-            let loaded = try await system.loadCatalog(windows.floating, popups.sheets)
+            let loaded = try await windows.loadCatalog(attached: popups.sheets)
             guard !isEnded else { return }
             if let screensSettle, screensSettle > .now, loaded.displays.count < windows.catalog.displays.count { return }
             windows.catalog = loaded
@@ -444,6 +448,8 @@ final class Session {
         for id in windows.floating where id != resizer.resizing {
             if let frame = windows.catalog.all[id]?.frame ?? windows.catalog.display(id)?.frame ?? windows.menuBarAreas[id] { await windows.aim(id, at: frame) }
         }
+        // The list may have been without the screen when they opened.
+        for popup in windows.popups { await windows.aim(popup.id, at: popup.frame) }
         let listed = windows.catalog.listed
         guard listed != sentWindows else { return }
         sentWindows = listed

@@ -116,7 +116,7 @@ struct WindowCatalog {
         func frame(_ window: SCWindow) -> CGRect { WindowRules.trimmed(window.frame, by: rims[window.windowID] ?? 0) }
         let displays = content.displays.sorted { ($0.displayID == CGMainDisplayID() ? 0 : 1, $0.displayID) < ($1.displayID == CGMainDisplayID() ? 0 : 1, $1.displayID) }
         let screens = displays.enumerated().map { index, display in
-            let screen = NSScreen.screens.first { $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID == display.displayID }
+            let screen = NSScreen.screens.first { $0.displayID == display.displayID }
             // An AirPlay or virtual display can have an empty name, with only its kind behind it.
             let name = screen.map(\.localizedName).flatMap { $0.isEmpty || $0.hasPrefix(" ") ? nil : $0 } ?? "Screen \(index + 1)"
             return RemoteWindow(id: RemoteWindow.screenID(index), app: "Whole Screen", title: name, frame: display.frame)

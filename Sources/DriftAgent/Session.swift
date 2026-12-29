@@ -17,6 +17,7 @@ final class Session {
     private let menuBar: FloatedMenuBar
     /// The displays with another size than their own, by the whole screen they were changed for.
     private var fitted: [CGWindowID: CGDirectDisplayID] = [:]
+    private var hasRoomyScreen = false
     /// Displays may be gone for a moment while one changes.
     private var screensSettle: ContinuousClock.Instant?
     private let resizer: WindowResizer
@@ -88,6 +89,7 @@ final class Session {
     func end() {
         loop?.cancel()
         fitted.keys.forEach(unfitScreen)
+        removeRoomyScreen(isLeaving: true)
         menuBar.close()
         pictures.end()
         launcher.end()
@@ -132,7 +134,7 @@ final class Session {
     func handle(_ message: ClientMessage) {
         switch message {
         // Everything that ends in a click, a key or a window that moves happens in order.
-        case .mouse, .scroll, .key, .releaseAllInput, .closeMenus, .focus, .resize, .resizing, .performMenuItem, .startStream, .stopStream, .curtain, .fitScreen, .unlock,
+        case .mouse, .scroll, .key, .releaseAllInput, .closeMenus, .focus, .resize, .resizing, .performMenuItem, .startStream, .stopStream, .curtain, .fitScreen, .roomyScreen, .unlock,
              .takeFileDrag, .dropDraggedFiles, .quitApp, .quitRunningApp, .newWindow, .requestMenu, .answerPrompt:
             lane.run { [weak self] in await self?.replay(message) }
         case .dropFiles(let id, let windowID, let position):
@@ -194,6 +196,7 @@ final class Session {
             windows.stop(id)
             unfitScreen(id)
         case .fitScreen(let id, let size): await fitScreen(id, to: size)
+        case .roomyScreen(let size, let isSharp): await roomyScreen(size, isSharp: isSharp)
         case .resize(let id, let size, let fills):
             guard let window = windows.target(id), window.screen == nil else { return }
             // An alert has the size it has.
@@ -284,6 +287,8 @@ final class Session {
 
     private func fitScreen(_ id: CGWindowID, to size: CGSize?) async {
         guard let size else { return unfitScreen(id) }
+        // It already has the client's size, and only that one.
+        if hasRoomyScreen { return peer.send(.screenFitted(windowID: id, isFitted: true)) }
         guard windows.isStreaming(id), ScreenMode.isPossible(size), let display = windows.catalog.display(id) else { return }
         let isFitted = system.fitScreen(display.id, size)
         if isFitted {
@@ -300,6 +305,34 @@ final class Session {
         screensSettle = .now + .seconds(8)
         _ = system.fitScreen(display, nil)
         note(.screen, "Brought back the size of the screen")
+    }
+
+    /// A display as big as the client's screen, for all of this login session.
+    private func roomyScreen(_ wanted: CGSize?, isSharp: Bool) async {
+        guard let wanted else {
+            removeRoomyScreen(isLeaving: false)
+            return await refresh()
+        }
+        guard let (size, isSharp) = ScreenMode.roomy(wanted, isSharp: isSharp) else { return peer.send(.roomyScreenMade(false)) }
+        // A display that shows the same as the new one keeps no size of its own.
+        fitted.keys.forEach(unfitScreen)
+        // The displays this Mac has may be gone from the list for a moment.
+        screensSettle = .now + .seconds(8)
+        let isMade = await system.makeRoomyScreen(size, isSharp, self)
+        // The client may have left meanwhile, and nobody would take it away again.
+        guard !isEnded else { return system.removeRoomyScreen(self, true) }
+        if isMade, !hasRoomyScreen { note(.screen, "Made a screen as big as the other Mac's") }
+        hasRoomyScreen = isMade
+        peer.send(.roomyScreenMade(isMade))
+        await refresh()
+    }
+
+    private func removeRoomyScreen(isLeaving: Bool) {
+        guard hasRoomyScreen else { return }
+        hasRoomyScreen = false
+        screensSettle = .now + .seconds(8)
+        system.removeRoomyScreen(self, isLeaving)
+        if !isLeaving { note(.screen, "Took the big screen away again") }
     }
 
     // MARK: Curtain

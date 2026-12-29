@@ -119,6 +119,18 @@ struct RulesTests {
         #expect(WindowRules.scale(for: CGSize(width: 1434, height: 1400), in: space, full: 1, enlarges: true) == CGFloat(1320) / 1400)
     }
 
+    @Test func aMadeUpDisplayStaysWithinWhatAMacCanHold() {
+        let wide = ScreenMode.roomy(CGSize(width: 5120, height: 1440), isSharp: true)
+        #expect(wide?.size == CGSize(width: 5120, height: 1440) && wide?.isSharp == true)
+        #expect(ScreenMode.roomy(CGSize(width: 1512.4, height: 982), isSharp: false)?.size == CGSize(width: 1512, height: 982))
+        // Too many pixels to be sharp, but a display all the same.
+        #expect(ScreenMode.roomy(CGSize(width: 8192, height: 4320), isSharp: true)?.isSharp == false)
+        for size in [CGSize(width: 20_000, height: 20_000), CGSize(width: 10, height: 10), CGSize(width: 1440, height: 100), CGSize(width: CGFloat.nan, height: 900),
+                     CGSize(width: CGFloat.infinity, height: 900), CGSize(width: -1440, height: 900)] {
+            #expect(ScreenMode.roomy(size, isSharp: true) == nil)
+        }
+    }
+
     @Test func shrinksOnlyWhatDoesNotFit() {
         let space = CGSize(width: 1440, height: 806)
         #expect(WindowRules.scale(for: CGSize(width: 1440, height: 806), in: space, full: 1) == 1)

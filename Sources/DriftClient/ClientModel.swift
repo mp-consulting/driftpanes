@@ -199,6 +199,31 @@ final class ClientModel {
         curtainEnd = nil
         link.send(.curtain(hides))
     }
+    /// Whether its login session has a display as big as this Mac's screen, so its windows can get as big as the space they have here.
+    var givesRoom: Bool {
+        get { settings.givesRoom }
+        set {
+            if newValue != givesRoom { settings.change { $0.givesRoom = newValue } }
+            updateRoom()
+        }
+    }
+    /// What it was asked for last on this connection, `nil` for its own displays.
+    private var askedRoom: ClientMessage?
+    /// It said that it can't make one. Not asked again until the user turns it on anew.
+    private var isRoomRefused = false
+
+    /// Asks for a display like the biggest screen here, or for its own again, when that isn't what it has. Only a screen with twice the pixels
+    /// can show a sharp display's.
+    func updateRoom() {
+        if !givesRoom { isRoomRefused = false }
+        var wanted: ClientMessage?
+        if isConnected, givesRoom, !isRoomRefused, let screen = NSScreen.screens.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) {
+            wanted = .roomyScreen(size: screen.frame.size, isSharp: screen.backingScaleFactor >= 2)
+        }
+        guard wanted != askedRoom else { return }
+        askedRoom = wanted
+        link.send(wanted ?? .roomyScreen(size: nil, isSharp: false))
+    }
     /// Why it isn't black although it should be.
     private(set) var curtainEnd: CurtainEnd?
 
@@ -211,6 +236,7 @@ final class ClientModel {
         // Someone there may have ended the black screen, so `hidesScreen` can't tell. It only comes back if the user changed this.
         let hides = edited.hidesScreen ?? true
         if hides != settings.hidesScreen { hideScreen(hides) }
+        givesRoom = edited.givesRoom ?? false
     }
 
     /// Whether its menu bar icons slide out at the top of the screen.
@@ -496,6 +522,7 @@ final class ClientModel {
         // Before the windows close. An attempt that failed has none to remember.
         if hasPlacedWindows { settings.keep(floats.places) }
         hasPlacedWindows = false
+        askedRoom = nil
         awaited = nil
         retrying?.cancel()
         retrying = nil
@@ -548,6 +575,7 @@ final class ClientModel {
         peer.send(.quality(quality))
         peer.send(.streamSound(hearsApps))
         if hidesScreen { peer.send(.curtain(true)) }
+        updateRoom()
         updateNotifications()
         if isListVisible { watchThumbnails() }
         if hasLostMicrophone { errorMessage = MicrophoneProblem.interrupted.explanation(for: name) }
@@ -803,6 +831,12 @@ final class ClientModel {
             if reason == .escape { floats.forEachView { $0.tellUncovered() } }
         case .microphoneState(let state):
             microphone.answered(state)
+        case .roomyScreenMade(let isMade):
+            guard !isMade, givesRoom, !isRoomRefused else { return }
+            // Once, not after every time the connection comes back.
+            (isRoomRefused, askedRoom) = (true, nil)
+            note(.problem, "No screen as big as this Mac's could be made there")
+            errorMessage = "\(name) couldn't make a screen as big as this Mac's, so its windows stay within its own screen. Its version of macOS may not allow it."
         case .screenFitted(_, let isFitted):
             guard !isFitted, fitsScreen else { return }
             fitsScreen = false

@@ -2,56 +2,9 @@ import AppKit
 import DriftCore
 import ScreenCaptureKit
 
-/// A display that exists only in this app, so windows can be bigger than the real screen. macOS has no public way to make one:
-/// these are the classes its own tools use, found by name, so every step may fail on another version.
-final class VirtualDisplay {
-    private let display: NSObject
-    let id: CGDirectDisplayID
-
-    /// `size` in points. Sharp ones have twice the pixels. `nil` if macOS doesn't have the classes or refuses.
-    init?(size: CGSize, isSharp: Bool, name: String = "Driftpanes") {
-        guard let descriptorClass = NSClassFromString("CGVirtualDisplayDescriptor") as? NSObject.Type,
-              let displayClass = NSClassFromString("CGVirtualDisplay") as? NSObject.Type,
-              let settingsClass = NSClassFromString("CGVirtualDisplaySettings") as? NSObject.Type,
-              let modeClass = NSClassFromString("CGVirtualDisplayMode") as? NSObject.Type else { return nil }
-        let width = UInt32(size.width), height = UInt32(size.height), factor: UInt32 = isSharp ? 2 : 1
-        let descriptor = descriptorClass.init()
-        let setters = ["setName:", "setMaxPixelsWide:", "setMaxPixelsHigh:", "setSizeInMillimeters:", "setProductID:", "setVendorID:", "setSerialNum:", "setQueue:"]
-        guard setters.allSatisfy({ descriptor.responds(to: NSSelectorFromString($0)) }) else { return nil }
-        descriptor.setValue(name, forKey: "name")
-        descriptor.setValue(width * factor, forKey: "maxPixelsWide")
-        descriptor.setValue(height * factor, forKey: "maxPixelsHigh")
-        // About 110 points to the inch, like a desktop display.
-        descriptor.setValue(NSValue(size: CGSize(width: size.width * 25.4 / 110, height: size.height * 25.4 / 110)), forKey: "sizeInMillimeters")
-        descriptor.setValue(UInt32(0x4450), forKey: "productID")
-        descriptor.setValue(UInt32(0x4D50), forKey: "vendorID")
-        descriptor.setValue(UInt32(1), forKey: "serialNum")
-        descriptor.setValue(DispatchQueue.main, forKey: "queue")
-
-        let create = NSSelectorFromString("initWithDescriptor:"), makeMode = NSSelectorFromString("initWithWidth:height:refreshRate:")
-        let apply = NSSelectorFromString("applySettings:")
-        guard displayClass.instancesRespond(to: create), displayClass.instancesRespond(to: apply), modeClass.instancesRespond(to: makeMode),
-              settingsClass.instancesRespond(to: NSSelectorFromString("setModes:")), settingsClass.instancesRespond(to: NSSelectorFromString("setHiDPI:")),
-              let allocated = displayClass.perform(NSSelectorFromString("alloc"))?.takeUnretainedValue() as? NSObject,
-              let display = allocated.perform(create, with: descriptor)?.takeRetainedValue() as? NSObject,
-              let modeObject = modeClass.perform(NSSelectorFromString("alloc"))?.takeUnretainedValue() as? NSObject,
-              let method = class_getInstanceMethod(modeClass, makeMode) else { return nil }
-        typealias MakeMode = @convention(c) (AnyObject, Selector, UInt32, UInt32, Double) -> AnyObject?
-        let mode = unsafeBitCast(method_getImplementation(method), to: MakeMode.self)(modeObject, makeMode, width, height, 60)
-        guard let mode else { return nil }
-        let settings = settingsClass.init()
-        settings.setValue(isSharp ? UInt32(1) : UInt32(0), forKey: "hiDPI")
-        settings.setValue([mode], forKey: "modes")
-        guard let applyMethod = class_getInstanceMethod(displayClass, apply) else { return nil }
-        typealias Apply = @convention(c) (AnyObject, Selector, AnyObject) -> Bool
-        guard unsafeBitCast(method_getImplementation(applyMethod), to: Apply.self)(display, apply, settings),
-              let id = display.value(forKey: "displayID") as? UInt32, id != 0 else { return nil }
-        (self.display, self.id) = (display, id)
-    }
-}
-
 /// Finds out whether a display of its own would give windows more room in this login session.
-/// Run with `--args -displayTest <report file>`, and `-displayTestSize 5120x1440` for another size than 2560 × 1440.
+/// Run with `--args -displayTest <report file>`, `-displayTestSize 5120x1440` for another size than 2560 × 1440, and `-displayTestSharp NO`
+/// for one without twice the pixels. It is made the way a client would get it (`RoomyScreen`), and taken away again.
 /// With `-displayTestWindow <title>` it also moves the first window whose title contains that text there, makes it as big as that
 /// display and puts it back: only point it at a scratch document. The report has sizes only, no titles and no pictures.
 final class DisplayTest: NSObject, NSApplicationDelegate {
@@ -76,52 +29,51 @@ final class DisplayTest: NSObject, NSApplicationDelegate {
         }
     }
 
-    private var displays: [CGDirectDisplayID] {
-        var count: UInt32 = 0
-        CGGetOnlineDisplayList(0, nil, &count)
-        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
-        CGGetOnlineDisplayList(count, &ids, &count)
-        return Array(ids.prefix(Int(count)))
-    }
 
     private func describe(_ ids: [CGDirectDisplayID]) -> String {
-        ids.map { "\($0): \(CGDisplayBounds($0)), \(CGDisplayPixelsWide($0)) × \(CGDisplayPixelsHigh($0)) points, \(CGDisplayCopyDisplayMode($0)?.pixelWidth ?? 0) pixels wide\(CGDisplayIsMain($0) != 0 ? ", main" : "")" }
+        ids.map { "\($0): \(CGDisplayBounds($0)), \(CGDisplayPixelsWide($0)) × \(CGDisplayPixelsHigh($0)) points, \(CGDisplayCopyDisplayMode($0)?.pixelWidth ?? 0) pixels wide\(CGDisplayIsMain($0) != 0 ? ", main" : "")\(CGDisplayMirrorsDisplay($0) != kCGNullDirectDisplay ? ", shows the same as \(CGDisplayMirrorsDisplay($0))" : "")" }
             .joined(separator: "; ")
     }
 
     private func run() async {
         let session = CGSessionCopyCurrentDictionary() as? [String: Any] ?? [:]
         lines.append("macOS \(ProcessInfo.processInfo.operatingSystemVersionString), on physical screen: \(session["kCGSSessionOnConsoleKey"] ?? "unknown")")
-        let before = displays
+        let before = RoomyScreen.online
         lines.append("displays before: \(describe(before))")
 
-        var size = CGSize(width: 2560, height: 1440)
-        if let wanted = UserDefaults.standard.string(forKey: "displayTestSize")?.lowercased().split(separator: "x").compactMap({ Double($0) }), wanted.count == 2,
-           wanted.allSatisfy({ $0 >= 640 && $0 <= 8192 }) {
-            size = CGSize(width: wanted[0], height: wanted[1])
+        var wanted = CGSize(width: 2560, height: 1440)
+        if let sides = UserDefaults.standard.string(forKey: "displayTestSize")?.lowercased().split(separator: "x").compactMap({ Double($0) }), sides.count == 2 {
+            wanted = CGSize(width: sides[0], height: sides[1])
         }
-        var display = VirtualDisplay(size: size, isSharp: true)
-        lines.append("sharp display of \(Int(size.width)) × \(Int(size.height)): \(display == nil ? "refused" : "made")")
-        if display == nil {
-            display = VirtualDisplay(size: size, isSharp: false)
-            lines.append("plain display: \(display == nil ? "refused" : "made")")
+        let wantsSharp = UserDefaults.standard.object(forKey: "displayTestSharp") == nil || UserDefaults.standard.bool(forKey: "displayTestSharp")
+        // Only what a client could get.
+        guard let (size, isSharp) = ScreenMode.roomy(wanted, isSharp: wantsSharp) else {
+            return lines.append("display of \(Int(wanted.width)) × \(Int(wanted.height)): no size a client could ask for")
         }
-        guard let display else { return }
+        guard await RoomyScreen.shared.make(size, isSharp: isSharp, for: self), let id = RoomyScreen.shared.id else {
+            return lines.append("display of \(Int(size.width)) × \(Int(size.height)): refused")
+        }
+        lines.append("display of \(Int(size.width)) × \(Int(size.height)): made, real displays showing the same: \(RoomyScreen.shared.mirrored)")
 
         // macOS arranges it a moment later.
-        for _ in 0..<30 where !displays.contains(display.id) || NSScreen.screens.count <= before.count { try? await Task.sleep(for: .milliseconds(100)) }
-        try? await Task.sleep(for: .milliseconds(500))
-        lines.append("listed: \(displays.contains(display.id)), displays now: \(describe(displays))")
-        let screen = NSScreen.screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == display.id }
+        try? await Task.sleep(for: .milliseconds(1500))
+        lines.append("displays now: \(describe(RoomyScreen.online))")
+        let screen = NSScreen.screens.first { $0.displayID == id }
         lines.append("screen for apps: \(screen.map { "frame \($0.frame), usable \($0.visibleFrame), scale \($0.backingScaleFactor)" } ?? "none")")
-        lines.append("main display still \(CGMainDisplayID() == before.first { CGDisplayIsMain($0) != 0 } ? "the same" : "ANOTHER ONE")")
+        lines.append("main display: \(CGMainDisplayID() == id ? "the new one" : "still \(CGMainDisplayID())")")
 
-        await capture(display.id)
+        await capture(id)
         if let screen { await ownWindow(on: screen) }
-        if let title = UserDefaults.standard.string(forKey: "displayTestWindow") { await otherWindow(titled: title, on: display.id) }
+        if let title = UserDefaults.standard.string(forKey: "displayTestWindow") { await otherWindow(titled: title, on: id) }
 
-        // Letting go of it takes it away.
-        withExtendedLifetime(display) {}
+        RoomyScreen.shared.remove()
+        // A Mac without a display of its own takes a while to get back what it shows instead.
+        var waited = 0.0
+        while RoomyScreen.online.contains(id), waited < 10 {
+            try? await Task.sleep(for: .milliseconds(250))
+            waited += 0.25
+        }
+        lines.append("taken away: \(RoomyScreen.online.contains(id) ? "NOT within 10 s" : "after \(waited) s"), displays after: \(describe(RoomyScreen.online))")
     }
 
     private func capture(_ id: CGDirectDisplayID) async {
@@ -133,7 +85,7 @@ final class DisplayTest: NSObject, NSApplicationDelegate {
             let configuration = SCStreamConfiguration()
             (configuration.width, configuration.height) = (found.width, found.height)
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-            lines.append("capture: listed as \(found.width) × \(found.height), picture of \(image.width) × \(image.height)")
+            lines.append("capture: listed as \(found.width) × \(found.height), picture of \(image.width) × \(image.height), displays in ScreenCaptureKit's list: \(content.displays.map(\.displayID))")
         } catch {
             lines.append("capture: failed, \(error.localizedDescription)")
         }

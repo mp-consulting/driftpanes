@@ -23,11 +23,15 @@ final class ScreenFitter {
         return true
     }
 
-    /// Only as long as this app runs: macOS takes it back even after a crash.
     private func set(_ mode: CGDisplayMode, on display: CGDirectDisplayID) -> Bool {
+        Self.change { CGConfigureDisplayWithDisplayMode($0, display, mode, nil) == .success }
+    }
+
+    /// Changes displays only as long as this app runs: macOS takes it back even after a crash. Nothing changes if `body` says no.
+    static func change(_ body: (CGDisplayConfigRef?) -> Bool) -> Bool {
         var change: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&change) == .success else { return false }
-        guard CGConfigureDisplayWithDisplayMode(change, display, mode, nil) == .success else {
+        guard body(change) else {
             CGCancelDisplayConfiguration(change)
             return false
         }

@@ -31,6 +31,11 @@ struct AgentSystem {
     var wakeAddresses: () -> [String] = { WakeAddresses.current }
     /// `nil` for the size it had before. False if it can't.
     var fitScreen: (CGDirectDisplayID, CGSize?) -> Bool = { ScreenFitter.shared.fit($0, to: $1) }
+    /// A display of that size in points for the whole login session, sharp if asked and possible. False if it can't.
+    /// It belongs to the session that asked last.
+    var makeRoomyScreen: (CGSize, Bool, AnyObject) async -> Bool = { await RoomyScreen.shared.make($0, isSharp: $1, for: $2) }
+    /// Only for the session it belongs to. `isLeaving` for one that ended: then it stays a while, for a client that comes back.
+    var removeRoomyScreen: (AnyObject, _ isLeaving: Bool) -> Void = { RoomyScreen.shared.remove(for: $0, isLeaving: $1) }
     var loadCatalog: (_ floating: Set<CGWindowID>, _ attached: Set<CGWindowID>) async throws -> WindowCatalog = {
         try await WindowCatalog.load(floating: $0, attached: $1)
     }

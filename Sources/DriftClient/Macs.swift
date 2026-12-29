@@ -48,6 +48,8 @@ final class Macs {
     @ObservationIgnored private let defaults: UserDefaults?
 
     /// Every Mac gets a clipboard reader of its own, so what was copied reaches each of them, also from one to another.
+    private var screenChange: NSObjectProtocol?
+
     init(store: ConnectionStore = ConnectionStore(), sshExecutable: URL = URL(filePath: "/usr/bin/ssh"), activity: ActivityLog = ActivityLog(),
          windowSets: WindowSets = WindowSets(), defaults: UserDefaults? = nil, makeClipboard: @escaping () -> Clipboard = { Clipboard() }) {
         self.store = store
@@ -62,7 +64,12 @@ final class Macs {
                 $0.updateHalos()
                 $0.updateStrips()
                 $0.updateNotifications()
+                $0.updateRoom()
             }
+        }
+        // Another screen here may be the biggest now.
+        screenChange = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sessions.forEach { $0.updateRoom() } }
         }
         store.onHaloPreview = { [weak self] in self?.sessions.forEach { $0.updateHalos() } }
     }

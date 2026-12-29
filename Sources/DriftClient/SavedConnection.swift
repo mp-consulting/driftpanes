@@ -63,6 +63,8 @@ struct SavedConnection: Codable, Identifiable, Equatable {
     var fitsScreen: Bool?
     /// A window that can't get as big there as the space a window manager gave it here is enlarged to fill it. `nil` until the user chooses: then it is.
     var fillsSpaces: Bool?
+    /// Its login session gets a display as big as this Mac's screen while connected. `nil` until the user chooses: then it doesn't.
+    var givesRoom: Bool?
     /// Its apps are folded away in the window list.
     var isCollapsed: Bool?
     /// `nil` only in lists saved before there were colors.

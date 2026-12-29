@@ -28,6 +28,14 @@ public struct ScreenMode: Sendable, Equatable {
         }
     }
 
+    /// What a display made for a client may be: whole points within what a real one has, and twice the pixels only while that
+    /// stays a picture a Mac can hold. `nil` for anything else a client may send.
+    public static func roomy(_ size: CGSize, isSharp: Bool) -> (size: CGSize, isSharp: Bool)? {
+        guard (640...8192).contains(size.width), (480...8192).contains(size.height) else { return nil }
+        let whole = CGSize(width: size.width.rounded(), height: size.height.rounded())
+        return (whole, isSharp && whole.width * whole.height * 4 <= 64_000_000)
+    }
+
     public static func isPossible(_ size: CGSize) -> Bool { (300...20_000).contains(size.width) && (300...20_000).contains(size.height) }
 }
 

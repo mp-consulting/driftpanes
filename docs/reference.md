@@ -50,6 +50,7 @@ Those marked * are also under **Options** below the window list while you're con
 | Menu bar * | Off | Its menu bar icons and Apple menu slide out at the top edge |
 | Dock * | Off | Its Dock slides out next to yours, without folders, minimized windows and the Trash |
 | Notifications * | Off | Its notifications show up here |
+| Screen as big as this Mac's | Off | While you're connected, the other Mac works with a display the size of your biggest screen, so its windows can get as big as here. Its own displays show the same picture meanwhile. It stays for half a minute after the connection ends, for when it only dropped. Apple doesn't document how this is done, so a macOS update there may end it |
 | Enlarge windows to fill their space | On | When a window manager gives a window more room than the other Mac's screen has, the picture is enlarged to fill it, and less sharp. Off: the window keeps its real size |
 
 To change them while connected, choose **Options** → **Settings…**. A new address, with its name, or pairing code is used from the next connection on, the rest at once.

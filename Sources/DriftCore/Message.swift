@@ -128,7 +128,7 @@ public struct AgentStatus: Codable, Sendable, Equatable {
     public var users: [MacUser]?
 
     /// Raise it whenever a message changes: client and agent only understand their own version.
-    public static let currentVersion = 21
+    public static let currentVersion = 22
 
     public init(name: String, canCapture: Bool, canControl: Bool, isLocked: Bool? = false, lockedSince: Date? = nil, user: String? = nil, version: Int? = currentVersion, appVersion: String? = nil) {
         self.name = name
@@ -287,6 +287,8 @@ public enum AgentMessage: Codable, Sendable, Equatable {
     case copiedPrivately
     /// Answers `fitScreen`. False if that display has no size like it.
     case screenFitted(windowID: UInt32, isFitted: Bool)
+    /// Answers `roomyScreen`. False if this Mac can't make such a display.
+    case roomyScreenMade(Bool)
     /// Answers `microphone(true)`, and says when it ends by itself.
     case microphoneState(MicrophoneState)
     /// Answers `dropFiles`, `dropDraggedFiles` and `copyFiles`.
@@ -322,6 +324,9 @@ public enum ClientMessage: Codable, Sendable, Equatable {
     case curtain(Bool)
     /// Gives the display of a floated whole screen about this size, until its stream stops. `nil` for its own.
     case fitScreen(windowID: UInt32, size: CGSize?)
+    /// Gives the login session a display of this size in points, so its windows can get as big as on the client's screen, until the
+    /// connection ends. `nil` for its own displays. `isSharp` for twice the pixels, which only a client with such a screen can show.
+    case roomyScreen(size: CGSize?, isSharp: Bool)
     case startStream(windowID: UInt32)
     case stopStream(windowID: UInt32)
     case requestKeyframe(windowID: UInt32)

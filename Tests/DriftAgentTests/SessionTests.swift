@@ -114,6 +114,11 @@ final class FakeMac {
     var audioDevices: [AudioDevice] = []
     let microphone = FakeMicrophonePlayer()
     var fits: [CGSize?] = []
+    /// The roomy screens asked for, `nil` for each one taken away.
+    var rooms: [CGSize?] = []
+    var canMakeRoom = true
+    /// How many of them were only left behind by a session that ended.
+    var leftRooms = 0
     var library = AppLibrary()
     /// By bundle identifier.
     var running: [String: pid_t] = [:]
@@ -158,6 +163,14 @@ final class FakeMac {
             fits.append(size)
             if canFit { screenSize = size ?? CGSize(width: 1000, height: 800) }
             return canFit
+        }
+        system.makeRoomyScreen = { [self] size, _, _ in
+            if canMakeRoom { rooms.append(size) }
+            return canMakeRoom
+        }
+        system.removeRoomyScreen = { [self] _, isLeaving in
+            rooms.append(nil)
+            leftRooms += isLeaving ? 1 : 0
         }
         system.wakeScreen = { [self] in isWaking = true }
         system.onScreen = { [self] in windows.filter { !unseen.contains($0.id) } }
@@ -712,6 +725,55 @@ struct SessionTests {
             try await eventually { mac.received.contains(.screenFitted(windowID: id, isFitted: true)) }
         }
         #expect(mac.fits == [size, size])
+    }
+
+    @Test func makesARoomyScreenUntilTheClientLeaves() async throws {
+        defer { mac.stop() }
+        try await mac.connect()
+        let size = CGSize(width: 5120, height: 1440)
+        mac.peer?.send(.roomyScreen(size: size, isSharp: false))
+        try await eventually { mac.received.contains(.roomyScreenMade(true)) }
+        #expect(mac.rooms == [size])
+        // Nobody would take it away after the client.
+        mac.peer?.close()
+        try await eventually { mac.rooms == [size, nil] }
+        // Left for a client that comes back, not taken away at once.
+        #expect(mac.leftRooms == 1)
+    }
+
+    @Test func aRoomyScreenTakesTheSizeGivenToTheRealOneAway() async throws {
+        defer { mac.stop() }
+        let id = RemoteWindow.screenID(0), size = CGSize(width: 1440, height: 900)
+        try await mac.connect()
+        try await mac.float(id)
+        mac.peer?.send(.fitScreen(windowID: id, size: size))
+        try await eventually { mac.fits == [size] }
+        mac.peer?.send(.roomyScreen(size: CGSize(width: 5120, height: 1440), isSharp: false))
+        try await eventually { mac.received.contains(.roomyScreenMade(true)) }
+        #expect(mac.fits == [size, nil])
+        // It has the client's size already: nothing to change, and no reason for the client to give up on fitting.
+        let count = mac.received.count
+        mac.peer?.send(.fitScreen(windowID: id, size: size))
+        try await eventually { mac.received.dropFirst(count).contains(.screenFitted(windowID: id, isFitted: true)) }
+        #expect(mac.fits == [size, nil])
+    }
+
+    @Test func takesTheRoomyScreenAwayWhenAskedAndSaysWhenThereIsNone() async throws {
+        defer { mac.stop() }
+        try await mac.connect()
+        mac.peer?.send(.roomyScreen(size: CGSize(width: 2560, height: 1440), isSharp: true))
+        try await eventually { mac.received.contains(.roomyScreenMade(true)) }
+        mac.peer?.send(.roomyScreen(size: nil, isSharp: false))
+        try await eventually { mac.rooms == [CGSize(width: 2560, height: 1440), nil] }
+        #expect(mac.leftRooms == 0)
+        // No size a display could have, and a Mac that can't make one.
+        mac.peer?.send(.roomyScreen(size: CGSize(width: 10, height: 10), isSharp: false))
+        try await eventually { mac.received.contains(.roomyScreenMade(false)) }
+        mac.canMakeRoom = false
+        let count = mac.received.count
+        mac.peer?.send(.roomyScreen(size: CGSize(width: 2560, height: 1440), isSharp: false))
+        try await eventually { mac.received.dropFirst(count).contains(.roomyScreenMade(false)) }
+        #expect(mac.rooms.count == 2)
     }
 
     @Test func saysWhenTheScreenCannotTakeThatSize() async throws {

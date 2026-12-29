@@ -106,6 +106,7 @@ struct ConnectionDraft: Identifiable {
     var showsDock = false
     var showsNotifications = false
     var fillsSpaces = true
+    var givesRoom = false
     /// What the editor doesn't show stays as it is.
     private var original: SavedConnection?
     var color = ConnectionColor.blue
@@ -132,6 +133,7 @@ struct ConnectionDraft: Identifiable {
         showsDock = connection.showsDock ?? false
         showsNotifications = connection.showsNotifications ?? false
         fillsSpaces = connection.fillsSpaces ?? true
+        givesRoom = connection.givesRoom ?? false
         original = connection
         color = connection.color ?? .blue
         haloSize = connection.haloSize ?? .medium
@@ -179,6 +181,7 @@ struct ConnectionDraft: Identifiable {
         connection.showsDock = showsDock
         connection.showsNotifications = showsNotifications
         connection.fillsSpaces = fillsSpaces
+        connection.givesRoom = givesRoom
         return connection
     }
 }
@@ -277,9 +280,14 @@ struct ConnectionEditor: View {
                 Text("Rest the pointer at the edge where your Dock is, and the other Mac's Dock slides out.").foregroundStyle(.secondary)
             }
             Section {
+                Toggle("Screen as big as this Mac's", isOn: $draft.givesRoom)
+            } footer: {
+                Text("While you're connected, the other Mac works with a display the size of your biggest screen, so its windows can get as big as here. Its own displays show the same picture meanwhile. Apple doesn't document how this is done, so a macOS update there may end it.").foregroundStyle(.secondary)
+            }
+            Section {
                 Toggle("Enlarge windows to fill their space", isOn: $draft.fillsSpaces)
             } footer: {
-                Text("A window manager may give a window more room than the other Mac's screen has. The picture is then enlarged to fill it, and less sharp. Turned off, the window keeps its real size.").foregroundStyle(.secondary)
+                Text("When a window manager gives a window more room than the other Mac's screen has, the picture is enlarged to fill it and gets less sharp. Turned off, the window keeps its real size.").foregroundStyle(.secondary)
             }
             Section {
                 Toggle("Notifications", isOn: Binding { draft.showsNotifications } set: { showNotifications($0) })

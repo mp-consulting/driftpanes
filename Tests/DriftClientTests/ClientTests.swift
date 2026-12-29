@@ -1271,6 +1271,34 @@ struct ClientTests {
         #expect(window.frame.size == CGSize(width: 500, height: 300))
     }
 
+    @Test func asksForAScreenAsBigAsThisOne() async throws {
+        defer { finish() }
+        _ = try await connectAndFloat()
+        func asked(_ wanted: Bool) -> Bool {
+            agent.received.contains { if case .roomyScreen(let size, _) = $0 { (size != nil) == wanted } else { false } }
+        }
+        #expect(!asked(true))
+        model.givesRoom = true
+        try await eventually { asked(true) }
+        if let screen = NSScreen.screens.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) {
+            #expect(agent.received.contains(.roomyScreen(size: screen.frame.size, isSharp: screen.backingScaleFactor >= 2)))
+        }
+        model.givesRoom = false
+        try await eventually { asked(false) }
+        // A Mac that can't make one says so, and the user hears of it. It isn't asked again until they turn it on anew.
+        func requests() -> Int { agent.received.count { if case .roomyScreen = $0 { true } else { false } } }
+        model.givesRoom = true
+        try await eventually { requests() == 3 }
+        agent.peer?.send(.roomyScreenMade(false))
+        try await eventually { model.errorMessage != nil }
+        model.updateRoom()
+        model.givesRoom = false
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(requests() == 3)
+        model.givesRoom = true
+        try await eventually { requests() == 4 }
+    }
+
     @Test func fillsASpaceTheOtherScreenHasNoRoomFor() async throws {
         defer { finish() }
         let controller = try await connectAndFloat(), window = controller.window

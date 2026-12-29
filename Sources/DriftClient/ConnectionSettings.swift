@@ -73,5 +73,7 @@ final class ConnectionSettings {
     var showsDock: Bool { (saved ?? current)?.showsDock == true }
     var showsNotifications: Bool { (saved ?? current)?.showsNotifications == true }
     var fitsScreen: Bool { (saved ?? current)?.fitsScreen == true }
+    /// Follows the editor, also while connected.
+    var fillsSpaces: Bool { (saved ?? current)?.fillsSpaces ?? true }
     var isExpanded: Bool { current?.isCollapsed != true }
 }

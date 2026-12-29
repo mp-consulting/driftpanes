@@ -996,6 +996,7 @@ final class ClientModel {
         controller.setHalo(settings.halo)
         controller.onFit = { [weak self] in self?.fitsScreen = $0 }
         (controller.isFitted, controller.macName) = (fitsScreen, name)
+        controller.enlarges = { [settings] in settings.fillsSpaces }
         guard let view = controller.view(for: controller.id) else { return }
         if let status { apply(status, to: view) }
         if let preview = thumbnails[controller.id] { view.showPreview(preview) }

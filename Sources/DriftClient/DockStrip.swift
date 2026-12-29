@@ -258,7 +258,7 @@ final class DockStrip: EdgeStrip {
 
     var frames: [CGRect] {
         guard isOut, let place else { return [] }
-        return [DockStripRules.reach(of: target, side: place.side, screen: place.screen.frame)]
+        return DockStripRules.reach(of: target, side: place.side, screen: place.screen.frame)
     }
     /// While its menu is open, a click is for that or closes it.
     func owns(_ window: NSWindow?) -> Bool { window === panel || isInUse }

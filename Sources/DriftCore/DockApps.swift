@@ -50,13 +50,13 @@ public enum DockStripRules {
     }
 
     /// The strip and the way to it over this Mac's own Dock, from wherever the pointer rested at the side of the screen.
-    public static func reach(of frame: CGRect, side: NSRectEdge, screen: CGRect) -> CGRect {
+    public static func reach(of frame: CGRect, side: NSRectEdge, screen: CGRect) -> [CGRect] {
         let way = switch side {
         case .minX: CGRect(x: screen.minX, y: screen.minY, width: frame.maxX - screen.minX, height: screen.height)
         case .maxX: CGRect(x: frame.minX, y: screen.minY, width: screen.maxX - frame.minX, height: screen.height)
         default: CGRect(x: screen.minX, y: screen.minY, width: screen.width, height: frame.maxY - screen.minY)
         }
-        return frame.insetBy(dx: -14, dy: -14).union(way)
+        return [frame.insetBy(dx: -14, dy: -14), way]
     }
 
     public static func touches(_ pointer: CGPoint, side: NSRectEdge, screen: CGRect) -> Bool {

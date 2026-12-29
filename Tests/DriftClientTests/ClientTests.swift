@@ -144,7 +144,7 @@ struct ClientTests {
                                 InstalledApp(id: "editor", name: "Editor", isRunning: true, isInDock: true, dockPosition: 0)]))
         try await eventually { strip.shownApps == ["editor", "chess"] && strip.shownMessage == nil }
         strip.slideOut(at: EdgePlace(screen: screen, side: .minY, pointer: CGPoint(x: screen.frame.minX, y: screen.frame.minY), depth: 120))
-        #expect(strip.frame.minX == screen.frame.minX + 8 && strip.frame.minY == screen.frame.minY + 120)
+        #expect(abs(strip.frame.midX - screen.frame.midX) <= 1 && strip.frame.minY == screen.frame.minY + 120)
         #expect(agent.received.filter { $0 == .requestApps }.count == 1)
         // Once it's out and laid out.
         try await eventually {
@@ -1269,6 +1269,32 @@ struct ClientTests {
         agent.peer?.send(.windows([editor]))
         try await eventually { model.windows == [editor] }
         #expect(window.frame.size == CGSize(width: 500, height: 300))
+    }
+
+    @Test func fillsASpaceTheOtherScreenHasNoRoomFor() async throws {
+        defer { finish() }
+        let controller = try await connectAndFloat(), window = controller.window
+        window.setContentSize(CGSize(width: 300, height: 200))
+        try await eventually { agent.received.contains(.resize(windowID: 1, size: CGSize(width: 300, height: 200), fills: true)) }
+        // The screen there is no higher than 100. In the shape of the space, the picture can fill it.
+        var editor = editor
+        editor.frame.size = CGSize(width: 300, height: 100)
+        agent.peer?.send(.windows([editor]))
+        try await eventually { agent.received.contains(.resize(windowID: 1, size: CGSize(width: 150, height: 100), fills: false)) }
+        #expect(window.frame.size == CGSize(width: 300, height: 200))
+        editor.frame.size = CGSize(width: 150, height: 100)
+        agent.peer?.send(.windows([editor]))
+        try await eventually { model.windows == [editor] }
+        #expect(window.frame.size == CGSize(width: 300, height: 200))
+        // Not for someone who would rather have it sharp.
+        controller.enlarges = { false }
+        window.setContentSize(CGSize(width: 400, height: 300))
+        try await eventually { agent.received.contains(.resize(windowID: 1, size: CGSize(width: 400, height: 300), fills: true)) }
+        editor.frame.size = CGSize(width: 400, height: 100)
+        agent.peer?.send(.windows([editor]))
+        try await eventually { model.windows == [editor] }
+        #expect(window.frame.size == CGSize(width: 400, height: 100))
+        #expect(agent.received.filter { if case .resize = $0 { true } else { false } }.count == 3)
     }
 
     @Test func overviewShowsTheAppsWindowsAndOpensOne() async throws {

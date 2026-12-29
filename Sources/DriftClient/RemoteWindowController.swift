@@ -80,7 +80,11 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
     var answerTime = Duration.seconds(15)
     /// The space a window manager gave this window. The remote one has time `until` then to take that size, and `remote` is
     /// what it took. Coming back from the Dock, an app may be a few points off, which is no reason for another scale.
-    private var space: (size: CGSize, scale: CGFloat, until: ContinuousClock.Instant, remote: CGSize?)?
+    /// `shaped` once the remote window was asked for the biggest size in the shape of the space, to be enlarged.
+    private var space: (size: CGSize, scale: CGFloat, until: ContinuousClock.Instant, remote: CGSize?, shaped: Bool)?
+    /// Whether a window that can't get as big as its space is enlarged to fill it. Asked each time: the user may change it.
+    var enlarges: () -> Bool = { true }
+    private var shaping: Task<Void, Never>?
     private var matchedSize: CGSize?
     /// The frame and scale to go back to, and the frame it was zoomed to.
     private var zoomed: (from: CGRect, scale: CGFloat, to: CGRect)?
@@ -420,7 +424,25 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         guard !window.inLiveResize, !view.isMouseDown, pendingSize == nil else { return }
         let isAnswering = space.map { ContinuousClock.now < $0.until } ?? false
         if let space, isAnswering || space.remote.map({ WindowRules.isAbout(remote.frame.size, $0) }) == true {
-            scale = WindowRules.scale(for: remote.frame.size, in: space.size, full: space.scale)
+            // Its screen has no room for that much. In the shape of the space, its picture can be enlarged to fill it.
+            if isAnswering, !space.shaped, enlarges(),
+               let shaped = WindowRules.size(shapedLike: space.size.scaled(by: 1 / space.scale), within: remote.frame.size) {
+                self.space?.shaped = true
+                self.space?.until = .now + answerTime
+                send(.resize(windowID: id, size: shaped, fills: false))
+                // Stays as it is until the answer, instead of getting smaller in between. An app may refuse that shape, without an answer.
+                shaping?.cancel()
+                shaping = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    guard !Task.isCancelled, let self else { return }
+                    shaping = nil
+                    matchRemoteSize()
+                }
+                return
+            }
+            shaping?.cancel()
+            shaping = nil
+            scale = WindowRules.scale(for: remote.frame.size, in: space.size, full: space.scale, enlarges: space.shaped && enlarges())
             if isAnswering { self.space?.remote = remote.frame.size }
         } else if remote.frame.size != matchedSize {
             // It may have outgrown this screen, on a bigger one of its own. Once it fits again it's as big as before.
@@ -492,7 +514,7 @@ final class RemoteWindowController: NSObject, NSWindowDelegate {
         scaleWhenItFits = nil
         fullScale = newScale
         scale = newScale
-        space = (size, newScale, .now + answerTime, nil)
+        space = (size, newScale, .now + answerTime, nil, false)
         send(.resize(windowID: id, size: size.scaled(by: 1 / newScale), fills: true))
     }
 

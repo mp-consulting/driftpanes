@@ -159,6 +159,10 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
   with `responsibility_get_pid_responsible_for_pid`.
 - `Driftpanes Agent.app --args -soundTest <file>` tries the ways of tapping sound in the session it runs in and writes how loud it was. With `-soundTestSeconds <n>`
   it only listens to the apps that play. If an app's peak stays 0 while it plays, the app itself is silent (seen with an app that had run for hours).
+- macOS has no public way to make a display. `CGVirtualDisplay` and its descriptor, settings and mode classes are there without headers (27.3), and `VirtualDisplay` finds them by name.
+  `Driftpanes Agent.app --args -displayTest <file>` makes one in the session it runs in and writes whether macOS lists it, whether it can be captured and whether windows get
+  that big on it; `-displayTestSize 5120x1440` for the size, `-displayTestWindow <title>` to move a scratch document there and back. On the physical screen of 27.3 it is listed to the
+  left of the main display, sharp, and captured. Not checked yet in a session off the physical screen, and nothing but the test uses it.
 - Apps can only record from an audio device, and a virtual one takes a HAL driver, an administrator and a restart of coreaudiod. So the user installs BlackHole.
   Zoom and Teams bring virtual devices with input and output too, hence the names in `AudioDevice`.
 - Under the hardened runtime the microphone also takes the entitlement `com.apple.security.device.audio-input` (`Resources/client.entitlements`). Without

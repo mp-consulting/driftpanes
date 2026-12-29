@@ -104,6 +104,21 @@ struct RulesTests {
         #expect(abs(WindowRules.scale(for: CGSize(width: 600, height: 1166), in: space, full: 1) * 1166 - space.height) < 1)
     }
 
+    @Test func whatWillNotGrowTakesTheShapeOfItsSpaceToo() {
+        // A cell of a grid here, taller than the other Mac's screen.
+        let space = CGSize(width: 1463, height: 1320), stopped = CGSize(width: 1463, height: 971)
+        let shaped = WindowRules.size(shapedLike: space, within: stopped)
+        #expect(shaped == CGSize(width: 1076, height: 971))
+        #expect(WindowRules.size(shapedLike: space, within: space) == nil && WindowRules.size(shapedLike: space, within: CGSize(width: 1450, height: 1500)) == nil)
+        #expect(WindowRules.size(shapedLike: space, within: .zero) == nil)
+        // Enlarged, it fills the space. Not before it has that shape, and never unasked.
+        let scale = WindowRules.scale(for: shaped!, in: space, full: 1, enlarges: true)
+        #expect(abs(scale * 1076 - 1463) < 2 && abs(scale * 971 - 1320) < 1)
+        #expect(WindowRules.scale(for: stopped, in: space, full: 1, enlarges: true) == 1)
+        #expect(WindowRules.scale(for: shaped!, in: space, full: 1) == 1)
+        #expect(WindowRules.scale(for: CGSize(width: 1434, height: 1400), in: space, full: 1, enlarges: true) == CGFloat(1320) / 1400)
+    }
+
     @Test func shrinksOnlyWhatDoesNotFit() {
         let space = CGSize(width: 1440, height: 806)
         #expect(WindowRules.scale(for: CGSize(width: 1440, height: 806), in: space, full: 1) == 1)

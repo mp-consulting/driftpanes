@@ -61,6 +61,8 @@ struct SavedConnection: Codable, Identifiable, Equatable {
     var showsNotifications: Bool?
     /// Its display gets the shape of this Mac's while its whole screen is open here. `nil` until the user chooses: then it doesn't.
     var fitsScreen: Bool?
+    /// A window that can't get as big there as the space a window manager gave it here is enlarged to fill it. `nil` until the user chooses: then it is.
+    var fillsSpaces: Bool?
     /// Its apps are folded away in the window list.
     var isCollapsed: Bool?
     /// `nil` only in lists saved before there were colors.

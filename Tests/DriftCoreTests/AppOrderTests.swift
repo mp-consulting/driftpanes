@@ -56,8 +56,9 @@ struct DockAppsTests {
         // On a second screen, and one that is too narrow for it.
         #expect(DockStripRules.frame(of: size, side: .minY, depth: 0, screen: CGRect(x: 1000, y: 0, width: 300, height: 800)).minX == 1000)
         let reach = DockStripRules.reach(of: frame(.minY), side: .minY, screen: screen)
-        #expect(reach.contains(CGPoint(x: 500, y: 1)) && reach.contains(CGPoint(x: 310, y: 90)) && reach.contains(CGPoint(x: 900, y: 1)))
-        #expect(reach.contains(CGPoint(x: 290, y: 170)) && !reach.contains(CGPoint(x: 900, y: 170)) && !reach.contains(CGPoint(x: 500, y: 180)))
+        func reaches(_ x: CGFloat, _ y: CGFloat) -> Bool { reach.contains { $0.contains(CGPoint(x: x, y: y)) } }
+        #expect(reaches(500, 1) && reaches(310, 90) && reaches(900, 1) && reaches(290, 170))
+        #expect(!reaches(900, 170) && !reaches(500, 180))
         #expect(DockStripRules.touches(CGPoint(x: 999, y: 9), side: .maxX, screen: screen) && !DockStripRules.touches(CGPoint(x: 9, y: 9), side: .minY, screen: screen))
         #expect(DockStripRules.tile(for: 10, in: 900) == 52 && DockStripRules.tile(for: 30, in: 900) == 30 && DockStripRules.tile(for: 0, in: 900) == 52)
     }

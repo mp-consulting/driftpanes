@@ -118,6 +118,15 @@ public enum WindowRules {
         return CGSize(width: (space.width * factor).rounded(), height: (space.height * factor).rounded())
     }
 
+    /// What to ask of a window that was to fill `space` but stopped at `size`, because its screen has no room for more: the
+    /// biggest size in the shape of the space, so its picture can be enlarged to fill it. `nil` when it isn't too small.
+    public static func size(shapedLike space: CGSize, within size: CGSize) -> CGSize? {
+        guard space.width >= 1, space.height >= 1, size.width >= 1, size.height >= 1 else { return nil }
+        let factor = min(size.width / space.width, size.height / space.height)
+        guard factor < 0.98 else { return nil }
+        return CGSize(width: (space.width * factor).rounded(), height: (space.height * factor).rounded())
+    }
+
     /// The drags that give a window a new size. Right and bottom edges first, then left and top for what doesn't fit the screen.
     /// Edges off the screen can't be grabbed, so the result may fall short.
     public static func edgeDrags(from frame: CGRect, to size: CGSize, screen: CGRect) -> [EdgeDrag] {
@@ -176,9 +185,12 @@ public enum WindowRules {
     }
 
     /// How big to show a remote window that was given `space` here but came out as `size`: smaller when it wouldn't shrink
-    /// that far, so it never covers more than that. Never bigger than `full`.
-    public static func scale(for size: CGSize, in space: CGSize, full: CGFloat) -> CGFloat {
+    /// that far, so it never covers more than that. Never bigger than `full`, unless it `enlarges`: then one that wouldn't grow
+    /// that far is as big as the space takes, and less sharp.
+    public static func scale(for size: CGSize, in space: CGSize, full: CGFloat, enlarges: Bool = false) -> CGFloat {
         guard size.width >= 1, size.height >= 1 else { return full }
+        let fitting = min(space.width / size.width, space.height / size.height)
+        if enlarges, fitting > full * 1.02 { return fitting }
         // Rounding on the way there and back isn't worth a blurry picture.
         return min(full, (space.width + 1) / size.width >= full ? full : space.width / size.width,
                    (space.height + 1) / size.height >= full ? full : space.height / size.height)

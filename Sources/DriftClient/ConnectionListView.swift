@@ -105,6 +105,7 @@ struct ConnectionDraft: Identifiable {
     var showsMenuBar = false
     var showsDock = false
     var showsNotifications = false
+    var fillsSpaces = true
     /// What the editor doesn't show stays as it is.
     private var original: SavedConnection?
     var color = ConnectionColor.blue
@@ -130,6 +131,7 @@ struct ConnectionDraft: Identifiable {
         showsMenuBar = connection.showsMenuBar ?? false
         showsDock = connection.showsDock ?? false
         showsNotifications = connection.showsNotifications ?? false
+        fillsSpaces = connection.fillsSpaces ?? true
         original = connection
         color = connection.color ?? .blue
         haloSize = connection.haloSize ?? .medium
@@ -176,6 +178,7 @@ struct ConnectionDraft: Identifiable {
         connection.showsMenuBar = showsMenuBar
         connection.showsDock = showsDock
         connection.showsNotifications = showsNotifications
+        connection.fillsSpaces = fillsSpaces
         return connection
     }
 }
@@ -272,6 +275,11 @@ struct ConnectionEditor: View {
                 Toggle("Dock next to this Mac's Dock", isOn: $draft.showsDock)
             } footer: {
                 Text("Rest the pointer at the edge where your Dock is, and the other Mac's Dock slides out.").foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Enlarge windows to fill their space", isOn: $draft.fillsSpaces)
+            } footer: {
+                Text("A window manager may give a window more room than the other Mac's screen has. The picture is then enlarged to fill it, and less sharp. Turned off, the window keeps its real size.").foregroundStyle(.secondary)
             }
             Section {
                 Toggle("Notifications", isOn: Binding { draft.showsNotifications } set: { showNotifications($0) })

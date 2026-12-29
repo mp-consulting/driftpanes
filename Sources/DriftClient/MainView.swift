@@ -24,7 +24,7 @@ struct MainView: View {
             } else if hasWindows {
                 WindowListView(macs: macs, updater: updater)
             } else if let model = macs.shown {
-                ConnectingView(name: model.name, isUpdating: model.isUpdatingAgent, isWaking: model.isWaking, isReconnecting: model.isReconnecting) { model.disconnect() }
+                ConnectingView(name: model.name, isUpdating: model.isUpdatingAgent, isWaking: model.isWaking, isReconnecting: model.isReconnecting, isKept: model.isKeptFromLocalNetwork) { model.disconnect() }
             }
         }
         .frame(minWidth: smallest.width, maxWidth: hasWindows ? .infinity : smallest.width, minHeight: smallest.height, maxHeight: hasWindows ? .infinity : smallest.height)
@@ -43,19 +43,27 @@ private struct ConnectingView: View {
     var isUpdating = false
     var isWaking = false
     var isReconnecting = false
+    /// macOS keeps this app from the local network.
+    var isKept = false
     let cancel: () -> Void
     @State private var isSlow = false
 
     var body: some View {
         VStack(spacing: 16) {
             ProgressView(isUpdating ? "Updating the agent on \(name)…" : isWaking ? "Waking \(name)…" : isReconnecting ? "Reconnecting to \(name)…" : "Connecting to \(name)…")
-            Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+            HStack {
+                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                if isKept { Button("Open Settings") { NSWorkspace.shared.open(LocalNetwork.settings) } }
+            }
             // Always takes its place, so nothing jumps.
-            Text(isReconnecting ? "Driftpanes keeps trying for ten minutes." : "On a slow network this can take up to a minute.")
+            Text(isKept ? LocalNetwork.explanation : isReconnecting ? "Driftpanes keeps trying for ten minutes." : "On a slow network this can take up to a minute.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
-                .opacity(isSlow ? 1 : 0)
-                .accessibilityHidden(!isSlow)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 24)
+                .opacity(isSlow || isKept ? 1 : 0)
+                .accessibilityHidden(!isSlow && !isKept)
         }
         .task {
             try? await Task.sleep(for: .seconds(8))
@@ -81,7 +89,7 @@ private struct WindowListView: View {
                     // Nothing of one Mac's list is left in the next one's.
                     WindowGridView(model: model, updater: updater, name: model.name, access: { macs.access(to: $0, on: model) }, openUser: { macs.open($0, on: model) }) { macs.editSettings(of: model) }.id(ObjectIdentifier(model))
                 } else {
-                    ConnectingView(name: model.name, isUpdating: model.isUpdatingAgent, isWaking: model.isWaking, isReconnecting: model.isReconnecting) { model.disconnect() }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ConnectingView(name: model.name, isUpdating: model.isUpdatingAgent, isWaking: model.isWaking, isReconnecting: model.isReconnecting, isKept: model.isKeptFromLocalNetwork) { model.disconnect() }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }

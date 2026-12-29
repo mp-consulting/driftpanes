@@ -137,6 +137,15 @@ If several people on that Mac open the agent from the same Applications folder, 
 
 In the agent's **Settings…**, remove the Mac under **Paired Macs**. If someone may have seen the pairing code, click **New** next to it.
 
+## How to connect again when macOS keeps Driftpanes from the local network
+
+Driftpanes says so when that is why it can't connect, mostly right after an update.
+
+1. Click **Open Settings**, or open System Settings → Privacy & Security → Local Network.
+2. Turn Driftpanes on. If it's on already, turn it off and on again.
+
+Driftpanes connects by itself while it's still trying. If it happens after every update, and someone else is logged in on your Mac too, turn Driftpanes on in their Local Network list as well.
+
 ## How to find out what happened
 
 Choose **Activity…** in the Driftpanes menu, or in the agent's. Search it, filter it by kind, time or Mac, or drag across the chart to pick a time.

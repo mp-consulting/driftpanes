@@ -68,6 +68,30 @@ struct ReconnectTests {
         #expect(requests() == 2)
     }
 
+    @Test func saysThatMacOSKeepsItFromTheLocalNetwork() async throws {
+        let model = ClientModel(store: store)
+        model.isKept = { _ in true }
+        model.connect(to: SavedConnection(name: "Nowhere", route: .address(host: "127.0.0.1", port: 1), code: PairingCode.random().value))
+        try await eventually { model.errorMessage != nil }
+        #expect(model.errorMessage?.contains("Privacy & Security → Local Network") == true)
+        #expect(model.phase == .disconnected)
+    }
+
+    /// The user may allow it at any time, so it keeps trying, and says what is in the way meanwhile.
+    @Test func keepsTryingWhileKeptFromTheLocalNetwork() async throws {
+        let macs = makeMacs()
+        defer { finish(macs) }
+        let model = try await connect(macs)
+        model.reconnectUnit = .milliseconds(300)
+        model.isKept = { _ in true }
+        agent.peer?.close()
+        try await eventually { model.isKeptFromLocalNetwork }
+        #expect(model.isReconnecting && model.errorMessage == nil)
+        model.isKept = { _ in false }
+        try await eventually { model.isConnected }
+        #expect(!model.isKeptFromLocalNetwork)
+    }
+
     @Test func comesBackWithItsWindowsInTheirPlaces() async throws {
         let macs = makeMacs()
         defer { finish(macs) }

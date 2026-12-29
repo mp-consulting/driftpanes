@@ -27,6 +27,9 @@ final class AgentLink {
     @ObservationIgnored private var isTunnelRefused = false
     /// The last attempt failed although the other Mac is awake: it didn't let this one in.
     var wasRefused: Bool { peer?.wasRefused ?? isTunnelRefused }
+    /// The last attempt failed because macOS keeps this app from the local network. Tests say so themselves.
+    var wasKeptFromLocalNetwork: Bool { peer.map(isKept) ?? false }
+    @ObservationIgnored var isKept: (PeerConnection) -> Bool = { $0.wasKeptFromLocalNetwork }
     @ObservationIgnored private var pulse: Task<Void, Never>?
     @ObservationIgnored private let sshExecutable: URL
     @ObservationIgnored private let log = Logger(subsystem: "com.mpconsulting.Driftpane", category: "connection")

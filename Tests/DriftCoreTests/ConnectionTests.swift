@@ -162,3 +162,14 @@ struct ConnectionTests {
         #expect(PairingCode("1234") == nil)
     }
 }
+
+struct LocalNetworkTests {
+    @Test func tellsARefusalByMacOSFromAMacThatIsNotThere() {
+        #expect(LocalNetwork.isDenied(.posix(.EHOSTUNREACH), reason: .localNetworkDenied))
+        // A name on the network isn't looked up at all, and the path may not say why yet.
+        #expect(LocalNetwork.isDenied(.dns(-65570), reason: nil))
+        #expect(!LocalNetwork.isDenied(.posix(.ECONNREFUSED), reason: nil))
+        #expect(!LocalNetwork.isDenied(.posix(.EHOSTUNREACH), reason: .notAvailable))
+        #expect(!LocalNetwork.isDenied(.dns(-65554), reason: nil))
+    }
+}

@@ -470,7 +470,7 @@ final class ClientModel {
     func disconnect() {
         if isConnected { note(.connection, "Disconnected") }
         (reconnect, lossMessage, requestedPlaces) = (nil, nil, nil)
-        (agentVersion, hasLostMicrophone) = (0, false)
+        (agentVersion, hasLostMicrophone, isKeptFromLocalNetwork) = (0, false, false)
         stopWaking()
         tearDown()
     }
@@ -478,6 +478,11 @@ final class ClientModel {
     // MARK: Waking it
 
     /// Tests never send anything on the real network.
+    /// Only macOS can keep the app from the local network, so tests say that it did.
+    @ObservationIgnored var isKept: (PeerConnection) -> Bool {
+        get { link.isKept }
+        set { link.isKept = newValue }
+    }
     @ObservationIgnored var sendWake: @Sendable ([Data]) -> Void = { WakeSender.send($0) }
     /// How long to go on trying, from the first attempt. Tests shorten it.
     @ObservationIgnored var wakeTime = Duration.seconds(45)
@@ -509,6 +514,8 @@ final class ClientModel {
     /// There while a lost connection is being brought back.
     private var reconnect: Reconnect?
     var isReconnecting: Bool { reconnect != nil && !isConnected }
+    /// The last attempt didn't get onto the local network, and the next one won't either until the user allows it: no reason to stop trying, but one to say so.
+    private(set) var isKeptFromLocalNetwork = false
     @ObservationIgnored private var retrying: Task<Void, Never>?
     /// What to say if that doesn't work.
     @ObservationIgnored private var lossMessage: String?
@@ -567,6 +574,7 @@ final class ClientModel {
 
     private func start(_ peer: PeerConnection) {
         phase = .connected(name)
+        isKeptFromLocalNetwork = false
         connectedAt = .now
         lossMessage = nil
         if case .ssh = settings.current?.route { note(.connection, "Connected through SSH") } else { note(.connection, "Connected") }
@@ -587,6 +595,10 @@ final class ClientModel {
 
     private func ended(_ reason: String?) {
         let wasConnecting = phase == .connecting(name), isPaired = settings.current?.key != nil, isTunnel = link.peer == nil
+        // Before the link closes and forgets it.
+        let isKept = link.wasKeptFromLocalNetwork
+        if isKept, !isKeptFromLocalNetwork { note(.problem, "macOS keeps Driftpanes from the local network") }
+        isKeptFromLocalNetwork = isKept
         let mayBeAsleep = wakeUntil.map { .now < $0 } == true && !link.wasRefused
         if wasConnecting, mayBeAsleep || retryUntil.map({ .now < $0 }) == true, let current = settings.current {
             tearDown()
@@ -625,7 +637,8 @@ final class ClientModel {
         stopWaking()
         note(.problem, "\(wasConnecting ? "Couldn't connect." : "Lost the connection.") \(reason ?? "")".trimmingCharacters(in: .whitespaces))
         tearDown()
-        errorMessage = if let loss { loss }
+        errorMessage = if isKept { "Couldn't connect to \(name). \(LocalNetwork.explanation)" }
+            else if let loss { loss }
             else if isTunnel { "Couldn't connect to \(name). \(reason ?? "")" }
             else if isPaired { "Couldn't connect to \(name). Check that the agent is running. If this Mac was removed there, edit the connection and enter the new pairing code. (\(reason ?? "connection refused"))" }
             else { "Couldn't connect to \(name). Check that the agent is running, and the pairing code: it changes each time a Mac has paired. (\(reason ?? "connection refused"))" }

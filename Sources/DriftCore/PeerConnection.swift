@@ -41,6 +41,9 @@ public final class PeerConnection: Sendable {
     private let refused = OSAllocatedUnfairLock(initialState: false)
     /// The other side is there, but didn't accept the key.
     public var wasRefused: Bool { refused.withLock { $0 } }
+    private let kept = OSAllocatedUnfairLock(initialState: false)
+    /// macOS didn't let this app onto the local network (`LocalNetwork.isDenied`).
+    public var wasKeptFromLocalNetwork: Bool { kept.withLock { $0 } }
 
     /// The direct way. Only touched on `queue`, except `link` itself.
     private struct Direct {
@@ -100,6 +103,7 @@ public final class PeerConnection: Sendable {
                 receiveHeader()
             // Waiting covers "refused" and "no route". Report it rather than retry silently.
             case .waiting(let error), .failed(let error):
+                if LocalNetwork.isDenied(error, reason: connection.currentPath?.unsatisfiedReason) { kept.withLock { $0 = true } }
                 switch error {
                 case .posix, .tls(errSSLClosedNoNotify), .tls(errSSLClosedAbort): hungUp.withLock { $0 = true }
                 case .tls: refused.withLock { $0 = true }

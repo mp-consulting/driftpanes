@@ -128,7 +128,7 @@ public struct AgentStatus: Codable, Sendable, Equatable {
     public var users: [MacUser]?
 
     /// Raise it whenever a message changes: client and agent only understand their own version.
-    public static let currentVersion = 22
+    public static let currentVersion = 23
 
     public init(name: String, canCapture: Bool, canControl: Bool, isLocked: Bool? = false, lockedSince: Date? = nil, user: String? = nil, version: Int? = currentVersion, appVersion: String? = nil) {
         self.name = name

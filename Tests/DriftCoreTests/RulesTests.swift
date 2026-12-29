@@ -119,6 +119,29 @@ struct RulesTests {
         #expect(WindowRules.scale(for: CGSize(width: 1434, height: 1400), in: space, full: 1, enlarges: true) == CGFloat(1320) / 1400)
     }
 
+    @Test func anOddSizeIsNeverStretchedIntoAnEvenPicture() {
+        let display = CGRect(x: 0, y: 0, width: 5120, height: 1440)
+        // A pixel more of the screen, and exactly as many points as pixels.
+        let odd = WindowRules.evenCapture(of: CGRect(x: 0, y: 30, width: 1463, height: 1319), scale: 1, on: display)
+        #expect(odd.width == 1464 && odd.height == 1320 && odd.area == CGRect(x: 0, y: 30, width: 1464, height: 1320))
+        // At the display's edge there is none, so one less.
+        let atEdge = WindowRules.evenCapture(of: CGRect(x: 3657, y: 121, width: 1463, height: 1319), scale: 1, on: display)
+        #expect(atEdge.width == 1462 && atEdge.height == 1318 && atEdge.area.maxX == 5119 && atEdge.area.maxY == 1439)
+        let even = CGRect(x: 10, y: 10, width: 800, height: 600)
+        #expect(WindowRules.evenCapture(of: even, scale: 1, on: display).area == even)
+        // Twice the pixels are always even.
+        let sharp = WindowRules.evenCapture(of: CGRect(x: 0, y: 0, width: 1463, height: 823), scale: 2, on: display)
+        #expect(sharp.width == 2926 && sharp.area.size == CGSize(width: 1463, height: 823))
+
+        // The client shows those as they are, and only those.
+        let view = CGSize(width: 1463, height: 1319)
+        #expect(WindowRules.keepsSize(CGSize(width: 1464, height: 1320), in: view, pixel: 1))
+        #expect(WindowRules.keepsSize(CGSize(width: 1462, height: 1318), in: view, pixel: 1))
+        #expect(!WindowRules.keepsSize(view, in: view, pixel: 1))
+        #expect(!WindowRules.keepsSize(CGSize(width: 1465, height: 1320), in: view, pixel: 1))
+        #expect(!WindowRules.keepsSize(CGSize(width: 1464, height: 1320), in: view, pixel: 0.5))
+    }
+
     @Test func aMadeUpDisplayStaysWithinWhatAMacCanHold() {
         let wide = ScreenMode.roomy(CGSize(width: 5120, height: 1440), isSharp: true)
         #expect(wide?.size == CGSize(width: 5120, height: 1440) && wide?.isSharp == true)

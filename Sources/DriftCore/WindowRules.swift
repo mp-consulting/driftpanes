@@ -179,6 +179,23 @@ public enum WindowRules {
         return CGRect(x: 0, y: 0, width: picture.width * view.width / content.width, height: picture.height * view.height / content.height)
     }
 
+    /// The pixels of a window's picture cut out of a display, and the area it shows. Video needs even numbers of pixels, and a picture stretched
+    /// by the one that is missing is blurred all over. So an odd size takes a pixel more of the screen, or one less at the display's edge.
+    public static func evenCapture(of area: CGRect, scale: CGFloat, on display: CGRect) -> (width: Int, height: Int, area: CGRect) {
+        func side(_ length: CGFloat, from start: CGFloat, to end: CGFloat) -> Int {
+            let pixels = max(2, Int((length * scale / 2).rounded()) * 2)
+            return pixels > 2 && start + CGFloat(pixels) / scale > end + 0.01 ? pixels - 2 : pixels
+        }
+        let width = side(area.width, from: area.minX, to: display.maxX), height = side(area.height, from: area.minY, to: display.maxY)
+        return (width, height, CGRect(origin: area.origin, size: CGSize(width: CGFloat(width) / scale, height: CGFloat(height) / scale)))
+    }
+
+    /// Whether a picture keeps its own size in a view that is up to a `pixel` bigger or smaller, which is what `evenCapture` makes of an odd size.
+    /// It loses that pixel at the edge, or leaves it empty: fitted to the view, all of it would be blurred.
+    public static func keepsSize(_ picture: CGSize, in view: CGSize, pixel: CGFloat) -> Bool {
+        picture != view && abs(picture.width - view.width) <= pixel + 0.01 && abs(picture.height - view.height) <= pixel + 0.01
+    }
+
     /// Whether a window kept its size, give or take what an app or a changed Dock makes of it.
     public static func isAbout(_ size: CGSize, _ other: CGSize) -> Bool {
         abs(size.width - other.width) <= other.width * 0.05 && abs(size.height - other.height) <= other.height * 0.05

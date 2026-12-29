@@ -899,6 +899,7 @@ final class ClientModel {
 
     private func apply(_ status: AgentStatus, to view: RemoteView) {
         view.expectsClickAnswers = (status.version ?? 0) >= 9
+        view.hasExactPictures = (status.version ?? 0) >= 23
         // A whole screen shows the lock screen itself.
         view.lock = RemoteWindow.isScreen(view.windowID) ? nil : lock
         view.onUnlock = { [weak self, id = view.windowID] in self?.unlock(from: id) }

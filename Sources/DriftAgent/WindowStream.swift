@@ -156,7 +156,10 @@ nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput,
         configuration.width = pixels(aim.area.width)
         configuration.height = pixels(aim.area.height)
         if let display = aim.display {
-            configuration.sourceRect = aim.area.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+            var area = aim.area
+            // As many points as pixels, which the client knows of (`WindowRules.keepsSize`). A whole screen is made smaller anyway.
+            if window != nil { (configuration.width, configuration.height, area) = WindowRules.evenCapture(of: aim.area, scale: scale, on: display.frame) }
+            configuration.sourceRect = area.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
         }
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(queue.sync { quality.framesPerSecond }))
         configuration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange

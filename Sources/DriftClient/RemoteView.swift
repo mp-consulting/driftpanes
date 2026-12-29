@@ -53,6 +53,8 @@ final class RemoteView: NSView {
     private var pixelsPerPoint = 1.0
     /// The part of the picture the remote window fills, while it is being resized.
     private var contentSize: CGSize?
+    /// The agent sends windows of an odd size a pixel bigger or smaller, not stretched (from version 23).
+    var hasExactPictures = false { didSet { if hasExactPictures != oldValue { placeVideo() } } }
     var isResizing = false { didSet { if isResizing != oldValue { placeVideo() } } }
     private let decoder = HEVCDecoder()
     /// Kept, or the decoder would draw the next picture into it.
@@ -257,7 +259,8 @@ final class RemoteView: NSView {
         guard let pictureSize else { return videoLayer.frame = bounds }
         let isFollowing = contentSize != nil || isResizing
         let picture = CGRect(origin: .zero, size: CGSize(width: pictureSize.width * scale, height: pictureSize.height * scale))
-        videoLayer.frame = isFollowing || picture.isClose(to: bounds)
+        let keepsSize = hasExactPictures && !isPopup && !isFollowing && WindowRules.keepsSize(picture.size, in: bounds.size, pixel: scale / pixelsPerPoint)
+        videoLayer.frame = !keepsSize && (isFollowing || picture.isClose(to: bounds))
             ? WindowRules.placement(of: pictureSize, showing: contentSize ?? pictureSize, in: bounds.size) : picture
     }
 

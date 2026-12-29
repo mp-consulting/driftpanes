@@ -49,6 +49,25 @@ struct ReconnectTests {
 
     private func resizes() -> Int { agent.received.count { if case .resize = $0 { true } else { false } } }
 
+    @Test func asksAgainForABigScreenWhenItComesBack() async throws {
+        let macs = makeMacs()
+        defer { finish(macs) }
+        let model = try await connect(macs)
+        func requests() -> Int { agent.received.count { if case .roomyScreen(let size, _) = $0 { size != nil } else { false } } }
+        model.givesRoom = true
+        try await eventually { requests() == 1 }
+        agent.peer?.send(.roomyScreenMade(false))
+        try await eventually { model.errorMessage != nil }
+        // What was in the way may be gone by then. The user hears of a refusal only once.
+        model.errorMessage = nil
+        try await breakConnection(model)
+        try await eventually { requests() == 2 }
+        agent.peer?.send(.roomyScreenMade(false))
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(model.errorMessage == nil)
+        #expect(requests() == 2)
+    }
+
     @Test func comesBackWithItsWindowsInTheirPlaces() async throws {
         let macs = makeMacs()
         defer { finish(macs) }

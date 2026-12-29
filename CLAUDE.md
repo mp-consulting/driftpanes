@@ -162,6 +162,8 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
 - macOS has no public way to make a display. `CGVirtualDisplay` and its descriptor, settings and mode classes are there without headers (27.3), and `VirtualDisplay` finds them by name.
   `RoomyScreen` makes one as big as the client's screen while a client asks for it (`roomyScreen`), so windows aren't held to the size of the real screen. Next to a real display it is
   only one more, so the real ones are set to show the same, `.forAppOnly`, once the black screen covers it. It belongs to the session that asked last and stays 30 s after that ends: without it macOS makes the windows small again, and they don't grow back. `ScreenMode.roomy` says which sizes a client may ask for. A Mac without a display loses the 1920 × 1080 one it has instead while the new one is there, and gets it back about 1.5 s after.
+  After one went away with its agent, as in an update, the window server had none to give for almost three minutes (27.3, lid closed: "no displayID available"). So `Session` asks again for five
+  before it says no, beside the lane, and the client asks anew on every connection.
   `Driftpanes Agent.app --args -displayTest <file>` does all of that in the session it runs in and writes what worked; `-displayTestSize 5120x1440` for the size, `-displayTestSharp NO` for one without
   twice the pixels, `-displayTestWindow <title>` to move a scratch document there and back. Checked on the physical screen of 27.3 with and without a real display. Not checked in a session off
   the physical screen, nor with a client connected: capture, the black screen and input on it.

@@ -18,6 +18,8 @@ final class Session {
     /// The displays with another size than their own, by the whole screen they were changed for.
     private var fitted: [CGWindowID: CGDirectDisplayID] = [:]
     private var hasRoomyScreen = false
+    /// Asks again for a roomy screen that was refused.
+    private var roomTries: Task<Void, Never>?
     /// Displays may be gone for a moment while one changes.
     private var screensSettle: ContinuousClock.Instant?
     private let resizer: WindowResizer
@@ -88,6 +90,7 @@ final class Session {
 
     func end() {
         loop?.cancel()
+        roomTries?.cancel()
         fitted.keys.forEach(unfitScreen)
         removeRoomyScreen(isLeaving: true)
         menuBar.close()
@@ -309,22 +312,53 @@ final class Session {
 
     /// A display as big as the client's screen, for all of this login session.
     private func roomyScreen(_ wanted: CGSize?, isSharp: Bool) async {
+        // One at a time: a try that is under way ends first, and the others never start.
+        roomTries?.cancel()
+        await roomTries?.value
+        roomTries = nil
         guard let wanted else {
             removeRoomyScreen(isLeaving: false)
             return await refresh()
         }
         guard let (size, isSharp) = ScreenMode.roomy(wanted, isSharp: isSharp) else { return peer.send(.roomyScreenMade(false)) }
+        if await makeRoomyScreen(size, isSharp: isSharp) { return }
+        // For minutes after a display like it went away, the window server has none to give (seen on 27.3, for almost three: "no displayID
+        // available"). That is so after an update, when the agent before this one had one. Beside the lane, which input waits in.
+        roomTries = Task { [weak self, system] in
+            for _ in 0..<system.roomyScreenTries.count {
+                try? await Task.sleep(for: system.roomyScreenTries.wait)
+                guard let self, !Task.isCancelled, !self.isEnded else { return }
+                if await self.makeRoomyScreen(size, isSharp: isSharp) { return }
+            }
+            guard let self, !Task.isCancelled, !self.isEnded else { return }
+            self.note(.screen, "No screen as big as the other Mac's could be made")
+            self.peer.send(.roomyScreenMade(false))
+        }
+    }
+
+    /// Says so only when there is one. Whoever asked for something else meanwhile hears nothing, but finds what was made.
+    private func makeRoomyScreen(_ size: CGSize, isSharp: Bool) async -> Bool {
         // A display that shows the same as the new one keeps no size of its own.
         fitted.keys.forEach(unfitScreen)
         // The displays this Mac has may be gone from the list for a moment.
+        let settle = screensSettle
         screensSettle = .now + .seconds(8)
         let isMade = await system.makeRoomyScreen(size, isSharp, self)
         // The client may have left meanwhile, and nobody would take it away again.
-        guard !isEnded else { return system.removeRoomyScreen(self, true) }
-        if isMade, !hasRoomyScreen { note(.screen, "Made a screen as big as the other Mac's") }
-        hasRoomyScreen = isMade
-        peer.send(.roomyScreenMade(isMade))
+        guard !isEnded else {
+            system.removeRoomyScreen(self, true)
+            return true
+        }
+        guard isMade else {
+            screensSettle = settle
+            return false
+        }
+        if !hasRoomyScreen { note(.screen, "Made a screen as big as the other Mac's") }
+        hasRoomyScreen = true
+        guard !Task.isCancelled else { return true }
+        peer.send(.roomyScreenMade(true))
         await refresh()
+        return true
     }
 
     private func removeRoomyScreen(isLeaving: Bool) {

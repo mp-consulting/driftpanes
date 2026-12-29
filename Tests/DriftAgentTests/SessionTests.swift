@@ -117,6 +117,8 @@ final class FakeMac {
     /// The roomy screens asked for, `nil` for each one taken away.
     var rooms: [CGSize?] = []
     var canMakeRoom = true
+    /// How often a roomy screen was refused.
+    var refusedRooms = 0
     /// How many of them were only left behind by a session that ended.
     var leftRooms = 0
     var library = AppLibrary()
@@ -140,7 +142,7 @@ final class FakeMac {
     private(set) var received: [AgentMessage] = []
     private(set) var isClosed = false
 
-    init(port: UInt16 = 0, registry: AgentRegistry? = nil, capturePause: Duration = .milliseconds(20)) {
+    init(port: UInt16 = 0, registry: AgentRegistry? = nil, capturePause: Duration = .milliseconds(20), roomTries: Int = 3) {
         var system = AgentSystem(registry: registry)
         system.state = { [self] in state }
         system.logins = { [self] in logins }
@@ -165,9 +167,10 @@ final class FakeMac {
             return canFit
         }
         system.makeRoomyScreen = { [self] size, _, _ in
-            if canMakeRoom { rooms.append(size) }
+            if canMakeRoom { rooms.append(size) } else { refusedRooms += 1 }
             return canMakeRoom
         }
+        system.roomyScreenTries = (roomTries, .milliseconds(20))
         system.removeRoomyScreen = { [self] _, isLeaving in
             rooms.append(nil)
             leftRooms += isLeaving ? 1 : 0
@@ -774,6 +777,45 @@ struct SessionTests {
         mac.peer?.send(.roomyScreen(size: CGSize(width: 2560, height: 1440), isSharp: false))
         try await eventually { mac.received.dropFirst(count).contains(.roomyScreenMade(false)) }
         #expect(mac.rooms.count == 2)
+        // Only after it was asked a few times more.
+        #expect(mac.refusedRooms == 4)
+    }
+
+    @Test func asksAgainForARoomyScreenTheWindowServerHasNoneOfYet() async throws {
+        let mac = FakeMac(roomTries: 100)
+        defer { mac.stop() }
+        mac.canMakeRoom = false
+        try await mac.connect()
+        let size = CGSize(width: 5120, height: 1440)
+        mac.peer?.send(.roomyScreen(size: size, isSharp: false))
+        try await eventually { mac.refusedRooms >= 2 }
+        // Nothing is said meanwhile, and input isn't held up.
+        #expect(!mac.received.contains { if case .roomyScreenMade = $0 { true } else { false } })
+        let released = mac.control.log.count { $0 == "release" }
+        mac.peer?.send(.releaseAllInput)
+        try await eventually { mac.control.log.count { $0 == "release" } > released }
+        mac.canMakeRoom = true
+        try await eventually { mac.received.contains(.roomyScreenMade(true)) }
+        #expect(mac.rooms == [size])
+        #expect(!mac.received.contains(.roomyScreenMade(false)))
+    }
+
+    @Test func stopsAskingForARoomyScreenThatIsNoLongerWanted() async throws {
+        let mac = FakeMac(roomTries: 100)
+        defer { mac.stop() }
+        mac.canMakeRoom = false
+        try await mac.connect()
+        mac.peer?.send(.roomyScreen(size: CGSize(width: 5120, height: 1440), isSharp: false))
+        try await eventually { mac.refusedRooms >= 1 }
+        mac.peer?.send(.roomyScreen(size: nil, isSharp: false))
+        try await eventually { mac.received.contains { if case .windows = $0 { true } else { false } } }
+        try await Task.sleep(for: .milliseconds(60))
+        let refused = mac.refusedRooms
+        mac.canMakeRoom = true
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(mac.refusedRooms == refused)
+        #expect(mac.rooms.isEmpty)
+        #expect(!mac.received.contains { if case .roomyScreenMade = $0 { true } else { false } })
     }
 
     @Test func saysWhenTheScreenCannotTakeThatSize() async throws {

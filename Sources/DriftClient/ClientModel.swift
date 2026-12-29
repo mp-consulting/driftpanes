@@ -209,13 +209,15 @@ final class ClientModel {
     }
     /// What it was asked for last on this connection, `nil` for its own displays.
     private var askedRoom: ClientMessage?
-    /// It said that it can't make one. Not asked again until the user turns it on anew.
+    /// It said that it can't make one, after trying for some minutes. Not asked again on this connection, until the user turns it on anew.
     private var isRoomRefused = false
+    /// The user has heard so. Once is enough, also when it's refused again the next time.
+    private var saidRoomRefused = false
 
     /// Asks for a display like the biggest screen here, or for its own again, when that isn't what it has. Only a screen with twice the pixels
     /// can show a sharp display's.
     func updateRoom() {
-        if !givesRoom { isRoomRefused = false }
+        if !givesRoom { (isRoomRefused, saidRoomRefused) = (false, false) }
         var wanted: ClientMessage?
         if isConnected, givesRoom, !isRoomRefused, let screen = NSScreen.screens.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) {
             wanted = .roomyScreen(size: screen.frame.size, isSharp: screen.backingScaleFactor >= 2)
@@ -522,7 +524,8 @@ final class ClientModel {
         // Before the windows close. An attempt that failed has none to remember.
         if hasPlacedWindows { settings.keep(floats.places) }
         hasPlacedWindows = false
-        askedRoom = nil
+        // What was in the way may be gone the next time: the window server has no display to give for minutes after one went away.
+        (askedRoom, isRoomRefused) = (nil, false)
         awaited = nil
         retrying?.cancel()
         retrying = nil
@@ -833,10 +836,12 @@ final class ClientModel {
             microphone.answered(state)
         case .roomyScreenMade(let isMade):
             guard !isMade, givesRoom, !isRoomRefused else { return }
-            // Once, not after every time the connection comes back.
             (isRoomRefused, askedRoom) = (true, nil)
             note(.problem, "No screen as big as this Mac's could be made there")
-            errorMessage = "\(name) couldn't make a screen as big as this Mac's, so its windows stay within its own screen. Its version of macOS may not allow it."
+            // Once, not after every time the connection comes back.
+            guard !saidRoomRefused else { return }
+            saidRoomRefused = true
+            errorMessage = "\(name) couldn't make a screen as big as this Mac's, so its windows stay within its own screen. It's asked again the next time it connects."
         case .screenFitted(_, let isFitted):
             guard !isFitted, fitsScreen else { return }
             fitsScreen = false

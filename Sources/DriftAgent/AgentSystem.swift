@@ -34,6 +34,8 @@ struct AgentSystem {
     /// A display of that size in points for the whole login session, sharp if asked and possible. False if it can't.
     /// It belongs to the session that asked last.
     var makeRoomyScreen: (CGSize, Bool, AnyObject) async -> Bool = { await RoomyScreen.shared.make($0, isSharp: $1, for: $2) }
+    /// How often a refused one is asked for again, and how long after the last time: the window server may have none to give for some minutes.
+    var roomyScreenTries: (count: Int, wait: Duration) = (30, .seconds(10))
     /// Only for the session it belongs to. `isLeaving` for one that ended: then it stays a while, for a client that comes back.
     var removeRoomyScreen: (AnyObject, _ isLeaving: Bool) -> Void = { RoomyScreen.shared.remove(for: $0, isLeaving: $1) }
     var loadCatalog: (_ floating: Set<CGWindowID>, _ attached: Set<CGWindowID>) async throws -> WindowCatalog = {

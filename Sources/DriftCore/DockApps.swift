@@ -38,27 +38,25 @@ public enum DockStripRules {
     /// As big as they fit, and no bigger than is usual.
     public static func tile(for count: Int, in length: CGFloat) -> CGFloat { min(52, max(20, (length / CGFloat(max(count, 1))).rounded(.down))) }
 
-    /// `depth` away from the side, and as close to the pointer as the screen allows.
-    public static func frame(of size: CGSize, side: NSRectEdge, depth: CGFloat, pointer: CGPoint, screen: CGRect) -> CGRect {
-        func along(_ middle: CGFloat, _ length: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat {
-            max(min(middle - length / 2, high - length - 8), low + 8).rounded()
-        }
+    /// `depth` away from the side, in the middle of it like the Dock itself.
+    public static func frame(of size: CGSize, side: NSRectEdge, depth: CGFloat, screen: CGRect) -> CGRect {
+        func along(_ length: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat { max(((low + high - length) / 2).rounded(), low) }
         let origin = switch side {
-        case .minX: CGPoint(x: screen.minX + depth, y: along(pointer.y, size.height, screen.minY, screen.maxY))
-        case .maxX: CGPoint(x: screen.maxX - depth - size.width, y: along(pointer.y, size.height, screen.minY, screen.maxY))
-        default: CGPoint(x: along(pointer.x, size.width, screen.minX, screen.maxX), y: screen.minY + depth)
+        case .minX: CGPoint(x: screen.minX + depth, y: along(size.height, screen.minY, screen.maxY))
+        case .maxX: CGPoint(x: screen.maxX - depth - size.width, y: along(size.height, screen.minY, screen.maxY))
+        default: CGPoint(x: along(size.width, screen.minX, screen.maxX), y: screen.minY + depth)
         }
         return CGRect(origin: origin, size: size)
     }
 
-    /// The strip and the way to it from the side of the screen, over this Mac's own Dock.
+    /// The strip and the way to it over this Mac's own Dock, from wherever the pointer rested at the side of the screen.
     public static func reach(of frame: CGRect, side: NSRectEdge, screen: CGRect) -> CGRect {
-        let edge = switch side {
-        case .minX: CGRect(x: screen.minX, y: frame.minY, width: 1, height: frame.height)
-        case .maxX: CGRect(x: screen.maxX - 1, y: frame.minY, width: 1, height: frame.height)
-        default: CGRect(x: frame.minX, y: screen.minY, width: frame.width, height: 1)
+        let way = switch side {
+        case .minX: CGRect(x: screen.minX, y: screen.minY, width: frame.maxX - screen.minX, height: screen.height)
+        case .maxX: CGRect(x: frame.minX, y: screen.minY, width: screen.maxX - frame.minX, height: screen.height)
+        default: CGRect(x: screen.minX, y: screen.minY, width: screen.width, height: frame.maxY - screen.minY)
         }
-        return frame.union(edge).insetBy(dx: -14, dy: -14)
+        return frame.insetBy(dx: -14, dy: -14).union(way)
     }
 
     public static func touches(_ pointer: CGPoint, side: NSRectEdge, screen: CGRect) -> Bool {

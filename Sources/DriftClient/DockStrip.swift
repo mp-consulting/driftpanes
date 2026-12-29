@@ -364,7 +364,7 @@ final class DockStrip: EdgeStrip {
             target = CGRect(origin: .zero, size: size)
             return panel.setContentSize(size)
         }
-        target = DockStripRules.frame(of: size, side: side, depth: place.depth, pointer: place.pointer, screen: screen)
+        target = DockStripRules.frame(of: size, side: side, depth: place.depth, screen: screen)
         if isOut { panel.setFrame(target, display: true) }
     }
 

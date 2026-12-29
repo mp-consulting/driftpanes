@@ -43,7 +43,15 @@ final class FloatedSound {
         }
         guard !processes.isEmpty, processes != sound?.processes else { return }
         do {
-            if let sound { try sound.update(processes) } else { self.sound = try AppSound(processes, peer: peer) }
+            // The audio service refuses to change a tap it no longer knows, as after its restart (seen on 27.3: '!hog'). A new one works.
+            if let sound, (try? sound.update(processes)) == nil {
+                log.notice("The sound's tap couldn't be changed, so a new one is made")
+                sound.stop()
+                self.sound = nil
+                self.sound = try AppSound(processes, peer: peer)
+            } else if sound == nil {
+                self.sound = try AppSound(processes, peer: peer)
+            }
         } catch {
             // The windows work without it, so try again later rather than bother anyone.
             log.error("Capturing sound failed: \(String(describing: error), privacy: .public)")

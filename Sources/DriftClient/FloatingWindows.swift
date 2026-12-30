@@ -25,6 +25,9 @@ final class FloatingWindows {
 
     init(files: FileTransfers) { self.files = files }
 
+    /// Someone at the other Mac ended the black screen. Windows that open from then on say so.
+    var isUncovered = false
+
     @discardableResult
     func open(_ window: RemoteWindow, at place: WindowPlace? = nil) -> RemoteWindowController {
         let id = window.id
@@ -38,6 +41,7 @@ final class FloatingWindows {
             },
             onClose: { [weak self] in self?.closed(id) })
         controllers[id] = controller
+        controller.view(for: id)?.tellsUncovered = isUncovered
         prepare(controller)
         ids.insert(id)
         onChange()

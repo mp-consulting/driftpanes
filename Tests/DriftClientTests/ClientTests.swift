@@ -869,6 +869,15 @@ struct ClientTests {
         agent.peer?.send(.curtainEnded(.escape))
         try await eventually { view.waitingReason == .uncovered }
         #expect(!model.hidesScreen)
+        // A window that opens now says so too, once it has a picture.
+        model.toggle(editor)
+        #expect(model.controllers[1] == nil)
+        model.toggle(editor)
+        let late = try #require(model.controllers[1]?.view(for: 1))
+        #expect(late !== view)
+        #expect(late.waitingReason == .loading)
+        try await sendPicture(to: late)
+        #expect(late.waitingReason == .uncovered)
         model.hidesScreen = true
         try await eventually { asked(true) == 2 && model.curtainEnd == nil }
         model.hidesScreen = false

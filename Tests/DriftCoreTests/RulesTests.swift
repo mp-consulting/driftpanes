@@ -272,6 +272,12 @@ struct CurtainTests {
         #expect(!CurtainRules.isWayOut(keyCode: 53, tag: CurtainRules.replayedTag))
         #expect(!CurtainRules.isWayOut(keyCode: 0, tag: 0))
     }
+
+    @Test func anEscHoldsForSomeHours() {
+        #expect(CurtainRules.holds(escapeFor: .seconds(3600)))
+        #expect(!CurtainRules.holds(escapeFor: .seconds(4 * 3600)))
+        #expect(!CurtainRules.holds(escapeFor: .zero, lasts: .zero))
+    }
 }
 
 /// The same every time.

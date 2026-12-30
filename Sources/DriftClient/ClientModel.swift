@@ -227,7 +227,12 @@ final class ClientModel {
         link.send(wanted ?? .roomyScreen(size: nil, isSharp: false))
     }
     /// Why it isn't black although it should be.
-    private(set) var curtainEnd: CurtainEnd?
+    private(set) var curtainEnd: CurtainEnd? {
+        didSet { floats.isUncovered = curtainEnd == .escape }
+    }
+    /// Whoever pressed Esc there may have left since: it holds only this long for a connection that comes back by itself.
+    @ObservationIgnored var escapeLasts = CurtainRules.escapeLasts
+    @ObservationIgnored private var escapedAt = ContinuousClock.now
 
     /// The editor is about to save this. What isn't here follows the saved connection by itself, or waits for the next time, like the address.
     func apply(_ edited: SavedConnection) {
@@ -443,6 +448,8 @@ final class ClientModel {
 
     private func attempt(_ connection: SavedConnection) {
         tearDown()
+        // Another address may be another Mac, where nobody pressed Esc.
+        if connection.route != settings.current?.route { curtainEnd = nil }
         settings.use(connection)
         errorMessage = nil
         guard let key = connection.peerKey else {
@@ -473,6 +480,7 @@ final class ClientModel {
         (agentVersion, hasLostMicrophone, isKeptFromLocalNetwork) = (0, false, false)
         stopWaking()
         tearDown()
+        curtainEnd = nil
     }
 
     // MARK: Waking it
@@ -562,7 +570,8 @@ final class ClientModel {
         opening = OpeningApps()
         show(nil as SystemPrompt?)
         (unlockedFrom, lockScreenID) = (nil, nil)
-        curtainEnd = nil
+        // Whoever pressed Esc there is likely still at that Mac when this one comes back by itself.
+        if curtainEnd != .escape || !CurtainRules.holds(escapeFor: escapedAt.duration(to: .now), lasts: escapeLasts) { curtainEnd = nil }
         onDockChange?()
         icons = [:]
         thumbnails = [:]
@@ -585,7 +594,7 @@ final class ClientModel {
         if let key = settings.current?.key { peer.send(.usesKey(id: key.id, isReturning: reconnect == nil ? nil : true)) }
         peer.send(.quality(quality))
         peer.send(.streamSound(hearsApps))
-        if hidesScreen { peer.send(.curtain(true)) }
+        if hidesScreen { peer.send(.curtain(true)) } else if settings.hidesScreen, curtainEnd == .escape { note(.screen, "Left the screen there visible after someone's Esc") }
         updateRoom()
         updateNotifications()
         if isListVisible { watchThumbnails() }
@@ -842,7 +851,7 @@ final class ClientModel {
         case .systemPrompt(let prompt):
             show(prompt)
         case .curtainEnded(let reason):
-            curtainEnd = reason
+            (curtainEnd, escapedAt) = (reason, .now)
             note(.screen, reason == .escape ? "Someone there ended the black screen with Esc" : "The screen there couldn't be made black")
             if reason == .escape { floats.forEachView { $0.tellUncovered() } }
         case .microphoneState(let state):

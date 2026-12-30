@@ -68,6 +68,41 @@ struct ReconnectTests {
         #expect(requests() == 2)
     }
 
+    @Test func leavesTheScreenVisibleAfterEscWhenItComesBackByItself() async throws {
+        let macs = makeMacs()
+        defer { finish(macs) }
+        let model = try await connect(macs)
+        func asked() -> Int { agent.received.count { $0 == .curtain(true) } }
+        try await eventually { asked() == 1 }
+        try await breakConnection(model)
+        // Nobody there minded so far.
+        try await eventually { asked() == 2 }
+        agent.peer?.send(.curtainEnded(.escape))
+        try await eventually { model.curtainEnd == .escape }
+        try await breakConnection(model)
+        try await greet(model, [editor, notes])
+        #expect(asked() == 2 && model.curtainEnd == .escape && !model.hidesScreen)
+        // Whoever pressed it may have left by now.
+        model.escapeLasts = .zero
+        try await breakConnection(model)
+        try await eventually { asked() == 3 && model.curtainEnd == nil }
+        model.escapeLasts = CurtainRules.escapeLasts
+        // Another address may be another Mac.
+        agent.peer?.send(.curtainEnded(.escape))
+        try await eventually { model.curtainEnd == .escape }
+        var moved = try #require(store.connections.first)
+        guard case .address(_, let port) = moved.route else { return }
+        moved.route = .address(host: "localhost", port: port)
+        store.save(moved)
+        try await breakConnection(model)
+        try await eventually { asked() == 4 && model.curtainEnd == nil }
+        // The user's own connection asks again.
+        agent.peer?.send(.curtainEnded(.escape))
+        try await eventually { model.curtainEnd == .escape }
+        model.connect(to: moved)
+        try await eventually { asked() == 5 && model.curtainEnd == nil }
+    }
+
     @Test func saysThatMacOSKeepsItFromTheLocalNetwork() async throws {
         let model = ClientModel(store: store)
         model.isKept = { _ in true }

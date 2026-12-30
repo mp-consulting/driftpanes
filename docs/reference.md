@@ -46,7 +46,7 @@ Those marked * are also under **Options** below the window list while you're con
 | Color | | Marks the Mac's Dock icons, windows, menu bar and Dock |
 | Halo | Medium glow | The edge around its windows: off, a thin border, or a small, medium or large glow |
 | Performance * | Standard | Standard: 30 pictures a second, up to 8 Mbit/s per window. High Performance: 60 pictures a second, for fast networks |
-| Black screen * | On | The other Mac's displays are black while you're connected. Esc there ends it |
+| Black screen * | On | The other Mac's displays are black while you're connected. Esc there ends it, also for the next four hours if the connection comes back by itself. Connecting again makes them black |
 | Menu bar * | Off | Its menu bar icons and Apple menu slide out at the top edge |
 | Dock * | Off | Its Dock slides out next to yours, without folders, minimized windows and the Trash |
 | Notifications * | Off | Its notifications show up here |

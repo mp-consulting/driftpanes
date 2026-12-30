@@ -148,7 +148,7 @@ final class RemoteView: NSView {
         func points(_ width: Int, _ height: Int) -> CGSize { CGSize(width: Double(width) / pixelsPerPoint, height: Double(height) / pixelsPerPoint) }
         let isFirst = shownPicture == nil
         shownPicture = picture
-        if isFirst { updateWaiting() }
+        if isFirst, tellsUncovered { tellUncovered() } else if isFirst { updateWaiting() }
         pictureSize = points(CVPixelBufferGetWidth(picture.buffer), CVPixelBufferGetHeight(picture.buffer))
         contentSize = content.map { points(Int($0.width), Int($0.height)) }
         // The picture and its place change together, or edges would flicker while resizing.
@@ -218,6 +218,8 @@ final class RemoteView: NSView {
     func clickAnswered(_ problem: ClickProblem?) { show(problem.map { .failed($0) }, then: nil, after: .seconds(4)) }
 
     func tellUncovered() { show(.uncovered, then: nil, after: .seconds(8)) }
+    /// The other Mac's screen was visible already when this window opened. It says so with its first picture: until then it says that it's loading.
+    var tellsUncovered = false
 
     private func show(_ state: WaitingOverlay.Reason?, then next: WaitingOverlay.Reason?, after time: Duration) {
         clickTimer?.cancel()

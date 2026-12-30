@@ -517,6 +517,7 @@ final class Session {
         }
         // The list may have been without the screen when they opened.
         for popup in windows.popups { await windows.aim(popup.id, at: popup.frame) }
+        windows.restartBlack()
         let listed = windows.catalog.listed
         guard listed != sentWindows else { return }
         sentWindows = listed

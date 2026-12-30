@@ -18,6 +18,10 @@ nonisolated protocol WindowStreaming: AnyObject, Sendable {
     func use(_ quality: StreamQuality, for aim: WindowStream.Aim) async throws
     /// `findsRim` looks for a see-through one. Otherwise it's the aim's margin.
     func shape(for aim: WindowStream.Aim, findsRim: Bool) async -> WindowShape?
+    /// Whether the latest picture is black all over. `nil` when that can't be told: none yet, or one that has black in it anyway.
+    var isBlack: Bool? { get }
+    /// Whether the window shows anything when it is captured by itself.
+    func isDrawnAlone() async -> Bool?
     func requestKeyframe()
     func stop()
 }
@@ -41,6 +45,9 @@ nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput,
         var margin: CGFloat = 0
         /// With whatever is behind the window: a menu is see-through, and would be dark on black.
         var hasBackground = false
+
+        /// The window alone on black, cut out of the display.
+        var isCutOut: Bool { display != nil && !hasBackground }
 
         func isSame(as other: Aim) -> Bool {
             area == other.area && hasRoom == other.hasRoom && hasBackground == other.hasBackground && display?.displayID == other.display?.displayID
@@ -81,6 +88,9 @@ nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput,
     private var hold = PictureHold()
     /// The latest picture left out. It's sent after all if the window stays like that.
     private var held: CVPixelBuffer?
+    /// Cut out of the display, where a window that is missing leaves black.
+    private var isCutOut = false
+    private var isLatestBlack: Bool?
 
     init(id: CGWindowID, window: SCWindow?, quality: StreamQuality, peer: PeerConnection, onStop: @escaping @Sendable (String) -> Void) {
         windowID = id
@@ -96,7 +106,7 @@ nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput,
         let stream = SCStream(filter: filter, configuration: configuration(for: aim, filter), delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         let scale = Double(filter.pointPixelScale)
-        queue.sync { self.stream = stream; pixelsPerPoint = scale }
+        queue.sync { self.stream = stream; pixelsPerPoint = scale; isCutOut = aim.isCutOut }
         try await stream.startCapture()
         queue.sync { isStarted = true }
     }
@@ -109,6 +119,7 @@ nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput,
         // Pictures of the earlier size still come in for a moment, so it stays known afterwards.
         if aim.hasRoom { queue.sync { roomyPicture = (configuration.width, configuration.height) } }
         try await stream.updateConfiguration(configuration)
+        queue.sync { isCutOut = aim.isCutOut }
     }
 
     func use(_ quality: StreamQuality, for aim: Aim) async throws {
@@ -232,6 +243,7 @@ nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput,
         }
         held = nil
         latest = buffer
+        isLatestBlack = isRoomy(buffer) ? nil : isBlack(buffer)
         latestContent = content(of: buffer)
         isLatestSent = false
         sharpeningsLeft = 8
@@ -254,6 +266,33 @@ nonisolated final class WindowStream: NSObject, WindowStreaming, SCStreamOutput,
             }
         }) else { return false }
         return hold.holds(drawn: drawn, isOnScreen: WindowInfo.isOnScreen(windowID), at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    var isBlack: Bool? { queue.sync { window != nil && isCutOut ? isLatestBlack : nil } }
+
+    /// Black is 16 in video.
+    private func isBlack(_ buffer: CVPixelBuffer) -> Bool? {
+        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+        return withLuma(of: buffer) { luma, rowBytes in
+            !stride(from: 1, to: 24, by: 1).contains { y in stride(from: 1, to: 24, by: 1).contains { x in luma[height * y / 24 * rowBytes + width * x / 24] > 20 } }
+        }
+    }
+
+    func isDrawnAlone() async -> Bool? {
+        guard let window, window.frame.width >= 1, window.frame.height >= 1 else { return nil }
+        let configuration = SCStreamConfiguration()
+        let scale = min(1, 240 / window.frame.width)
+        configuration.width = max(2, Int(window.frame.width * scale))
+        configuration.height = max(2, Int(window.frame.height * scale))
+        configuration.showsCursor = false
+        configuration.ignoreShadowsSingleWindow = true
+        // Glass on black is as dark as in the picture it is compared with.
+        configuration.setBackground(.black)
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration), let pixels = Self.pixels(of: image) else { return nil }
+        let bright = stride(from: 0, to: pixels.count, by: 4).count { max(pixels[$0], pixels[$0 + 1], pixels[$0 + 2]) > 40 }
+        // More than a few stray pixels.
+        return bright * 50 > image.width * image.height
     }
 
     /// With room around the window there is black in every picture.

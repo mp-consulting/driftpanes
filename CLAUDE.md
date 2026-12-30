@@ -142,6 +142,10 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
   An open panel exists, hidden, before it's shown, so an old `WindowCatalog` may say that it isn't on screen: believe `PopupTracker`, which has just seen it.
   Slack attaches its menus to its window, too. That shows as something in the menu's invisible rim (`WindowRules.isRimDrawn`), and from then on
   menus of that app are cut out of the display (`FloatedWindows.cutMenus`), with what is behind them: menus are see-through, and on black they look dark.
+- A capture of a window cut out of the display stayed black for good, though the window was on top, drawn, and shown by its thumbnail and by a picture of the whole screen (27.3, once: Slack,
+  floated while a window of the same frame had covered it for hours and the display had been made anew meanwhile). A changed filter didn't help, a new capture did. Not reproduced: a browser window
+  covered for seconds is captured fine. So `FloatedWindows.restartBlack` compares a picture that stays black with the window by itself and captures anew (`BlackPicture`); that it cures this case isn't checked.
+  `Driftpanes Agent.app --args -captureTest <file>` takes a still of every window each way and writes how much of it isn't black. It needs the app's own Screen Recording permission, so a build with another signature tells nothing.
 - `SCStreamConfiguration.backgroundColor` doesn't retain its color, nor do the copies a stream keeps, and the agent then crashes now and then. Use `setBackground`.
 - Restarting the encoder for every size makes resizing stutter. While the client resizes, capture covers the whole area
   the window may grow into, and every `VideoFrame` says how much of it the window fills. That is read from the picture's own

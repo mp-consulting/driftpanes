@@ -82,6 +82,8 @@ struct AgentSystem {
     }
     /// The first pause after macOS refused a capture that is allowed.
     var capturePause = Duration.seconds(5)
+    /// How long a window's picture is black all over before it's compared with the window by itself.
+    var blackPictureWait = Duration.milliseconds(1500)
     /// Drops files at a global point, with `mouse` for the left button.
     var drop: @MainActor (_ files: [URL], _ point: CGPoint, _ mouse: @MainActor (MouseInput.Phase, CGPoint) -> Void) async -> Bool = {
         await FileDrop.drop($0, at: $1, mouse: $2)

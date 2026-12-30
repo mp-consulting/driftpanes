@@ -14,6 +14,11 @@ final class FloatedWindows {
     private var quality = StreamQuality.standard
     private var isEnded = false
     private var pause: CapturePause
+    /// Of the pictures that are black all over, which may be wrong.
+    private var black: [CGWindowID: BlackPicture] = [:]
+    /// Which capture of a window is the current one. An earlier one may still say that it stopped.
+    private var captures: [CGWindowID: Int] = [:]
+    private var capturesMade = 0
 
     var catalog = WindowCatalog()
     /// Open right now. Only `PopupTracker` changes them.
@@ -105,26 +110,12 @@ final class FloatedWindows {
             return
         }
         if !isPopup, let pid = window?.pid, !floating.contains(where: { self.pid(of: $0) == pid }) { onNewApp(pid) }
-        let stream = system.makeStream(id, window?.source, quality, peer) { [weak self] reason in
-            Task { @MainActor in self?.stopped(id, reason: reason, isPopup: isPopup) }
-        }
-        streams[id] = stream
+        let stream = makeStream(id, isPopup: isPopup)
         let aim = currentAim(id, at: system.frame(id).map { WindowRules.trimmed($0, by: rim(of: id)) } ?? frame)
         aims[id] = aim
         // On its own: on a busy Mac this takes seconds, and input to other windows must not wait for it.
         Task {
-            do {
-                try await begin(stream, id, aim)
-            } catch {
-                if streams[id] === stream { stopped(id, reason: error.localizedDescription, isPopup: isPopup) }
-                return
-            }
-            // It may have been closed while capture was starting.
-            guard streams[id] === stream else { return stream.stop() }
-            // Or have got another aim, which a capture that is still starting doesn't take.
-            if let latest = aims[id], !latest.isSame(as: aim) {
-                do { try await stream.update(latest, changesFilter: true) } catch { failed(error); log.error("Correcting capture failed: \(error)") }
-            }
+            guard await launch(stream, id, aim, isPopup: isPopup) else { return }
             // Pop-ups once more when they have finished opening: until then they may be smaller.
             for _ in 0..<(isPopup ? 2 : 1) {
                 guard streams[id] === stream, let aim = aims[id] else { return }
@@ -150,6 +141,58 @@ final class FloatedWindows {
         }
     }
 
+    private func makeStream(_ id: CGWindowID, isPopup: Bool) -> any WindowStreaming {
+        capturesMade += 1
+        let number = capturesMade
+        let stream = system.makeStream(id, catalog.all[id]?.source, quality, peer) { [weak self] reason in
+            Task { @MainActor in
+                // One that was replaced has nothing to say about the capture that followed it.
+                if let self, self.captures[id] == number { self.stopped(id, reason: reason, isPopup: isPopup) }
+            }
+        }
+        streams[id] = stream
+        captures[id] = number
+        return stream
+    }
+
+    /// False if it didn't start, or isn't needed any more.
+    private func launch(_ stream: any WindowStreaming, _ id: CGWindowID, _ aim: WindowStream.Aim, isPopup: Bool) async -> Bool {
+        do {
+            try await begin(stream, id, aim)
+        } catch {
+            if streams[id] === stream { stopped(id, reason: error.localizedDescription, isPopup: isPopup) }
+            return false
+        }
+        // It may have been closed while capture was starting.
+        guard streams[id] === stream else {
+            stream.stop()
+            return false
+        }
+        // Or have got another aim, which a capture that is still starting doesn't take.
+        if let latest = aims[id], !latest.isSame(as: aim) {
+            do { try await stream.update(latest, changesFilter: true) } catch { failed(error); log.error("Correcting capture failed: \(error)") }
+        }
+        return true
+    }
+
+    /// A capture can stay black though its window is there and drawn, and then only a new one helps (`BlackPicture`).
+    /// Looking at the window takes a capture, which on a busy Mac takes seconds: nothing else waits for it.
+    func restartBlack() {
+        guard !isPaused, !system.state().isLocked else { return }
+        for id in floating {
+            // Behind the lock screen, in the Dock or on a display that is gone, black is what there is to see.
+            guard let stream = streams[id], let window = catalog.all[id], window.isOnScreen, catalog.displays.contains(where: { $0.frame.contains(window.frame) }),
+                  black[id, default: BlackPicture(wait: system.blackPictureWait)].looks(isBlack: stream.isBlack) else { continue }
+            Task {
+                guard await stream.isDrawnAlone() == true, streams[id] === stream, let aim = aims[id], !isEnded, !system.state().isLocked else { return }
+                black[id]?.restarted()
+                log.notice("A window's picture was black, though the window isn't. Capturing it anew")
+                stream.stop()
+                _ = await launch(makeStream(id, isPopup: false), id, aim, isPopup: false)
+            }
+        }
+    }
+
     /// A Mac under heavy load may refuse captures for a minute, though they are allowed. The client goes on waiting for a picture then.
     private func begin(_ stream: any WindowStreaming, _ id: CGWindowID, _ aim: WindowStream.Aim) async throws {
         let start = ContinuousClock.now
@@ -169,6 +212,8 @@ final class FloatedWindows {
     func stop(_ id: CGWindowID) {
         rims[id] = nil
         cutMenus[id] = nil
+        black[id] = nil
+        captures[id] = nil
         streams.removeValue(forKey: id)?.stop()
     }
 

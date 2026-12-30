@@ -52,7 +52,7 @@ final class FakeControl: InputControl {
 }
 
 nonisolated final class FakeStream: WindowStreaming {
-    struct State { var keyframes = 0, isStarted = false, startTime = Duration.zero, isStopped = false, aims: [WindowStream.Aim] = [], measured: [CGRect] = [], rim = 0.0, isAttached = false, refusals = 0 }
+    struct State { var keyframes = 0, isStarted = false, startTime = Duration.zero, isStopped = false, aims: [WindowStream.Aim] = [], measured: [CGRect] = [], rim = 0.0, isAttached = false, refusals = 0, isBlack: Bool?, isDrawnAlone: Bool?, onStop: (@Sendable (String) -> Void)? }
     let state = OSAllocatedUnfairLock(initialState: State())
     func start(_ aim: WindowStream.Aim) async throws {
         state.withLock { $0.aims.append(aim) }
@@ -70,6 +70,8 @@ nonisolated final class FakeStream: WindowStreaming {
             return WindowShape(cornerRadius: 16, rim: findsRim ? $0.rim : aim.margin, isAttached: $0.isAttached && aim.margin > 0)
         }
     }
+    var isBlack: Bool? { state.withLock { $0.isBlack } }
+    func isDrawnAlone() async -> Bool? { state.withLock { $0.isDrawnAlone } }
     func requestKeyframe() { state.withLock { $0.keyframes += 1 } }
     func stop() { state.withLock { $0.isStopped = true } }
 }
@@ -215,8 +217,9 @@ final class FakeMac {
         }
         system.makeControl = { [control] in control }
         system.makeClipboard = { [pasteboard] in Clipboard(pasteboard: pasteboard) }
-        system.makeStream = { [self] id, _, _, _, _ in
+        system.makeStream = { [self] id, _, _, _, onStop in
             let stream = FakeStream()
+            stream.state.withLock { $0.onStop = onStop }
             let rim = rims[id] ?? 0
             let isAttached = attached.contains(id)
             let startTime = startTime, refusals = refusals
@@ -229,6 +232,7 @@ final class FakeMac {
             return true
         }
         system.capturePause = capturePause
+        system.blackPictureWait = .milliseconds(20)
         system.droppedFolder = folder.appending(path: "Dropped")
         server = AgentServer(directory: folder, port: port, isAnnounced: false, system: system)
     }
@@ -523,6 +527,45 @@ struct SessionTests {
         mac.state.canCapture = false
         mac.peer?.send(.startStream(windowID: 2))
         try await eventually { mac.received.contains { if case .streamFailed(2, _) = $0 { true } else { false } } }
+    }
+
+    /// Seen with Slack under a window of the same frame: its thumbnail showed it, its video stayed black until it was floated again.
+    @Test func capturesAWindowAnewWhosePictureStaysBlack() async throws {
+        let mac = FakeMac()
+        defer { mac.stop() }
+        try await mac.connect()
+        try await mac.float(1)
+        try await mac.float(2)
+        let first = try #require(mac.streams[1]), other = try #require(mac.streams[2])
+        // A window that is black itself keeps its capture.
+        other.state.withLock { ($0.isBlack, $0.isDrawnAlone) = (true, false) }
+        first.state.withLock { ($0.isBlack, $0.isDrawnAlone) = (true, true) }
+        try await eventually { mac.streams[1] !== first && mac.streams[1]?.state.withLock { $0.isStarted } == true }
+        #expect(first.state.withLock { $0.isStopped })
+        #expect(mac.streams[1]?.state.withLock { $0.aims.first?.area } == first.state.withLock { $0.aims.last?.area })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(mac.streams[2] === other && !other.state.withLock { $0.isStopped })
+        // The capture that was replaced may still end with an error, which is none of the new one.
+        first.state.withLock { $0.onStop }?("late")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(mac.streams[1]?.state.withLock { $0.isStopped } == false)
+        #expect(!mac.received.contains { if case .streamFailed = $0 { true } else { false } })
+    }
+
+    /// Behind the lock screen a black picture is no fault of the capture.
+    @Test func keepsTheCaptureOfABlackPictureOnALockedMac() async throws {
+        let mac = FakeMac()
+        defer { mac.stop() }
+        try await mac.connect()
+        try await mac.float(1)
+        let first = try #require(mac.streams[1])
+        mac.state.isLocked = true
+        try await eventually { mac.received.contains { if case .status(let status) = $0 { status.isLocked == true } else { false } } }
+        first.state.withLock { ($0.isBlack, $0.isDrawnAlone) = (true, true) }
+        try await Task.sleep(for: .milliseconds(1200))
+        #expect(mac.streams[1] === first && !first.state.withLock { $0.isStopped })
+        mac.state.isLocked = false
+        try await eventually { mac.streams[1] !== first }
     }
 
     /// Each try could bring up macOS's question for a permission it already has.

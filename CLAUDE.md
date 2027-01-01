@@ -55,7 +55,7 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
   what was sent last when the agent closes with input unread. To an agent that can't say it (before
   version 18), a client doesn't connect again by itself, unless it gave up on a silent connection (`ClientModel.mayReconnect`, `Reconnect`).
 - **A display changes its size only while nobody is at that Mac.** `LocalInput` keeps when its own keyboard or mouse were last used (only the time, and not
-  what the agent replayed), `Presence` decides. `ScreenWish` what follows. A size the client asked for waits (`FittedScreens`, `screenKept`) until the client's pointer moves over a window again: a click was aimed at the old picture.
+  what the agent replayed), `Presence` decides. `ScreenWish` what follows. Nor is a big screen made then, or kept (`Session.holdRoomyScreen`, `roomyScreenHeld`). A size the client asked for waits (`FittedScreens`, `screenKept`) until the client's pointer moves over a window again: a click was aimed at the old picture.
 - **A click can lead to another app.** `AppHandoff` decides which app came forward because of a click, Return or a menu command in a floating window, and
   `appCameForward` has the client open its front window. Not when the clicked app has just quit or hidden, and not for a floated whole screen.
 - **Trust a local port only if our own `ssh` listens there** (`SSHTunnel.listens`). Screen Sharing sends a password through it.

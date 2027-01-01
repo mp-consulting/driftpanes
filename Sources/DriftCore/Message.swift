@@ -128,7 +128,7 @@ public struct AgentStatus: Codable, Sendable, Equatable {
     public var users: [MacUser]?
 
     /// Raise it whenever a message changes: client and agent only understand their own version.
-    public static let currentVersion = 24
+    public static let currentVersion = 25
 
     public init(name: String, canCapture: Bool, canControl: Bool, isLocked: Bool? = false, lockedSince: Date? = nil, user: String? = nil, version: Int? = currentVersion, appVersion: String? = nil) {
         self.name = name
@@ -289,6 +289,8 @@ public enum AgentMessage: Codable, Sendable, Equatable {
     case screenFitted(windowID: UInt32, isFitted: Bool)
     /// Answers `roomyScreen`. False if this Mac can't make such a display.
     case roomyScreenMade(Bool)
+    /// Instead of `roomyScreenMade`, or after it: someone is using that Mac, so it has its own displays until the client's pointer moves there again.
+    case roomyScreenHeld
     /// Instead of `screenFitted`, or after it: someone is using that Mac, so its display has its own size until the client's pointer moves there again.
     case screenKept(windowID: UInt32)
     /// Answers `microphone(true)`, and says when it ends by itself.

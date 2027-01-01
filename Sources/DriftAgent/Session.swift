@@ -17,6 +17,12 @@ final class Session {
     private let menuBar: FloatedMenuBar
     private let screens: FittedScreens
     private var hasRoomyScreen = false
+    /// The big screen the client asked for last, also while there is none.
+    private var wantedRoom: (size: CGSize, isSharp: Bool)?
+    /// It waits, because someone is using this Mac.
+    private var isRoomHeld = false
+    private var roomMade: ContinuousClock.Instant?
+    private var someoneIsHere: Bool { Presence.isThere(sinceInput: system.sinceLocalInput(), sinceChange: roomMade.map { .now - $0 }) }
     /// Asks again for a roomy screen that was refused.
     private var roomTries: Task<Void, Never>?
     /// Displays may be gone for a moment while one changes.
@@ -77,6 +83,7 @@ final class Session {
                 if resizer.resizing == nil, ContinuousClock.now - lastRefresh >= .milliseconds(500) {
                     lastRefresh = .now
                     screens.look()
+                    lookAtRoom()
                     await refresh()
                 }
                 files.lookForDrag()
@@ -170,7 +177,10 @@ final class Session {
     private func replay(_ message: ClientMessage) async {
         expectApp(after: message)
         // Whoever moves the pointer from afar is there, not here. Not before a click: it was aimed at the picture of the old size.
-        if case .mouse(let input) = message, input.phase == .move, screens.pointerMoved() { await refresh() }
+        if case .mouse(let input) = message, input.phase == .move {
+            await roomPointerMoved()
+            if screens.pointerMoved() { await refresh() }
+        }
         switch message {
         case .mouse(let input):
             let problem = await click(input)
@@ -301,6 +311,7 @@ final class Session {
         roomTries?.cancel()
         await roomTries?.value
         roomTries = nil
+        (wantedRoom, isRoomHeld) = (nil, false)
         guard let wanted else {
             removeRoomyScreen(isLeaving: false)
             return await refresh()
@@ -311,6 +322,11 @@ final class Session {
             note(.screen, "No screen as big as the other Mac's: another user has this Mac's screen")
             return peer.send(.roomyScreenMade(false))
         }
+        wantedRoom = (size, isSharp)
+        await tryRoomyScreen(size, isSharp: isSharp)
+    }
+
+    private func tryRoomyScreen(_ size: CGSize, isSharp: Bool) async {
         if await makeRoomyScreen(size, isSharp: isSharp) { return }
         // For minutes after a display like it went away, the window server has none to give (seen on 27.3, for almost three: "no displayID
         // available"). That is so after an update, when the agent before this one had one. Beside the lane, which input waits in.
@@ -328,6 +344,11 @@ final class Session {
 
     /// Says so only when there is one. Whoever asked for something else meanwhile hears nothing, but finds what was made.
     private func makeRoomyScreen(_ size: CGSize, isSharp: Bool) async -> Bool {
+        // Not under the eyes of someone who is using this Mac: its displays would all show another picture.
+        if ScreenWish.step(at: .asked, isFitted: hasRoomyScreen, isSomeoneThere: someoneIsHere) == .keep {
+            holdRoomyScreen()
+            return true
+        }
         // A display that shows the same as the new one keeps no size of its own.
         screens.forgetAll()
         // The displays this Mac has may be gone from the list for a moment.
@@ -344,7 +365,7 @@ final class Session {
             return false
         }
         if !hasRoomyScreen { note(.screen, "Made a screen as big as the other Mac's") }
-        hasRoomyScreen = true
+        (hasRoomyScreen, roomMade) = (true, .now)
         guard !Task.isCancelled else { return true }
         peer.send(.roomyScreenMade(true))
         await refresh()
@@ -357,6 +378,29 @@ final class Session {
         screensSettle = .now + .seconds(8)
         system.removeRoomyScreen(self, isLeaving)
         if !isLeaving { note(.screen, "Took the big screen away again") }
+    }
+
+    /// Until the client's pointer moves over a window again, like a display's size (`ScreenWish`).
+    private func holdRoomyScreen() {
+        removeRoomyScreen(isLeaving: false)
+        guard !isRoomHeld else { return }
+        isRoomHeld = true
+        note(.screen, "No screen as big as the other Mac's for now: someone is using this Mac")
+        peer.send(.roomyScreenHeld)
+    }
+
+    /// Someone may have sat down at this Mac.
+    private func lookAtRoom() {
+        if hasRoomyScreen, ScreenWish.step(at: .look, isFitted: true, isSomeoneThere: someoneIsHere) == .keep { holdRoomyScreen() }
+    }
+
+    private func roomPointerMoved() async {
+        guard isRoomHeld, let room = wantedRoom, ScreenWish.step(at: .pointerMoved, isFitted: false, isSomeoneThere: someoneIsHere) == .fit else { return }
+        isRoomHeld = false
+        roomTries?.cancel()
+        await roomTries?.value
+        roomTries = nil
+        await tryRoomyScreen(room.size, isSharp: room.isSharp)
     }
 
     // MARK: Curtain

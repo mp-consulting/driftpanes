@@ -894,6 +894,8 @@ final class ClientModel {
             guard !isFitted, fitsScreen else { return }
             fitsScreen = false
             errorMessage = "The display of \(name) has no size in the shape of this Mac's."
+        case .roomyScreenHeld:
+            note(.screen, "Someone is using \(name): no screen as big as this Mac's for now")
         case .screenKept:
             note(.screen, "Someone is using \(name): its display keeps its size")
         case .windowDragStarted(let id):

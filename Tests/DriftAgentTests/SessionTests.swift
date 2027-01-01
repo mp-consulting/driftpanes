@@ -826,6 +826,36 @@ struct SessionTests {
         #expect(mac.leftRooms == 1)
     }
 
+    @Test func makesNoRoomyScreenWhileSomeoneIsAtThatMac() async throws {
+        defer { mac.stop() }
+        let size = CGSize(width: 5120, height: 1440)
+        try await mac.connect()
+        try await mac.float(1)
+        mac.sinceLocalInput = .seconds(5)
+        mac.peer?.send(.roomyScreen(size: size, isSharp: false))
+        try await eventually { mac.received.contains(.roomyScreenHeld) }
+        mac.peer?.send(press(1, .move))
+        mac.peer?.send(press(1))
+        try await eventually { mac.received.contains { if case .clicked(windowID: 1, _) = $0 { true } else { false } } }
+        #expect(mac.rooms.isEmpty && mac.refusedRooms == 0)
+        // They left: the client's pointer brings it.
+        mac.sinceLocalInput = .seconds(120)
+        mac.peer?.send(press(1, .move))
+        try await eventually { mac.received.contains(.roomyScreenMade(true)) }
+        #expect(mac.rooms == [size])
+        // They are back, and get their displays as they were.
+        mac.sinceLocalInput = .seconds(30)
+        try await eventually { mac.rooms == [size, nil] && mac.received.count { $0 == .roomyScreenHeld } == 2 }
+        #expect(mac.leftRooms == 0)
+        // The client no longer wants one, so nothing waits for them to leave.
+        mac.peer?.send(.roomyScreen(size: nil, isSharp: false))
+        mac.sinceLocalInput = nil
+        mac.peer?.send(press(1, .move))
+        mac.peer?.send(press(1))
+        try await eventually { mac.received.count { if case .clicked(windowID: 1, _) = $0 { true } else { false } } == 2 }
+        #expect(mac.rooms == [size, nil])
+    }
+
     @Test func aRoomyScreenTakesTheSizeGivenToTheRealOneAway() async throws {
         defer { mac.stop() }
         let id = RemoteWindow.screenID(0), size = CGSize(width: 1440, height: 900)

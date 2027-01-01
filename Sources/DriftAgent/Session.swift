@@ -15,8 +15,7 @@ final class Session {
     private let windows: FloatedWindows
     private let popups: PopupTracker
     private let menuBar: FloatedMenuBar
-    /// The displays with another size than their own, by the whole screen they were changed for.
-    private var fitted: [CGWindowID: CGDirectDisplayID] = [:]
+    private let screens: FittedScreens
     private var hasRoomyScreen = false
     /// Asks again for a roomy screen that was refused.
     private var roomTries: Task<Void, Never>?
@@ -69,12 +68,15 @@ final class Session {
         files = AgentFiles(peer: peer, control: control, system: system, note: note)
         notifications = NotificationWatcher(peer: peer, system: system)
         prompts = PromptWatcher(peer: peer, system: system, windows: windows, note: note)
+        screens = FittedScreens(peer: peer, system: system, windows: windows, note: note)
+        screens.onChange = { [weak self] in self?.screensSettle = .now + .seconds(8) }
         loop = Task { [weak self] in
             var lastRefresh = ContinuousClock.now - .seconds(1)
             while !Task.isCancelled {
                 guard let self else { return }
                 if resizer.resizing == nil, ContinuousClock.now - lastRefresh >= .milliseconds(500) {
                     lastRefresh = .now
+                    screens.look()
                     await refresh()
                 }
                 files.lookForDrag()
@@ -91,7 +93,7 @@ final class Session {
     func end() {
         loop?.cancel()
         roomTries?.cancel()
-        fitted.keys.forEach(unfitScreen)
+        screens.end()
         removeRoomyScreen(isLeaving: true)
         menuBar.close()
         pictures.end()
@@ -167,6 +169,8 @@ final class Session {
     /// One at a time, in the order they came.
     private func replay(_ message: ClientMessage) async {
         expectApp(after: message)
+        // Whoever moves the pointer from afar is there, not here. Not before a click: it was aimed at the picture of the old size.
+        if case .mouse(let input) = message, input.phase == .move, screens.pointerMoved() { await refresh() }
         switch message {
         case .mouse(let input):
             let problem = await click(input)
@@ -197,8 +201,11 @@ final class Session {
             }
         case .stopStream(let id):
             windows.stop(id)
-            unfitScreen(id)
-        case .fitScreen(let id, let size): await fitScreen(id, to: size)
+            screens.forget(id)
+        case .fitScreen(let id, nil): screens.forget(id)
+        // It already has the client's size, and only that one.
+        case .fitScreen(let id, _?) where hasRoomyScreen: peer.send(.screenFitted(windowID: id, isFitted: true))
+        case .fitScreen(let id, let size?): if screens.ask(id, for: size) { await refresh() }
         case .roomyScreen(let size, let isSharp): await roomyScreen(size, isSharp: isSharp)
         case .resize(let id, let size, let fills):
             guard let window = windows.target(id), window.screen == nil else { return }
@@ -288,28 +295,6 @@ final class Session {
 
     // MARK: Size of the screen
 
-    private func fitScreen(_ id: CGWindowID, to size: CGSize?) async {
-        guard let size else { return unfitScreen(id) }
-        // It already has the client's size, and only that one.
-        if hasRoomyScreen { return peer.send(.screenFitted(windowID: id, isFitted: true)) }
-        guard windows.isStreaming(id), ScreenMode.isPossible(size), let display = windows.catalog.display(id) else { return }
-        let isFitted = system.fitScreen(display.id, size)
-        if isFitted {
-            fitted[id] = display.id
-            screensSettle = .now + .seconds(8)
-            note(.screen, "Changed the size of the screen")
-        }
-        peer.send(.screenFitted(windowID: id, isFitted: isFitted))
-        await refresh()
-    }
-
-    private func unfitScreen(_ id: CGWindowID) {
-        guard let display = fitted.removeValue(forKey: id) else { return }
-        screensSettle = .now + .seconds(8)
-        _ = system.fitScreen(display, nil)
-        note(.screen, "Brought back the size of the screen")
-    }
-
     /// A display as big as the client's screen, for all of this login session.
     private func roomyScreen(_ wanted: CGSize?, isSharp: Bool) async {
         // One at a time: a try that is under way ends first, and the others never start.
@@ -344,7 +329,7 @@ final class Session {
     /// Says so only when there is one. Whoever asked for something else meanwhile hears nothing, but finds what was made.
     private func makeRoomyScreen(_ size: CGSize, isSharp: Bool) async -> Bool {
         // A display that shows the same as the new one keeps no size of its own.
-        fitted.keys.forEach(unfitScreen)
+        screens.forgetAll()
         // The displays this Mac has may be gone from the list for a moment.
         let settle = screensSettle
         screensSettle = .now + .seconds(8)

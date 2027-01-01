@@ -40,6 +40,10 @@ struct AgentSystem {
     var roomyScreenTries: (count: Int, wait: Duration) = (30, .seconds(10))
     /// Only for the session it belongs to. `isLeaving` for one that ended: then it stays a while, for a client that comes back.
     var removeRoomyScreen: (AnyObject, _ isLeaving: Bool) -> Void = { RoomyScreen.shared.remove(for: $0, isLeaving: $1) }
+    /// Whether to notice when this Mac's own keyboard and mouse are used: on for as long as a client is connected.
+    var watchLocalInput: (Bool) -> Void = { LocalInput.shared.watch($0) }
+    /// How long ago that was. `nil` if nobody was seen.
+    var sinceLocalInput: () -> Duration? = { LocalInput.shared.sinceLast }
     var loadCatalog: (_ floating: Set<CGWindowID>, _ attached: Set<CGWindowID>) async throws -> WindowCatalog = {
         try await WindowCatalog.load(floating: $0, attached: $1)
     }

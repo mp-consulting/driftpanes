@@ -49,11 +49,14 @@ final class RemoteControl: InputControl {
     /// Events go into this login session, not in at the hardware level: that belongs to whoever is on the
     /// physical screen, who may be another user when this session is in the background.
     private static let tap = CGEventTapLocation.cgSessionEventTap
-    private let source = {
+    private static let source = {
         let source = CGEventSource(stateID: .combinedSessionState)
         source?.userData = CurtainRules.replayedTag
         return source
     }()
+    private var source: CGEventSource? { Self.source }
+    /// Whether what is replayed can be told from what someone does here.
+    static var tagsInput: Bool { source != nil }
     private var mapper = PointerMapper()
     private var drag: TitleBarDrag?
     /// Key pressed on the client -> key pressed here. They differ when the layouts do.

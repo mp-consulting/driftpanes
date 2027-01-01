@@ -101,6 +101,8 @@ Right-click an app in that Dock for its windows, a new window, or to quit it the
 - To get it as a window, pick the screen in the window list.
 - If that Mac's display is wider than yours, use **Zoom** in the window's title bar to show a part of it, or to give the display the shape of yours
   until you close the window.
+  While someone is using that Mac's own keyboard or mouse, its display keeps its size. It takes the shape of yours when you next move the pointer
+  over a window of that Mac, once they have been away for a minute.
 - To use macOS's Screen Sharing instead, press ⇧⌘S. It must be turned on there, in System Settings → General → Sharing.
 
 ## How to unlock the other Mac

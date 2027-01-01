@@ -125,6 +125,8 @@ final class FakeMac {
     var refusedRooms = 0
     /// How many of them were only left behind by a session that ended.
     var leftRooms = 0
+    /// Since someone used this Mac's own keyboard or mouse.
+    var sinceLocalInput: Duration?
     var library = AppLibrary()
     /// By bundle identifier.
     var running: [String: pid_t] = [:]
@@ -180,6 +182,8 @@ final class FakeMac {
             rooms.append(nil)
             leftRooms += isLeaving ? 1 : 0
         }
+        system.watchLocalInput = { _ in }
+        system.sinceLocalInput = { [self] in sinceLocalInput }
         system.wakeScreen = { [self] in isWaking = true }
         system.onScreen = { [self] in windows.filter { !unseen.contains($0.id) } }
         system.frame = { [self] id in windows.first { $0.id == id }?.frame }
@@ -738,6 +742,38 @@ struct SessionTests {
         try await eventually { mac.fits.count == 3 }
         mac.peer?.close()
         try await eventually { mac.fits == [size, nil, size, nil] }
+    }
+
+    @Test func theScreenKeepsItsOwnSizeWhileSomeoneIsAtThatMac() async throws {
+        defer { mac.stop() }
+        let id = RemoteWindow.screenID(0), size = CGSize(width: 1440, height: 900)
+        try await mac.connect()
+        try await mac.float(id)
+        mac.sinceLocalInput = .seconds(5)
+        mac.peer?.send(.fitScreen(windowID: id, size: size))
+        try await eventually { mac.received.contains(.screenKept(windowID: id)) }
+        // Whatever the client does.
+        mac.peer?.send(press(id))
+        try await eventually { mac.received.contains { if case .clicked(windowID: id, _) = $0 { true } else { false } } }
+        #expect(mac.fits.isEmpty)
+        // They left. A click was aimed at the picture of the old size, so only the pointer brings the size the client asked for.
+        mac.sinceLocalInput = .seconds(120)
+        mac.peer?.send(press(id, .up))
+        mac.peer?.send(press(id))
+        try await eventually { mac.received.count { if case .clicked(windowID: id, _) = $0 { true } else { false } } == 2 }
+        #expect(mac.fits.isEmpty)
+        mac.peer?.send(press(id, .move))
+        try await eventually { mac.received.contains(.screenFitted(windowID: id, isFitted: true)) }
+        #expect(mac.fits == [size])
+        // They are back, and get their display as it was. Not as if just now: that would be taken for the display's own doing.
+        mac.sinceLocalInput = .seconds(30)
+        try await eventually { mac.fits == [size, nil] && mac.received.count { $0 == .screenKept(windowID: id) } == 2 }
+        // The client stopped asking, so nothing waits for them to leave.
+        mac.peer?.send(.fitScreen(windowID: id, size: nil))
+        mac.sinceLocalInput = nil
+        mac.peer?.send(press(id, .move))
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(mac.fits == [size, nil])
     }
 
     /// Listing windows takes longer than the pause between two looks at the screen, each of which may ask for a new list.

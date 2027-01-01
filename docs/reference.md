@@ -23,7 +23,7 @@ For steps, see the [how-to guides](how-to.md). For the reasons, see [About Drift
 | App | Driftpanes | Driftpanes Agent, same version |
 | macOS | 14 or later | 14 or later, 14.2 for sound |
 | Permissions | Microphone, only to use it there | Screen Recording and full Accessibility access. Access to selected apps only isn't enough. |
-| State | | Logged in and unlocked, with a real or virtual display |
+| State | | Logged in and unlocked, with a real or virtual display. [Nobody logged in?](how-to.md#how-to-log-in-on-a-mac-where-nobody-is-logged-in) |
 
 ## Ways to connect
 

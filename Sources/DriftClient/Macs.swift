@@ -239,6 +239,9 @@ final class Macs {
         }
     }
 
+    /// The Mac whose error says that no agent answered there: Screen Sharing is a way to log in.
+    var screenOffer: ClientModel? { sessions.first(where: \.offersScreenSharing) }
+
     /// Pictures are only sent for what can be seen.
     private func updateVisible() {
         for session in sessions { session.isListVisible = isListVisible && !isChoosing && session === shown }

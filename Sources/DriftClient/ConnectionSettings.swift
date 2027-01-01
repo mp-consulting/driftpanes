@@ -45,6 +45,10 @@ final class ConnectionSettings {
         if let userID, latest?.userID != userID { change { $0.userID = userID } }
     }
 
+    func keep(address: String) {
+        if latest?.address != address { change { $0.address = address } }
+    }
+
     /// Saves them only if they changed: the status comes often.
     func keep(wakeAddresses: [String]) {
         let valid = WakeOnLAN.valid(wakeAddresses)

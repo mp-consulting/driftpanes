@@ -32,6 +32,10 @@ struct MainView: View {
         .sheet(item: $macs.edited) { ConnectionEditor(draft: $0, macs: macs) }
         .sheet(item: $macs.introduction) { introduction in IntroductionSheet(introduction: introduction) { macs.finish(introduction, code: $0) } }
         .alert("Driftpanes", isPresented: Binding { macs.errorMessage != nil } set: { if !$0 { macs.errorMessage = nil } }) {
+            if let model = macs.screenOffer {
+                Button("Open Screen Sharing for \(model.name)") { model.shareScreen() }
+                Button("OK", role: .cancel) {}
+            }
         } message: {
             Text(macs.errorMessage ?? "")
         }

@@ -16,6 +16,7 @@ New here? [Get started](get-started.md) first. For every option and limit, see t
 - [How to reach the other Mac's menu bar and Dock](#how-to-reach-the-other-macs-menu-bar-and-dock)
 - [How to use the whole screen](#how-to-use-the-whole-screen)
 - [How to unlock the other Mac](#how-to-unlock-the-other-mac)
+- [How to log in on a Mac where nobody is logged in](#how-to-log-in-on-a-mac-where-nobody-is-logged-in)
 - [How to use the windows of several people on one Mac](#how-to-use-the-windows-of-several-people-on-one-mac)
 - [How to wake the other Mac](#how-to-wake-the-other-mac)
 - [How to update](#how-to-update)
@@ -108,6 +109,16 @@ Click **Unlock…** on one of its windows and enter the password. To unlock anot
 
 - **Show Lock Screen** opens that Mac's screen in a window, where you click and type yourself. The window closes once the Mac is unlocked.
 - **Open … Windows** appears when you choose someone else who has Driftpanes Agent open there. It opens that person's windows and leaves the screen locked.
+
+## How to log in on a Mac where nobody is logged in
+
+Driftpanes Agent opens with its user's session, so after a restart nothing answers until someone has logged in there. Driftpanes then says that it couldn't connect. Over SSH it asks that Mac and tells you whether nobody is logged in.
+
+1. Click **Open Screen Sharing** in that message. Screen Sharing must be turned on there, in System Settings → General → Sharing. For a Mac on the local network, the button is there once Driftpanes has connected to it before: it goes to the address where the agent last answered. Otherwise open Screen Sharing from the Finder, with Go → Network.
+2. Log in there. The agent opens by itself, unless that was turned off in its settings.
+3. Connect again.
+
+To skip this, let that Mac log in by itself: System Settings → Users & Groups → **Automatically log in as**. macOS offers that only with FileVault off. Then unlock it from Driftpanes as usual.
 
 ## How to use the windows of several people on one Mac
 

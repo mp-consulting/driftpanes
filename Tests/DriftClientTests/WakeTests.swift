@@ -62,7 +62,7 @@ struct WakeTests {
         try await eventually { model.isWaking }
         try await eventually { model.errorMessage != nil }
         #expect(model.phase == .disconnected && !model.isWaking)
-        #expect(model.errorMessage?.hasPrefix("Couldn't connect to Fake. Check that the agent is running") == true)
+        #expect(model.errorMessage?.hasPrefix("Couldn't connect to Fake. Check that it's on and that the agent is running") == true)
     }
 
     @Test func theUserCanCancel() async throws {

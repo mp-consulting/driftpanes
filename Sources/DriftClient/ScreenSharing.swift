@@ -14,13 +14,16 @@ final class ScreenSharing {
         self.open = open
     }
 
-    /// `found` is where a Mac on the local network turned out to be.
+    /// `found` is where a Mac on the local network turned out to be: only ever where its agent answered with the right key, since a name on the
+    /// network can be anyone's, and the user types that Mac's password there.
     func show(_ connection: SavedConnection, found: NWEndpoint?) async throws {
         switch connection.route {
         case .address(let host, _):
             try await open(Self.url(host: host))
         case .network:
-            guard case .hostPort(let host, _) = found else { throw SSHTunnel.Failure(errorDescription: "Its address isn't known.") }
+            guard case .hostPort(let host, _) = found else {
+                throw SSHTunnel.Failure(errorDescription: "Its address isn't known yet. Open Screen Sharing from the Finder: Go → Network.")
+            }
             try await open(Self.url(host: "\(host)"))
         case .ssh(let destination, let port, _):
             // The part before the @ is an account on that Mac, so Screen Sharing can fill it in.

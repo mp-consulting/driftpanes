@@ -88,6 +88,44 @@ final class SSHTunnel {
         return Failure(errorDescription: output.isEmpty ? "SSH stopped." : "SSH: \(output)")
     }
 
+    /// For a command there, not a tunnel. The host's own config may be made for tunnels, without a command or input.
+    nonisolated static func arguments(running command: String, on destination: String, port: UInt16?, extra: [String] = []) throws -> [String] {
+        try options(port: port, extra: ["ClearAllForwardings=yes", "SessionType=default"] + extra) + ["--", checked(destination), command]
+    }
+
+    /// What a short command prints on the other Mac, or `nil` if it didn't get to run there within a few seconds.
+    nonisolated static func answer(to command: String, on destination: String, port: UInt16?, executable: URL) async -> String? {
+        let process = Process(), output = Pipe()
+        guard let arguments = try? arguments(running: command, on: destination, port: port) else { return nil }
+        process.executableURL = executable
+        process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        // The host has just answered, so it needs no more.
+        let patience = Task {
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled, process.isRunning { process.terminate() }
+        }
+        defer { patience.cancel() }
+        return await withTaskCancellationHandler {
+            // Waiting for it would block one of Swift's few threads.
+            let hasRun = await withCheckedContinuation { ended in
+                process.terminationHandler = { _ in ended.resume(returning: true) }
+                do { try process.run() } catch {
+                    process.terminationHandler = nil
+                    ended.resume(returning: false)
+                }
+                // Cancelled before it ran, which `onCancel` couldn't stop.
+                if Task.isCancelled, process.isRunning { process.terminate() }
+            }
+            guard hasRun, process.terminationStatus == 0, let answer = try? output.fileHandleForReading.readToEnd() else { return nil }
+            return String(decoding: answer, as: UTF8.self)
+        } onCancel: {
+            if process.isRunning { process.terminate() }
+        }
+    }
+
     // MARK: Loopback sockets
 
     private static func freePort(_ port: UInt16 = 0) throws -> UInt16 {

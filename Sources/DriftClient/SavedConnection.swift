@@ -73,6 +73,8 @@ struct SavedConnection: Codable, Identifiable, Equatable {
     var haloSize: HaloSize?
     /// Hardware addresses that wake the Mac, never to be logged. `nil` until an agent has told.
     var wakeAddresses: [String]?
+    /// Where its agent last answered with the right key, for a Mac found by name: Screen Sharing goes there while no agent answers.
+    var address: String?
     /// The windows open here when the connection ended, from back to front. The next one brings them back.
     var places: [WindowPlace]?
 

@@ -18,9 +18,7 @@ enum AgentInstaller {
                                                 sshExecutable: URL = URL(filePath: "/usr/bin/ssh")) async throws -> Installed {
         let process = Process(), output = Pipe(), errors = Pipe()
         process.executableURL = sshExecutable
-        // The host's own config may be made for tunnels, without a command or input.
-        process.arguments = try SSHTunnel.options(port: port, extra: ["ClearAllForwardings=yes", "SessionType=default", "StdinNull=no"])
-            + ["--", SSHTunnel.checked(destination), "exec /bin/sh -c '\(script)'"]
+        process.arguments = try SSHTunnel.arguments(running: "exec /bin/sh -c '\(script)'", on: destination, port: port, extra: ["StdinNull=no"])
         process.standardInput = try FileHandle(forReadingFrom: zip)
         process.standardOutput = output
         process.standardError = errors

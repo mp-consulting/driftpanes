@@ -1,4 +1,5 @@
 import AppKit
+import Network
 import DriftCore
 import Observation
 
@@ -544,6 +545,8 @@ final class ClientModel {
         awaited = nil
         retrying?.cancel()
         retrying = nil
+        asking?.cancel()
+        asking = nil
         agentUpdate?.cancel()
         agentUpdate = nil
         (hasAskedForKey, awaitsKey) = (false, false)
@@ -587,6 +590,7 @@ final class ClientModel {
         connectedAt = .now
         lossMessage = nil
         if case .ssh = settings.current?.route { note(.connection, "Connected through SSH") } else { note(.connection, "Connected") }
+        if case .network = settings.current?.route, case .hostPort(let host, _) = peer.remoteEndpoint { settings.keep(address: "\(host)") }
         files.use(peer)
         clipboard.use(peer)
         retryUntil = nil
@@ -646,11 +650,33 @@ final class ClientModel {
         stopWaking()
         note(.problem, "\(wasConnecting ? "Couldn't connect." : "Lost the connection.") \(reason ?? "")".trimmingCharacters(in: .whitespaces))
         tearDown()
+        if !isKept, loss == nil, !isTunnel, !wasRefused { return explainNoAgent(isPaired: isPaired, reason: reason) }
         errorMessage = if isKept { "Couldn't connect to \(name). \(LocalNetwork.explanation)" }
             else if let loss { loss }
             else if isTunnel { "Couldn't connect to \(name). \(reason ?? "")" }
-            else if isPaired { "Couldn't connect to \(name). Check that the agent is running. If this Mac was removed there, edit the connection and enter the new pairing code. (\(reason ?? "connection refused"))" }
-            else { "Couldn't connect to \(name). Check that the agent is running, and the pairing code: it changes each time a Mac has paired. (\(reason ?? "connection refused"))" }
+            else { NoAgent.refusal(name: name, isPaired: isPaired, reason: reason) }
+    }
+
+    /// No agent answered: most often because nobody has logged in there since that Mac started. Through SSH it is there, and can be asked.
+    private func explainNoAgent(isPaired: Bool, reason: String?) {
+        let name = name
+        func explain(_ screen: NoAgent.Screen?) {
+            if screen == .nobody { note(.problem, "Nobody is logged in there") }
+            errorMessage = NoAgent.explanation(name: name, isPaired: isPaired, screen: screen, reason: reason)
+            // Not where Screen Sharing would have nowhere to go.
+            if case .network = settings.current?.route, knownEndpoint == nil { return }
+            screenOffer = errorMessage
+        }
+        guard case .ssh(let destination, let port, _) = settings.current?.route else { return explain(nil) }
+        // Still trying, as far as anyone can see: it takes a few seconds.
+        phase = .connecting(name)
+        asking = Task { [sshExecutable] in
+            let answer = await SSHTunnel.answer(to: NoAgent.question, on: destination, port: port, executable: sshExecutable)
+            // The user may have tried again meanwhile, or given up.
+            guard !Task.isCancelled else { return }
+            phase = .disconnected
+            explain(answer.flatMap(NoAgent.screen))
+        }
     }
 
     private func retry(_ connection: SavedConnection, after pause: Duration) {
@@ -981,9 +1007,18 @@ final class ClientModel {
 
     func route(to user: MacUser) -> SavedConnection.Route? { settings.current?.route.leading(to: user) }
 
-    /// The connected Mac's whole screen, in Screen Sharing.
+    /// The error that Screen Sharing is an answer to: no agent answered there, and it is a way to log in or to open one.
+    @ObservationIgnored private var screenOffer: String?
+    var offersScreenSharing: Bool { errorMessage != nil && errorMessage == screenOffer }
+    /// Asking that Mac whether anyone is logged in, before saying why it couldn't be connected to.
+    @ObservationIgnored private var asking: Task<Void, Never>?
+    /// Where that Mac is or last was, if it's one found by name: only ever where its agent answered with the right key.
+    private var knownEndpoint: NWEndpoint? {
+        link.peer?.remoteEndpoint ?? settings.latest?.address.map { .hostPort(host: NWEndpoint.Host($0), port: .any) }
+    }
+
+    /// That Mac's whole screen, in Screen Sharing. Also for one where no agent answered: there it may be the only way in.
     func shareScreen() {
-        guard isConnected else { return }
         Task {
             do { try await openScreenSharing() } catch {
                 errorMessage = "Couldn't open Screen Sharing for \(name). \(error.localizedDescription)"
@@ -993,7 +1028,7 @@ final class ClientModel {
 
     private func openScreenSharing() async throws {
         guard let current = settings.current else { return }
-        try await screenSharing.show(current, found: link.peer?.remoteEndpoint)
+        try await screenSharing.show(current, found: knownEndpoint)
     }
 
     // MARK: Bringing windows back

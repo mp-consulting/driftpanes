@@ -321,6 +321,11 @@ final class Session {
             return await refresh()
         }
         guard let (size, isSharp) = ScreenMode.roomy(wanted, isSharp: isSharp) else { return peer.send(.roomyScreenMade(false)) }
+        // Off the physical screen a new display goes to whoever has it (seen on 27.3): never listed here, and one more for them each time.
+        guard system.isOnScreen() else {
+            note(.screen, "No screen as big as the other Mac's: another user has this Mac's screen")
+            return peer.send(.roomyScreenMade(false))
+        }
         if await makeRoomyScreen(size, isSharp: isSharp) { return }
         // For minutes after a display like it went away, the window server has none to give (seen on 27.3, for almost three: "no displayID
         // available"). That is so after an update, when the agent before this one had one. Beside the lane, which input waits in.

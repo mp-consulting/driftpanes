@@ -170,8 +170,10 @@ DRIFTPANES_SCREENSHOTS=$PWD/docs/screenshots swift test --scratch-path ~/Library
   After one went away with its agent, as in an update, the window server had none to give for almost three minutes (27.3, lid closed: "no displayID available"). So `Session` asks again for five
   before it says no, beside the lane, and the client asks anew on every connection.
   `Driftpanes Agent.app --args -displayTest <file>` does all of that in the session it runs in and writes what worked; `-displayTestSize 5120x1440` for the size, `-displayTestSharp NO` for one without
-  twice the pixels, `-displayTestWindow <title>` to move a scratch document there and back. Checked on the physical screen of 27.3 with and without a real display. Not checked in a session off
-  the physical screen, nor with a client connected: capture, the black screen and input on it.
+  twice the pixels, `-displayTestWindow <title>` to move a scratch document there and back. Checked on the physical screen of 27.3 with and without a real display. Not checked
+  with a client connected: capture, the black screen and input on it.
+  In a session off the physical screen the window server makes the display, but adds it to the displays of whoever has the screen (27.3, a Mac without a display, two users: "Add 9 to the console display set").
+  It never shows in the session that asked, and the other user gets one more display each time, so `Session` refuses at once there (`AgentSystem.isOnScreen`).
 - Apps can only record from an audio device, and a virtual one takes a HAL driver, an administrator and a restart of coreaudiod. So the user installs BlackHole.
   Zoom and Teams bring virtual devices with input and output too, hence the names in `AudioDevice`.
 - Under the hardened runtime the microphone also takes the entitlement `com.apple.security.device.audio-input` (`Resources/client.entitlements`). Without

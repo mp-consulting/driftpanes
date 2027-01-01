@@ -31,6 +31,8 @@ struct AgentSystem {
     var wakeAddresses: () -> [String] = { WakeAddresses.current }
     /// `nil` for the size it had before. False if it can't.
     var fitScreen: (CGDirectDisplayID, CGSize?) -> Bool = { ScreenFitter.shared.fit($0, to: $1) }
+    /// False while the displays show another user's session. A display made then goes to that user, not to this session.
+    var isOnScreen: () -> Bool = { Permissions.isOnScreen }
     /// A display of that size in points for the whole login session, sharp if asked and possible. False if it can't.
     /// It belongs to the session that asked last.
     var makeRoomyScreen: (CGSize, Bool, AnyObject) async -> Bool = { await RoomyScreen.shared.make($0, isSharp: $1, for: $2) }

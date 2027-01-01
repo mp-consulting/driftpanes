@@ -119,6 +119,8 @@ final class FakeMac {
     /// The roomy screens asked for, `nil` for each one taken away.
     var rooms: [CGSize?] = []
     var canMakeRoom = true
+    /// False while another user has this Mac's screen.
+    var isOnScreen = true
     /// How often a roomy screen was refused.
     var refusedRooms = 0
     /// How many of them were only left behind by a session that ended.
@@ -168,6 +170,7 @@ final class FakeMac {
             if canFit { screenSize = size ?? CGSize(width: 1000, height: 800) }
             return canFit
         }
+        system.isOnScreen = { [self] in isOnScreen }
         system.makeRoomyScreen = { [self] size, _, _ in
             if canMakeRoom { rooms.append(size) } else { refusedRooms += 1 }
             return canMakeRoom
@@ -822,6 +825,17 @@ struct SessionTests {
         #expect(mac.rooms.count == 2)
         // Only after it was asked a few times more.
         #expect(mac.refusedRooms == 4)
+    }
+
+    @Test func makesNoRoomyScreenWhileAnotherUserHasTheScreen() async throws {
+        defer { mac.stop() }
+        mac.isOnScreen = false
+        try await mac.connect()
+        mac.peer?.send(.roomyScreen(size: CGSize(width: 5120, height: 1440), isSharp: false))
+        try await eventually { mac.received.contains(.roomyScreenMade(false)) }
+        // Not even tried: the display would show up in the other user's session.
+        #expect(mac.rooms.isEmpty)
+        #expect(mac.refusedRooms == 0)
     }
 
     @Test func asksAgainForARoomyScreenTheWindowServerHasNoneOfYet() async throws {

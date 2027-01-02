@@ -48,4 +48,12 @@ struct OpeningAppsTests {
     @Test func namesComeWithoutInvisibleMarks() {
         #expect("\u{200E}WhatsApp".appName == "WhatsApp" && "Café 日本".appName == "Café 日本" && "👩‍💻 Code".appName == "👩‍💻 Code")
     }
+
+    @Test func aWindowThatIsHereEndsTheWait() {
+        var opening = both
+        opening.shown(windowOf: "Mail")
+        #expect(opening.apps.count == 2)
+        opening.shown(windowOf: "Slack")
+        #expect(opening.apps.map(\.id) == ["notes"])
+    }
 }

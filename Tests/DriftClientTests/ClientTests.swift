@@ -545,6 +545,51 @@ struct ClientTests {
         #expect(signs().isEmpty)
     }
 
+    /// The sign stayed over Chrome's window: it had come some other way than by the agent's word.
+    @Test func theSignGoesWithAnyWindowOfTheApp() async throws {
+        defer { finish() }
+        let controller = try await connectAndFloat()
+        let app = InstalledApp(id: "com.example.notes", name: "Notes")
+        agent.peer?.send(.apps([app]))
+        try await eventually { model.apps == [app] }
+        func signs() -> [String] { OpeningSign.shared.rows.filter { $0.id.mac == ObjectIdentifier(model) }.map(\.app) }
+        let window = RemoteWindow(id: 2, app: "Notes", title: "", frame: CGRect(x: 0, y: 0, width: 300, height: 200), isOnScreen: true)
+        // The agent's word is there before its list.
+        model.recentTime = .zero
+        model.open(app)
+        try await eventually { signs() == ["Notes"] }
+        agent.peer?.send(.windowOpened(windowID: 2))
+        agent.peer?.send(.windows(model.windows + [window]))
+        try await eventually { model.floating == [1, 2] }
+        #expect(signs().isEmpty && model.opening.apps.isEmpty)
+
+        // A click led to it.
+        model.controllers[2]?.close()
+        try await eventually { model.floating == [1] }
+        model.open(app)
+        try await eventually { signs() == ["Notes"] }
+        controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+        agent.peer?.send(.appCameForward(windowID: 2))
+        try await eventually { model.floating == [1, 2] }
+        #expect(signs().isEmpty && model.opening.apps.isEmpty)
+
+        // It came behind the others, and is still the one that was asked for when the agent says so.
+        let hidden = RemoteWindow(id: 3, app: "Notes", title: "", frame: CGRect(x: 0, y: 0, width: 300, height: 200), isOnScreen: false)
+        model.controllers[2]?.close()
+        try await eventually { model.floating == [1] }
+        agent.peer?.send(.windows(model.windows + [hidden]))
+        try await eventually { model.windows.count == 3 }
+        model.unfocus()
+        model.open(app)
+        try await eventually { signs() == ["Notes"] }
+        agent.peer?.send(.appCameForward(windowID: 3))
+        try await eventually { model.floating == [1, 3] && signs().isEmpty }
+        let behind = try #require(model.controllers[3]?.window)
+        try await eventually { behind.isMiniaturized }
+        agent.peer?.send(.windowOpened(windowID: 3))
+        try await eventually { !behind.isMiniaturized }
+    }
+
     /// On a busy Mac WhatsApp took a minute and a half. The sign went away before, and the window never came.
     @Test func waitsForAnAppThatTakesLong() async throws {
         defer { finish() }

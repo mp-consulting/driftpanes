@@ -571,6 +571,7 @@ final class ClientModel {
         listedApp = nil
         lock = nil
         opening = OpeningApps()
+        (openedEarly, shownUnannounced) = (nil, [:])
         show(nil as SystemPrompt?)
         (unlockedFrom, lockScreenID) = (nil, nil)
         // Whoever pressed Esc there is likely still at that Mac when this one comes back by itself.
@@ -831,6 +832,7 @@ final class ClientModel {
             thumbnails = thumbnails.filter { id, _ in windows.contains { $0.id == id } }
             floats.update(windows)
             placeWindows()
+            if let id = openedEarly, windows.contains(where: { $0.id == id }) { windowOpened(id) }
         case .appIcon(let app, let png):
             icons[app] = NSImage(data: png)
             onDockChange?()
@@ -919,9 +921,17 @@ final class ClientModel {
         }
     }
 
+    /// A window the agent announced before the list that has it: its list goes out a moment after it's made.
+    @ObservationIgnored private var openedEarly: UInt32?
+    /// Apps whose sign went because a window of theirs came without the agent's word, and since when.
+    @ObservationIgnored private var shownUnannounced: [String: ContinuousClock.Instant] = [:]
+
     private func windowOpened(_ id: UInt32) {
-        guard let window = windows.first(where: { $0.id == id }) else { return }
-        let wasOpening = opening.opened(windowOf: window.app, hadWindows: !controllers(of: window.app).isEmpty)
+        guard let window = windows.first(where: { $0.id == id }) else { return openedEarly = id }
+        openedEarly = nil
+        // One whose sign went with another window is still the one that was asked for, as long as the agent looks for it.
+        let wasShown = shownUnannounced.removeValue(forKey: window.app).map { $0.duration(to: .now) < OpeningApps.patience } ?? false
+        let wasOpening = opening.opened(windowOf: window.app, hadWindows: !controllers(of: window.app).isEmpty) || wasShown
         let isRecent = openedAt.map { $0.duration(to: .now) < recentTime } ?? false || menuBar?.awaitsWindow == true
         let isAwaited = isRecent || wasOpening
         if openedAt != nil { dockStrip?.finishedOpening() }
@@ -1094,6 +1104,12 @@ final class ClientModel {
 
     private func prepare(_ controller: RemoteWindowController) {
         if let window = windows.first(where: { $0.id == controller.id }) { note(.window, window.isScreen ? "Showed the whole screen" : "Showed a window of \(window.app)") }
+        // Not every window comes with a word from the agent, and the sign must not outlast it.
+        if let app = windows.first(where: { $0.id == controller.id })?.app, opening.apps.contains(where: { $0.name == app }) {
+            opening.shown(windowOf: app)
+            shownUnannounced[app] = .now
+            dockStrip?.finishedOpening()
+        }
         controller.setHalo(settings.halo)
         controller.onFit = { [weak self] in self?.fitsScreen = $0 }
         (controller.isFitted, controller.macName) = (fitsScreen, name)
@@ -1165,6 +1181,7 @@ final class ClientModel {
         openedAt = .now
         link.send(.openApp(id: app.id))
         opening.start(app.id, name: app.name)
+        shownUnannounced[app.name] = nil
         openingTimers[app.id]?.cancel()
         openingTimers[app.id] = Task { [weak self] in
             // One that runs already is here before that, and a sign would only flash.

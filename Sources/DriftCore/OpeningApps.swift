@@ -39,6 +39,9 @@ public struct OpeningApps: Equatable, Sendable {
         return apps.count < count
     }
 
+    /// A window of that app is here, however it came: from a saved place, by a click that led to it, or from the list.
+    public mutating func shown(windowOf name: String) { apps.removeAll { $0.name == name } }
+
     public mutating func failed(_ name: String) { apps.removeAll { $0.name == name } }
 }
 

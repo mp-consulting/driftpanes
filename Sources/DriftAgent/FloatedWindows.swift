@@ -11,6 +11,11 @@ final class FloatedWindows {
     private var streams: [CGWindowID: any WindowStreaming] = [:]
     /// What each stream captures.
     private var aims: [CGWindowID: WindowStream.Aim] = [:]
+    /// What each stream was last told to capture. None while it starts: until then it takes nothing else.
+    private var given: [CGWindowID: WindowStream.Aim] = [:]
+    /// The streams that are being told something, and those that still have the old quality.
+    private var changing: Set<CGWindowID> = []
+    private var needsQuality: Set<CGWindowID> = []
     private var quality = StreamQuality.standard
     private var isEnded = false
     private var pause: CapturePause
@@ -152,13 +157,16 @@ final class FloatedWindows {
         }
         streams[id] = stream
         captures[id] = number
+        given[id] = nil
+        needsQuality.remove(id)
         return stream
     }
 
     /// False if it didn't start, or isn't needed any more.
     private func launch(_ stream: any WindowStreaming, _ id: CGWindowID, _ aim: WindowStream.Aim, isPopup: Bool) async -> Bool {
+        let started: WindowStream.Aim
         do {
-            try await begin(stream, id, aim)
+            started = try await begin(stream, id, aim)
         } catch {
             if streams[id] === stream { stopped(id, reason: error.localizedDescription, isPopup: isPopup) }
             return false
@@ -169,9 +177,8 @@ final class FloatedWindows {
             return false
         }
         // Or have got another aim, which a capture that is still starting doesn't take.
-        if let latest = aims[id], !latest.isSame(as: aim) {
-            do { try await stream.update(latest, changesFilter: true) } catch { failed(error); log.error("Correcting capture failed: \(error)") }
-        }
+        given[id] = started
+        await catchUp(id)
         return true
     }
 
@@ -194,15 +201,18 @@ final class FloatedWindows {
     }
 
     /// A Mac under heavy load may refuse captures for a minute, though they are allowed. The client goes on waiting for a picture then.
-    private func begin(_ stream: any WindowStreaming, _ id: CGWindowID, _ aim: WindowStream.Aim) async throws {
+    /// Returns what it started with.
+    private func begin(_ stream: any WindowStreaming, _ id: CGWindowID, _ aim: WindowStream.Aim) async throws -> WindowStream.Aim {
         let start = ContinuousClock.now
         while true {
             while let left = pause.left(), system.state().canCapture {
                 try await Task.sleep(for: left)
-                guard streams[id] === stream else { return }
+                guard streams[id] === stream else { return aim }
             }
             do {
-                return try await stream.start(aims[id] ?? aim)
+                let latest = aims[id] ?? aim
+                try await stream.start(latest)
+                return latest
             } catch let error as SCStreamError where error.code == .userDeclined && system.state().canCapture && start.duration(to: .now) < .seconds(90) {
                 failed(error)
             }
@@ -214,6 +224,8 @@ final class FloatedWindows {
         cutMenus[id] = nil
         black[id] = nil
         captures[id] = nil
+        given[id] = nil
+        needsQuality.remove(id)
         streams.removeValue(forKey: id)?.stop()
     }
 
@@ -236,12 +248,8 @@ final class FloatedWindows {
     func use(_ quality: StreamQuality) {
         guard quality != self.quality else { return }
         self.quality = quality
-        for (id, stream) in streams {
-            Task {
-                guard let aim = aims[id] else { return }
-                do { try await stream.use(quality, for: aim) } catch { failed(error); log.error("Changing the quality failed: \(error)") }
-            }
-        }
+        needsQuality = Set(streams.keys)
+        for id in streams.keys { Task { await catchUp(id) } }
     }
 
     // MARK: What to capture
@@ -279,17 +287,38 @@ final class FloatedWindows {
 
     /// `withRoom` captures the whole area the window may grow into, so video goes on undisturbed during a resize.
     func aim(_ id: CGWindowID, at frame: CGRect, withRoom: Bool = false) async {
-        guard let stream = streams[id], let old = aims[id] else { return }
-        let new = currentAim(id, at: frame, withRoom: withRoom)
-        guard !new.isSame(as: old) else { return }
-        aims[id] = new
-        var sameArea = old
-        sameArea.area = new.area
-        do { try await stream.update(new, changesFilter: !new.isSame(as: sameArea)) } catch {
-            failed(error)
-            log.error("Resizing capture failed: \(error)")
-            // The next look at the screen tries again.
-            if isPaused, aims[id]?.isSame(as: new) == true { aims[id] = old }
+        guard streams[id] != nil, aims[id] != nil else { return }
+        aims[id] = currentAim(id, at: frame, withRoom: withRoom)
+        await catchUp(id)
+    }
+
+    /// Tells a stream its latest aim and quality, one thing at a time. Each takes a moment, and of two under way at once the older one
+    /// may end last: the picture of a sheet that changed size while its capture started then stayed where the sheet had been.
+    private func catchUp(_ id: CGWindowID) async {
+        // Whoever is at it takes the latest when done.
+        guard changing.insert(id).inserted else { return }
+        defer { changing.remove(id) }
+        while let stream = streams[id], let has = given[id], let wanted = aims[id] {
+            let changesQuality = needsQuality.remove(id) != nil
+            guard changesQuality || !wanted.isSame(as: has) else { return }
+            do {
+                if changesQuality {
+                    try await stream.use(quality, for: has)
+                } else {
+                    var sameArea = has
+                    sameArea.area = wanted.area
+                    try await stream.update(wanted, changesFilter: !wanted.isSame(as: sameArea))
+                    if streams[id] === stream { given[id] = wanted }
+                }
+            } catch {
+                failed(error)
+                log.error("Changing a capture failed: \(error)")
+                // Another aim may be waiting, or the stream was replaced meanwhile.
+                if changesQuality || streams[id] !== stream { continue }
+                // While macOS refuses, the next look at the screen tries again.
+                if !isPaused { given[id] = wanted }
+                return
+            }
         }
     }
 }

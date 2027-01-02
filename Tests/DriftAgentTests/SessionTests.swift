@@ -52,7 +52,7 @@ final class FakeControl: InputControl {
 }
 
 nonisolated final class FakeStream: WindowStreaming {
-    struct State { var keyframes = 0, isStarted = false, startTime = Duration.zero, isStopped = false, aims: [WindowStream.Aim] = [], measured: [CGRect] = [], rim = 0.0, isAttached = false, refusals = 0, isBlack: Bool?, isDrawnAlone: Bool?, onStop: (@Sendable (String) -> Void)? }
+    struct State { var keyframes = 0, isStarted = false, startTime = Duration.zero, filterTime = Duration.zero, isStopped = false, aims: [WindowStream.Aim] = [], measured: [CGRect] = [], rim = 0.0, isAttached = false, refusals = 0, isBlack: Bool?, isDrawnAlone: Bool?, onStop: (@Sendable (String) -> Void)? }
     let state = OSAllocatedUnfairLock(initialState: State())
     func start(_ aim: WindowStream.Aim) async throws {
         state.withLock { $0.aims.append(aim) }
@@ -62,7 +62,11 @@ nonisolated final class FakeStream: WindowStreaming {
         state.withLock { $0.isStarted = true }
     }
     /// Until it has started it takes nothing, like the real one.
-    func update(_ aim: WindowStream.Aim, changesFilter: Bool) async throws { state.withLock { if $0.isStarted { $0.aims.append(aim) } } }
+    func update(_ aim: WindowStream.Aim, changesFilter: Bool) async throws {
+        let time = state.withLock { $0.filterTime }
+        if changesFilter, time > .zero { try await Task.sleep(for: time) }
+        state.withLock { if $0.isStarted { $0.aims.append(aim) } }
+    }
     func use(_ quality: StreamQuality, for aim: WindowStream.Aim) async throws {}
     func shape(for aim: WindowStream.Aim, findsRim: Bool) async -> WindowShape? {
         state.withLock {
@@ -1159,6 +1163,25 @@ struct SessionTests {
         // A menu goes by itself.
         mac.windows.insert(WindowInfo(id: 9, pid: 900, layer: 101, alpha: 1, frame: sheet, isOnScreen: true), at: 0)
         try await eventually { mac.streams[9]?.state.withLock { $0.aims.last?.area } == CGRect(origin: .zero, size: sheet.size) }
+    }
+
+    /// Finder's sheet for erasing a disk changes size as it opens. The correction after a slow start must not end after a later one.
+    @Test func aSheetThatChangesWhileItsCaptureStartsEndsWithTheLastFrame() async throws {
+        defer { mac.stop() }
+        try await mac.connect()
+        try await mac.float(1)
+        mac.sheets = [8]
+        mac.startTime = .milliseconds(300)
+        let sheet = CGRect(x: 60, y: 40, width: 200, height: 210), smaller = sheet.insetBy(dx: 0, dy: 15), final = sheet.insetBy(dx: 0, dy: 30)
+        mac.windows.insert(WindowInfo(id: 8, pid: 900, layer: 0, alpha: 1, frame: sheet, isOnScreen: true), at: 0)
+        try await eventually { mac.streams[8]?.state.withLock { !$0.aims.isEmpty } == true }
+        mac.streams[8]?.state.withLock { $0.filterTime = .milliseconds(300) }
+        mac.windows[0].frame = smaller
+        try await eventually { mac.streams[8]?.state.withLock { $0.isStarted } == true }
+        mac.windows[0].frame = final
+        try await eventually { mac.streams[8]?.state.withLock { $0.aims.last?.area } == final }
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(mac.streams[8]?.state.withLock { $0.aims.last?.area } == final)
     }
 
     /// An app has its open panel ready before it shows it, so on a busy Mac the list may still say that it's hidden.
